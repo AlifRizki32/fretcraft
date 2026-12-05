@@ -1,0 +1,21 @@
+[package]
+name = "fretcraft-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "PyO3 Python/NumPy bindings for fretcraft-core."
+
+[lib]
+name = "fretcraft_core"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+fretcraft-core = { path = "../fretcraft-core" }
+numpy = "0.24.0"
+pyo3 = "0.24.2"

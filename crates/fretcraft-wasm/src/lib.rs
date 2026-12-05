@@ -1,0 +1,634 @@
+//! WebAssembly (`wasm-bindgen`) bindings for `fretcraft-core`.
+
+use serde::{Deserialize, Serialize};
+use wasm_bindgen::prelude::*;
+
+use fretcraft_core::cqt::{CausalWindow, CqtConfig, CqtEngine as CoreCqtEngine};
+use fretcraft_core::resample::{
+    resample_batch as core_resample_batch, AudioResampler as CoreResampler,
+};
+use fretcraft_core::stream::{Frame, StreamConfig, StreamProcessor as CoreStreamProcessor};
+use fretcraft_core::tuning::TuningConfig;
+use fretcraft_core::viterbi::{
+    ChordLabel, ChordSegment, FactoredHsmm as CoreFactoredHsmm, FrameEmission,
+    LiveDecoder as CoreLiveDecoder, LiveDecoderConfig, LiveFrameDecision,
+};
+use fretcraft_core::voicing::{
+    BarreType, ChordsDbAnchorSet, LiveVoicingTracker as CoreLiveVoicingTracker,
+    OptimizationProfile, Tuning, Voicing, VoicingEngine as CoreVoicingEngine,
+};
+use fretcraft_core::{FretCraftError, NUM_BASS_CLASSES, NUM_CHORD_STATES, NUM_CQT_BINS};
+
+fn to_js_err(err: FretCraftError) -> JsValue {
+    JsValue::from_str(&err.to_string())
+}
+
+fn parse_window(
+    window: &str,
+    rho: Option<f64>,
+    m: Option<u32>,
+    p: Option<f64>,
+    gamma_hz: Option<f64>,
+) -> Result<CausalWindow, JsValue> {
+    let w = match window.trim().to_ascii_lowercase().as_str() {
+        "sym_hann" | "symhann" => CausalWindow::SymHann,
+        "asym_dual_hann" | "asymdualhann" => CausalWindow::AsymDualHann {
+            rho: rho.unwrap_or(0.20),
+        },
+        "causal_gammatone" | "causalgammatone" => CausalWindow::CausalGammatone {
+            m: m.unwrap_or(4),
+            p: p.unwrap_or(0.20),
+        },
+        "hybrid_asym_vqt" | "hybridasymvqt" => CausalWindow::HybridAsymVqt {
+            gamma_hz: gamma_hz.unwrap_or(2.0),
+            rho: rho.unwrap_or(0.25),
+        },
+        other => {
+            return Err(JsValue::from_str(&format!(
+                "unknown causal window '{other}'"
+            )));
+        }
+    };
+    w.validate().map_err(to_js_err)?;
+    Ok(w)
+}
+
+fn parse_tuning(tuning: &str) -> Result<Tuning, JsValue> {
+    match tuning.trim().to_ascii_lowercase().as_str() {
+        "eadgbe" | "standard" => Ok(Tuning::Eadgbe),
+        "drop_d" | "drop-d" | "dropd" => Ok(Tuning::DropD),
+        "eb_standard" | "eb-standard" | "eb" | "ebstandard" => Ok(Tuning::EbStandard),
+        "dadgad" => Ok(Tuning::Dadgad),
+        "open_g" | "open-g" | "openg" => Ok(Tuning::OpenG),
+        other => Err(JsValue::from_str(&format!("unknown tuning '{other}'"))),
+    }
+}
+
+fn parse_profile(profile: &str) -> Result<OptimizationProfile, JsValue> {
+    match profile.trim().to_ascii_lowercase().as_str() {
+        "beginner" | "pemula" => Ok(OptimizationProfile::Beginner),
+        "intermediate_advanced" | "intermediate" | "advanced" | "mahir" | "menengah" => {
+            Ok(OptimizationProfile::IntermediateAdvanced)
+        }
+        other => Err(JsValue::from_str(&format!("unknown profile '{other}'"))),
+    }
+}
+
+#[derive(Serialize)]
+struct JsFrame {
+    frame_index: usize,
+    timestamp_sec: f64,
+    raw_log_cqt: Vec<f32>,
+    tuned_log_cqt: Vec<f32>,
+    tuning_cents: f32,
+    tuning_confidence: f32,
+}
+
+impl From<Frame> for JsFrame {
+    fn from(f: Frame) -> Self {
+        Self {
+            frame_index: f.frame_index,
+            timestamp_sec: f.timestamp_sec,
+            raw_log_cqt: f.raw_log_cqt.to_vec(),
+            tuned_log_cqt: f.tuned_log_cqt.to_vec(),
+            tuning_cents: f.tuning_cents,
+            tuning_confidence: f.tuning_confidence,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct JsCommitted {
+    frame_index: usize,
+    state: usize,
+    bass: Option<u8>,
+    symbol: String,
+}
+
+#[derive(Serialize)]
+struct JsLiveDecision {
+    frame_index: usize,
+    tentative_state: usize,
+    tentative_bass: Option<u8>,
+    tentative_symbol: String,
+    tentative_confidence: f32,
+    top2_state: usize,
+    top2_bass: Option<u8>,
+    top2_symbol: String,
+    top2_confidence: f32,
+    committed: Option<JsCommitted>,
+}
+
+impl From<LiveFrameDecision> for JsLiveDecision {
+    fn from(out: LiveFrameDecision) -> Self {
+        Self {
+            frame_index: out.frame_index,
+            tentative_state: out.tentative.state,
+            tentative_bass: out.tentative.bass,
+            tentative_symbol: out.tentative.to_symbol(),
+            tentative_confidence: out.tentative_confidence,
+            top2_state: out.top2_hint.0.state,
+            top2_bass: out.top2_hint.0.bass,
+            top2_symbol: out.top2_hint.0.to_symbol(),
+            top2_confidence: out.top2_hint.1,
+            committed: out.committed.map(|c| JsCommitted {
+                frame_index: c.frame_index,
+                state: c.chord.state,
+                bass: c.chord.bass,
+                symbol: c.chord.to_symbol(),
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct JsHsmmResult {
+    total_score: f64,
+    frame_states: Vec<usize>,
+    segments: Vec<ChordSegment>,
+}
+
+#[derive(Serialize)]
+struct JsVoicing {
+    state: usize,
+    tuning: String,
+    capo: u8,
+    frets: [i8; 6],
+    fingers: [u8; 6],
+    barre: String,
+    is_open_anchor: bool,
+    span_mm: f32,
+    cost_total: f32,
+}
+
+impl From<&Voicing> for JsVoicing {
+    fn from(v: &Voicing) -> Self {
+        let tuning = match v.tuning {
+            Tuning::Eadgbe => "eadgbe",
+            Tuning::DropD => "drop_d",
+            Tuning::EbStandard => "eb_standard",
+            Tuning::Dadgad => "dadgad",
+            Tuning::OpenG => "open_g",
+        };
+        let barre = match v.barre {
+            BarreType::None => "none",
+            BarreType::Partial => "partial",
+            BarreType::Full => "full",
+        };
+        let frets = std::array::from_fn(|i| v.frets[i].map_or(-1_i8, |f| f as i8));
+        Self {
+            state: v.state,
+            tuning: tuning.to_string(),
+            capo: v.capo,
+            frets,
+            fingers: v.fingers,
+            barre: barre.to_string(),
+            is_open_anchor: v.is_open_anchor,
+            span_mm: v.span_mm,
+            cost_total: v.cost.total,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct JsChordInput {
+    state: usize,
+    bass: Option<u8>,
+}
+
+#[derive(Serialize)]
+struct JsProgressionResult {
+    total_cost: f32,
+    voicings: Vec<JsVoicing>,
+}
+
+#[derive(Serialize)]
+struct JsAutoCapoResult {
+    best_capo: u8,
+    best_objective: f32,
+    capo_objectives: Vec<(u8, f32)>,
+    best_voicings: Vec<JsVoicing>,
+}
+
+/// Batch sinc resampling (`rubato::SincFixedIn`, `sinc_len = 64`) targeting `22_050 Hz`.
+#[wasm_bindgen]
+pub fn resample_batch(input_sr: u32, samples: &[f32]) -> Result<Vec<f32>, JsValue> {
+    core_resample_batch(input_sr, samples).map_err(to_js_err)
+}
+
+/// Persistent streaming resampler (`22_050`, `44_100`, or `48_000` Hz -> `22_050 Hz`).
+#[wasm_bindgen]
+pub struct WasmAudioResampler {
+    inner: CoreResampler,
+}
+
+#[wasm_bindgen]
+impl WasmAudioResampler {
+    #[wasm_bindgen(constructor)]
+    pub fn new(input_sr: u32, chunk_size: Option<usize>) -> Result<Self, JsValue> {
+        let inner = CoreResampler::with_chunk_size(input_sr, chunk_size.unwrap_or(512))
+            .map_err(to_js_err)?;
+        Ok(Self { inner })
+    }
+
+    pub fn push(&mut self, samples: &[f32]) -> Result<Vec<f32>, JsValue> {
+        self.inner.push(samples).map_err(to_js_err)
+    }
+
+    pub fn flush(&mut self) -> Result<Vec<f32>, JsValue> {
+        self.inner.flush().map_err(to_js_err)
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    pub fn output_delay(&self) -> usize {
+        self.inner.output_delay()
+    }
+}
+
+/// 6-Octave `D2–C#8` CQT / Hybrid Asym-VQT batch engine (`log1p` raw features).
+#[wasm_bindgen]
+pub struct WasmCqtEngine {
+    inner: CoreCqtEngine,
+}
+
+#[wasm_bindgen]
+impl WasmCqtEngine {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        window: &str,
+        rho: Option<f64>,
+        m: Option<u32>,
+        p: Option<f64>,
+        gamma_hz: Option<f64>,
+        hop_size: Option<usize>,
+    ) -> Result<Self, JsValue> {
+        let win = parse_window(window, rho, m, p, gamma_hz)?;
+        let inner = CoreCqtEngine::new(CqtConfig {
+            window: win,
+            hop_size: hop_size.unwrap_or(fretcraft_core::HOP_SIZE),
+        })
+        .map_err(to_js_err)?;
+        Ok(Self { inner })
+    }
+
+    pub fn compute_batch_log1p(&mut self, samples: &[f32]) -> Vec<f32> {
+        let frames = self.inner.compute_batch_log1p(samples);
+        let mut flat = Vec::with_capacity(frames.len() * NUM_CQT_BINS);
+        for f in frames {
+            flat.extend_from_slice(&f);
+        }
+        flat
+    }
+
+    pub fn compute_batch_linear(&mut self, samples: &[f32]) -> Vec<f32> {
+        let frames = self.inner.compute_batch_linear(samples);
+        let mut flat = Vec::with_capacity(frames.len() * NUM_CQT_BINS);
+        for f in frames {
+            flat.extend_from_slice(&f);
+        }
+        flat
+    }
+
+    pub fn theoretical_group_delay_samples(&self) -> f64 {
+        self.inner.theoretical_group_delay_samples()
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+}
+
+/// Streaming DSP + Tuning + Lanczos-3 frontend processor.
+#[wasm_bindgen]
+pub struct WasmStreamProcessor {
+    inner: CoreStreamProcessor,
+}
+
+#[wasm_bindgen]
+impl WasmStreamProcessor {
+    #[wasm_bindgen(constructor)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        input_sample_rate: u32,
+        window: &str,
+        rho: Option<f64>,
+        m: Option<u32>,
+        p: Option<f64>,
+        gamma_hz: Option<f64>,
+        hop_size: Option<usize>,
+        enable_tuning_compensation: Option<bool>,
+    ) -> Result<Self, JsValue> {
+        let win = parse_window(window, rho, m, p, gamma_hz)?;
+        let cfg = StreamConfig {
+            input_sample_rate,
+            cqt: CqtConfig {
+                window: win,
+                hop_size: hop_size.unwrap_or(fretcraft_core::HOP_SIZE),
+            },
+            tuning: TuningConfig::default(),
+            enable_tuning_compensation: enable_tuning_compensation.unwrap_or(true),
+        };
+        let inner = CoreStreamProcessor::new(cfg).map_err(to_js_err)?;
+        Ok(Self { inner })
+    }
+
+    pub fn push(&mut self, samples: &[f32]) -> Result<JsValue, JsValue> {
+        let frames: Vec<JsFrame> = self
+            .inner
+            .push(samples)
+            .map_err(to_js_err)?
+            .into_iter()
+            .map(JsFrame::from)
+            .collect();
+        serde_wasm_bindgen::to_value(&frames).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn flush(&mut self) -> Result<JsValue, JsValue> {
+        let frames: Vec<JsFrame> = self
+            .inner
+            .flush()
+            .map_err(to_js_err)?
+            .into_iter()
+            .map(JsFrame::from)
+            .collect();
+        serde_wasm_bindgen::to_value(&frames).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+}
+
+/// Real-time dual-path chord decoder: forward filtering + fixed-lag Viterbi.
+#[wasm_bindgen]
+pub struct WasmLiveDecoder {
+    inner: CoreLiveDecoder,
+}
+
+#[wasm_bindgen]
+impl WasmLiveDecoder {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        lag: Option<usize>,
+        self_transition_min: Option<f64>,
+        self_transition_max: Option<f64>,
+    ) -> Result<Self, JsValue> {
+        let inner = CoreLiveDecoder::new(LiveDecoderConfig {
+            lag: lag.unwrap_or(4),
+            self_transition_min: self_transition_min.unwrap_or(0.20),
+            self_transition_max: self_transition_max.unwrap_or(0.97),
+        })
+        .map_err(to_js_err)?;
+        Ok(Self { inner })
+    }
+
+    pub fn step(
+        &mut self,
+        chord_log_probs: &[f32],
+        bass_log_probs: &[f32],
+        boundary_prob: f32,
+    ) -> Result<JsValue, JsValue> {
+        let c_arr: [f32; NUM_CHORD_STATES] = chord_log_probs
+            .try_into()
+            .map_err(|_| JsValue::from_str("chord_log_probs length mismatch"))?;
+        let b_arr: [f32; NUM_BASS_CLASSES] = bass_log_probs
+            .try_into()
+            .map_err(|_| JsValue::from_str("bass_log_probs length mismatch"))?;
+        let out = JsLiveDecision::from(self.inner.step(&FrameEmission {
+            chord_log_probs: c_arr,
+            bass_log_probs: b_arr,
+            boundary_prob,
+        }));
+        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn flush(&mut self) -> Result<JsValue, JsValue> {
+        let committed: Vec<JsCommitted> = self
+            .inner
+            .flush()
+            .into_iter()
+            .map(|c| JsCommitted {
+                frame_index: c.frame_index,
+                state: c.chord.state,
+                bass: c.chord.bass,
+                symbol: c.chord.to_symbol(),
+            })
+            .collect();
+        serde_wasm_bindgen::to_value(&committed).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+}
+
+/// Offline Factored HSMM (`D_max = 64` + geometric tail `p_tail`).
+#[wasm_bindgen]
+pub struct WasmFactoredHsmm {
+    inner: CoreFactoredHsmm,
+}
+
+#[wasm_bindgen]
+impl WasmFactoredHsmm {
+    pub fn default_guitar() -> Self {
+        Self {
+            inner: CoreFactoredHsmm::default_guitar(),
+        }
+    }
+
+    pub fn custom(
+        num_states: usize,
+        d_max: usize,
+        p_tail: f64,
+        log_init: &[f64],
+        log_trans: &[f64],
+        log_dur: &[f64],
+    ) -> Result<Self, JsValue> {
+        let inner = CoreFactoredHsmm::new(
+            num_states,
+            d_max,
+            p_tail,
+            log_init.to_vec(),
+            log_trans.to_vec(),
+            log_dur.to_vec(),
+        )
+        .map_err(to_js_err)?;
+        Ok(Self { inner })
+    }
+
+    pub fn decode(
+        &self,
+        chord_lp_flat: &[f32],
+        num_frames: usize,
+        bass_lp_flat: Option<Vec<f32>>,
+    ) -> Result<JsValue, JsValue> {
+        let s_cnt = self.inner.num_states();
+        if chord_lp_flat.len() != num_frames * s_cnt {
+            return Err(JsValue::from_str("chord_lp_flat length mismatch"));
+        }
+        let slices: Vec<&[f32]> = (0..num_frames)
+            .map(|t| &chord_lp_flat[t * s_cnt..(t + 1) * s_cnt])
+            .collect();
+        let bass_rows: Option<Vec<[f32; NUM_BASS_CLASSES]>> = match bass_lp_flat {
+            Some(bf) => {
+                if bf.len() != num_frames * NUM_BASS_CLASSES {
+                    return Err(JsValue::from_str("bass_lp_flat length mismatch"));
+                }
+                let mut rows = Vec::with_capacity(num_frames);
+                for t in 0..num_frames {
+                    let row: [f32; NUM_BASS_CLASSES] = bf
+                        [t * NUM_BASS_CLASSES..(t + 1) * NUM_BASS_CLASSES]
+                        .try_into()
+                        .map_err(|_| JsValue::from_str("bass row error"))?;
+                    rows.push(row);
+                }
+                Some(rows)
+            }
+            None => None,
+        };
+        let res = self
+            .inner
+            .decode_raw(&slices, bass_rows.as_deref())
+            .map_err(to_js_err)?;
+        let out = JsHsmmResult {
+            total_score: res.total_score,
+            frame_states: res.frame_states,
+            segments: res.segments,
+        };
+        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}
+
+/// Multi-tuning algorithmic voicing & Smart Auto-Capo solver.
+#[wasm_bindgen]
+pub struct WasmVoicingSolver {
+    inner: CoreVoicingEngine,
+}
+
+#[wasm_bindgen]
+impl WasmVoicingSolver {
+    #[wasm_bindgen(constructor)]
+    pub fn new(chords_db_json: Option<String>) -> Result<Self, JsValue> {
+        let anchors = match chords_db_json {
+            Some(j) => ChordsDbAnchorSet::from_json_str(&j).map_err(to_js_err)?,
+            None => ChordsDbAnchorSet::default(),
+        };
+        Ok(Self {
+            inner: CoreVoicingEngine::new(anchors),
+        })
+    }
+
+    pub fn generate_candidates(
+        &self,
+        state: usize,
+        bass: Option<u8>,
+        tuning: &str,
+        capo: u8,
+        profile: &str,
+    ) -> Result<JsValue, JsValue> {
+        let t = parse_tuning(tuning)?;
+        let p = parse_profile(profile)?;
+        let cands = self
+            .inner
+            .generate_candidates(ChordLabel::from_state(state, bass), t, capo, p)
+            .map_err(to_js_err)?;
+        let out: Vec<JsVoicing> = cands.iter().map(JsVoicing::from).collect();
+        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn optimize_progression(
+        &self,
+        chords_js: JsValue,
+        tuning: &str,
+        capo: u8,
+        profile: &str,
+    ) -> Result<JsValue, JsValue> {
+        let t = parse_tuning(tuning)?;
+        let p = parse_profile(profile)?;
+        let inputs: Vec<JsChordInput> = serde_wasm_bindgen::from_value(chords_js)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let labels: Vec<ChordLabel> = inputs
+            .into_iter()
+            .map(|c| ChordLabel::from_state(c.state, c.bass))
+            .collect();
+        let (total_cost, voicings) = self
+            .inner
+            .optimize_progression(&labels, t, capo, p)
+            .map_err(to_js_err)?;
+        let out = JsProgressionResult {
+            total_cost,
+            voicings: voicings.iter().map(JsVoicing::from).collect(),
+        };
+        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn optimize_auto_capo(
+        &self,
+        chords_js: JsValue,
+        tuning: &str,
+        profile: &str,
+    ) -> Result<JsValue, JsValue> {
+        let t = parse_tuning(tuning)?;
+        let p = parse_profile(profile)?;
+        let inputs: Vec<JsChordInput> = serde_wasm_bindgen::from_value(chords_js)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let labels: Vec<ChordLabel> = inputs
+            .into_iter()
+            .map(|c| ChordLabel::from_state(c.state, c.bass))
+            .collect();
+        let res = self
+            .inner
+            .optimize_auto_capo(&labels, t, p)
+            .map_err(to_js_err)?;
+        let out = JsAutoCapoResult {
+            best_capo: res.best_capo,
+            best_objective: res.best_objective,
+            capo_objectives: res.capo_objectives.to_vec(),
+            best_voicings: res.best_voicings.iter().map(JsVoicing::from).collect(),
+        };
+        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}
+
+/// Causal online voicing selector for Live Mic mode.
+#[wasm_bindgen]
+pub struct WasmLiveVoicingTracker {
+    inner: CoreLiveVoicingTracker,
+}
+
+#[wasm_bindgen]
+impl WasmLiveVoicingTracker {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        tuning: &str,
+        capo: u8,
+        profile: &str,
+        chords_db_json: Option<String>,
+    ) -> Result<Self, JsValue> {
+        let t = parse_tuning(tuning)?;
+        let p = parse_profile(profile)?;
+        let anchors = match chords_db_json {
+            Some(j) => ChordsDbAnchorSet::from_json_str(&j).map_err(to_js_err)?,
+            None => ChordsDbAnchorSet::default(),
+        };
+        let inner = CoreLiveVoicingTracker::new(CoreVoicingEngine::new(anchors), t, capo, p)
+            .map_err(to_js_err)?;
+        Ok(Self { inner })
+    }
+
+    pub fn step(&mut self, state: usize, bass: Option<u8>) -> Result<JsValue, JsValue> {
+        let v = self
+            .inner
+            .step(ChordLabel::from_state(state, bass))
+            .map_err(to_js_err)?;
+        let out = JsVoicing::from(&v);
+        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+}

@@ -1,5 +1,9 @@
 [workspace]
-members = ["crates/fretcraft-core"]
+members = [
+    "crates/fretcraft-core",
+    "crates/fretcraft-py",
+    "crates/fretcraft-wasm",
+]
 resolver = "2"
 
 [workspace.package]

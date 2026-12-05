@@ -13,6 +13,9 @@
 //!   3. **Causal Live Mic Tracker** ([`LiveVoicingTracker`])
 //! - **Smart Auto-Capo** across `capo ∈ 0..=7` with register regularization for `capo > 5`.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
 use serde::{Deserialize, Serialize};
 
 use crate::viterbi::{decode_chord_state, ChordLabel, ChordQuality};
@@ -295,13 +298,21 @@ pub struct AutoCapoResult {
     pub best_voicings: Vec<Voicing>,
 }
 
+/// Precomputed logarithmic fret positions (mm, 648 mm scale) for frets `0..=24`.
+const FRET_MM_LUT: [f32; 25] = [
+    0.0, 36.370_274, 70.699_005, 103.101_35, 133.688_13, 162.561_04, 189.816_12, 215.544_13,
+    239.830_57, 262.756_26, 284.397_4, 304.826_05, 324.0, 342.185_15, 359.349_5, 375.550_66,
+    390.844_06, 405.280_52, 418.908_05, 431.772_06, 443.915_28, 455.378_1, 466.198_7, 476.413_02,
+    486.055_08,
+];
+
 /// Computes the exact logarithmic physical distance (in mm) of absolute fret `abs_fret` from
 /// the guitar nut on a `648 mm` standard scale: `x(f) = 648 * (1 - 2^(-f / 12))`.
 #[inline]
 #[must_use]
 pub fn fret_position_mm(abs_fret: u8) -> f32 {
-    if abs_fret == 0 {
-        0.0
+    if let Some(&cached) = FRET_MM_LUT.get(usize::from(abs_fret)) {
+        cached
     } else {
         SCALE_LENGTH_MM * (1.0 - 2.0_f32.powf(-(f32::from(abs_fret)) / 12.0))
     }
@@ -322,10 +333,30 @@ pub fn passes_eadgbe_open_guard(frets: &[Option<u8>; NUM_STRINGS], tuning: Tunin
     frets.iter().flatten().all(|&f| f <= 4)
 }
 
-/// Algorithmic Voicing Generator + DP Optimizer + Smart Auto-Capo engine.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct CandidateCacheKey {
+    state: usize,
+    bass: Option<u8>,
+    tuning: Tuning,
+    capo: u8,
+    profile: OptimizationProfile,
+}
+
+/// Algorithmic Voicing Generator + DP Optimizer + Smart Auto-Capo engine with deterministic
+/// candidate memoization.
+#[derive(Debug)]
 pub struct VoicingEngine {
     anchors: ChordsDbAnchorSet,
+    candidate_cache: Mutex<HashMap<CandidateCacheKey, Arc<Vec<Voicing>>>>,
+}
+
+impl Clone for VoicingEngine {
+    fn clone(&self) -> Self {
+        Self {
+            anchors: self.anchors.clone(),
+            candidate_cache: Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 impl Default for VoicingEngine {
@@ -337,8 +368,11 @@ impl Default for VoicingEngine {
 impl VoicingEngine {
     /// Creates a new [`VoicingEngine`] backed by the provided `chords-db` compatible anchor set.
     #[must_use]
-    pub const fn new(anchors: ChordsDbAnchorSet) -> Self {
-        Self { anchors }
+    pub fn new(anchors: ChordsDbAnchorSet) -> Self {
+        Self {
+            anchors,
+            candidate_cache: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Generates ranked candidate voicings for a single [`ChordLabel`] at `(tuning, capo, profile)`.
@@ -352,6 +386,19 @@ impl VoicingEngine {
         capo: u8,
         profile: OptimizationProfile,
     ) -> Result<Vec<Voicing>, FretCraftError> {
+        Ok(self
+            .generate_candidates_arc(chord, tuning, capo, profile)?
+            .as_ref()
+            .clone())
+    }
+
+    fn generate_candidates_arc(
+        &self,
+        chord: ChordLabel,
+        tuning: Tuning,
+        capo: u8,
+        profile: OptimizationProfile,
+    ) -> Result<Arc<Vec<Voicing>>, FretCraftError> {
         if capo > MAX_CAPO {
             return Err(FretCraftError::InvalidArgument(format!(
                 "capo={capo} exceeds maximum allowed {MAX_CAPO}"
@@ -364,9 +411,37 @@ impl VoicingEngine {
             )));
         }
 
+        let key = CandidateCacheKey {
+            state: chord.state,
+            bass: chord.bass.map(|b| b % NUM_ROOTS as u8),
+            tuning,
+            capo,
+            profile,
+        };
+        if let Ok(cache) = self.candidate_cache.lock() {
+            if let Some(cached) = cache.get(&key) {
+                return Ok(Arc::clone(cached));
+            }
+        }
+
+        let arc_res = self.compute_candidates_uncached(chord, tuning, capo, profile);
+        if let Ok(mut cache) = self.candidate_cache.lock() {
+            cache.insert(key, Arc::clone(&arc_res));
+        }
+
+        Ok(arc_res)
+    }
+
+    fn compute_candidates_uncached(
+        &self,
+        chord: ChordLabel,
+        tuning: Tuning,
+        capo: u8,
+        profile: OptimizationProfile,
+    ) -> Arc<Vec<Voicing>> {
         // No-Chord state returns a clean silent/muted rest voicing with zero cost.
         if chord.state == NO_CHORD_STATE {
-            return Ok(vec![Voicing {
+            return Arc::new(vec![Voicing {
                 state: NO_CHORD_STATE,
                 tuning,
                 capo,
@@ -402,8 +477,8 @@ impl VoicingEngine {
         let open_midi = tuning.open_midi();
         let eff_open: [u8; NUM_STRINGS] = std::array::from_fn(|s| open_midi[s] + capo);
 
-        let mut seen: Vec<[Option<u8>; NUM_STRINGS]> = Vec::new();
-        let mut results: Vec<Voicing> = Vec::new();
+        let mut seen: HashSet<[Option<u8>; NUM_STRINGS]> = HashSet::with_capacity(64);
+        let mut results: Vec<Voicing> = Vec::with_capacity(32);
 
         // 1. Inject matching EADGBE open-chord anchors from `chords-db` schema.
         if tuning == Tuning::Eadgbe {
@@ -411,7 +486,7 @@ impl VoicingEngine {
                 if !passes_eadgbe_open_guard(&anchor_frets, tuning) {
                     continue;
                 }
-                if !seen.contains(&anchor_frets) {
+                if seen.insert(anchor_frets) {
                     if let Some(v) = evaluate_voicing(
                         chord.state,
                         tuning,
@@ -422,7 +497,6 @@ impl VoicingEngine {
                         true,
                         profile,
                     ) {
-                        seen.push(anchor_frets);
                         results.push(v);
                     }
                 }
@@ -467,7 +541,7 @@ impl VoicingEngine {
                 &eff_open,
                 &required_pcs,
                 &mut |frets| {
-                    if !seen.contains(&frets) {
+                    if seen.insert(frets) {
                         if let Some(v) = evaluate_voicing(
                             chord.state,
                             tuning,
@@ -478,7 +552,6 @@ impl VoicingEngine {
                             false,
                             profile,
                         ) {
-                            seen.push(frets);
                             results.push(v);
                         }
                     }
@@ -511,7 +584,7 @@ impl VoicingEngine {
                         }
                     }
                 }
-                if count >= 2 && passes_eadgbe_open_guard(&cur, tuning) && !seen.contains(&cur) {
+                if count >= 2 && passes_eadgbe_open_guard(&cur, tuning) && seen.insert(cur) {
                     if let Some(v) = evaluate_voicing(
                         chord.state,
                         tuning,
@@ -522,7 +595,6 @@ impl VoicingEngine {
                         false,
                         profile,
                     ) {
-                        seen.push(cur);
                         results.push(v);
                     }
                 }
@@ -561,7 +633,7 @@ impl VoicingEngine {
             }
         }
 
-        Ok(results)
+        Arc::new(results)
     }
 
     /// Optimizes a full chord progression using either:
@@ -577,11 +649,54 @@ impl VoicingEngine {
         if chords.is_empty() {
             return Ok((0.0, Vec::new()));
         }
-
-        let mut layers: Vec<Vec<Voicing>> = Vec::with_capacity(chords.len());
-        for &c in chords {
-            layers.push(self.generate_candidates(c, tuning, capo, profile)?);
+        if capo > MAX_CAPO {
+            return Err(FretCraftError::InvalidArgument(format!(
+                "capo={capo} exceeds maximum allowed {MAX_CAPO}"
+            )));
         }
+
+        // Single lock lookup pass across all chords in the progression, computing only cache misses.
+        let mut layers: Vec<Option<Arc<Vec<Voicing>>>> = vec![None; chords.len()];
+        let mut misses: Vec<(usize, ChordLabel, CandidateCacheKey)> = Vec::new();
+        if let Ok(cache) = self.candidate_cache.lock() {
+            for (idx, &c) in chords.iter().enumerate() {
+                if c.state >= NUM_CHORD_STATES {
+                    return Err(FretCraftError::InvalidArgument(format!(
+                        "chord state={} out of bounds 0..{NUM_CHORD_STATES}",
+                        c.state
+                    )));
+                }
+                let key = CandidateCacheKey {
+                    state: c.state,
+                    bass: c.bass.map(|b| b % NUM_ROOTS as u8),
+                    tuning,
+                    capo,
+                    profile,
+                };
+                if let Some(hit) = cache.get(&key) {
+                    layers[idx] = Some(Arc::clone(hit));
+                } else {
+                    misses.push((idx, c, key));
+                }
+            }
+        }
+        if !misses.is_empty() {
+            let mut computed = Vec::with_capacity(misses.len());
+            for (idx, c, key) in misses {
+                let arc_res = self.compute_candidates_uncached(c, tuning, capo, profile);
+                layers[idx] = Some(Arc::clone(&arc_res));
+                computed.push((key, arc_res));
+            }
+            if let Ok(mut cache) = self.candidate_cache.lock() {
+                for (key, arc_res) in computed {
+                    cache.insert(key, arc_res);
+                }
+            }
+        }
+        let layers: Vec<Arc<Vec<Voicing>>> = layers
+            .into_iter()
+            .map(|opt| opt.expect("all layers populated"))
+            .collect();
 
         match profile {
             OptimizationProfile::IntermediateAdvanced => {
@@ -704,107 +819,271 @@ impl LiveVoicingTracker {
     }
 }
 
-/// Exact Sum-Cost DP over candidate layers (optionally enforcing a hard per-step bottleneck cap).
-fn solve_sum_cost_dp(
-    layers: &[Vec<Voicing>],
-    profile: OptimizationProfile,
+/// Flat-buffer DP solver returning `(total_cost, max_step_cost, best_indices)` without
+/// cloning `Voicing` structs on intermediate cap sweeps.
+#[allow(clippy::too_many_arguments)]
+fn solve_sum_cost_dp_indices(
+    layers: &[Arc<Vec<Voicing>>],
+    edges: &[f32],
+    stride: usize,
+    dp: &mut [f32],
+    bp: &mut [usize],
+    out_indices: &mut [usize],
     max_step_cap: Option<f32>,
-) -> (f32, Vec<Voicing>) {
+) -> Option<(f32, f32)> {
     let t_len = layers.len();
-    let mut dp: Vec<Vec<f32>> = layers
-        .iter()
-        .map(|l| vec![f32::INFINITY; l.len()])
-        .collect();
-    let mut bp: Vec<Vec<usize>> = layers.iter().map(|l| vec![0; l.len()]).collect();
+    dp.fill(f32::INFINITY);
 
     for (j, cand) in layers[0].iter().enumerate() {
         let c = cand.cost.total;
         if max_step_cap.is_none_or(|cap| c <= cap + 1e-5) {
-            dp[0][j] = c;
+            dp[j] = c;
         }
     }
 
     for t in 1..t_len {
-        for (j, curr) in layers[t].iter().enumerate() {
-            if max_step_cap.is_some_and(|cap| curr.cost.total > cap + 1e-5) {
+        let prev_len = layers[t - 1].len();
+        let curr_len = layers[t].len();
+        let prev_dp_row = (t - 1) * stride;
+        let curr_dp_row = t * stride;
+        let edge_base = (t - 1) * stride * stride;
+
+        for j in 0..curr_len {
+            let curr_cost = layers[t][j].cost.total;
+            if max_step_cap.is_some_and(|cap| curr_cost > cap + 1e-5) {
                 continue;
             }
             let mut best_sc = f32::INFINITY;
             let mut best_i = 0;
-            for (i, prev) in layers[t - 1].iter().enumerate() {
-                if !dp[t - 1][i].is_finite() {
+            for i in 0..prev_len {
+                let prev_dp = dp[prev_dp_row + i];
+                if !prev_dp.is_finite() {
                     continue;
                 }
-                let tr = transition_cost(prev, curr, profile);
-                let step_cost = curr.cost.total + tr;
+                let tr = edges[edge_base + i * stride + j];
+                let step_cost = curr_cost + tr;
                 if max_step_cap.is_some_and(|cap| step_cost > cap + 1e-5) {
                     continue;
                 }
-                let total = dp[t - 1][i] + step_cost;
+                let total = prev_dp + step_cost;
                 if total < best_sc {
                     best_sc = total;
                     best_i = i;
                 }
             }
-            dp[t][j] = best_sc;
-            bp[t][j] = best_i;
+            dp[curr_dp_row + j] = best_sc;
+            bp[curr_dp_row + j] = best_i;
         }
     }
 
-    let (mut cur_j, best_total) = dp[t_len - 1]
+    let last_row = &dp[(t_len - 1) * stride..(t_len - 1) * stride + layers[t_len - 1].len()];
+    let (mut cur_j, best_total) = last_row
         .iter()
         .enumerate()
         .min_by(|a, b| a.1.total_cmp(b.1))
         .map_or((0, f32::INFINITY), |(idx, &v)| (idx, v));
 
     if !best_total.is_finite() {
-        return (f32::INFINITY, Vec::new());
+        return None;
     }
 
-    let mut path = Vec::with_capacity(t_len);
     for t in (0..t_len).rev() {
-        path.push(layers[t][cur_j].clone());
+        out_indices[t] = cur_j;
         if t > 0 {
-            cur_j = bp[t][cur_j];
+            cur_j = bp[t * stride + cur_j];
         }
     }
-    path.reverse();
-    (best_total, path)
+
+    let mut actual_max = layers[0][out_indices[0]].cost.total;
+    for t in 1..t_len {
+        let i = out_indices[t - 1];
+        let j = out_indices[t];
+        let edge = edges[(t - 1) * stride * stride + i * stride + j];
+        let sc = layers[t][j].cost.total + edge;
+        if sc > actual_max {
+            actual_max = sc;
+        }
+    }
+
+    Some((best_total, actual_max))
+}
+
+#[inline]
+fn transition_cost_with_centroids(
+    prev: &Voicing,
+    c_prev: f32,
+    curr: &Voicing,
+    c_curr: f32,
+    profile: OptimizationProfile,
+) -> f32 {
+    if prev.state == NO_CHORD_STATE || curr.state == NO_CHORD_STATE {
+        return 0.0;
+    }
+    if prev.frets == curr.frets {
+        return 0.0;
+    }
+
+    let shift_mm = (c_curr - c_prev).abs();
+
+    let mut changed_strings = 0_u32;
+    let mut anchor_fingers = 0_u32;
+    for s in 0..NUM_STRINGS {
+        match (prev.frets[s], curr.frets[s]) {
+            (Some(a), Some(b)) if a > 0 && a == b => anchor_fingers += 1,
+            (a, b) if a != b => changed_strings += 1,
+            _ => {}
+        }
+    }
+
+    let shift_weight = match profile {
+        OptimizationProfile::Beginner => 0.032_f32,
+        OptimizationProfile::IntermediateAdvanced => 0.020_f32,
+    };
+    let barre_switch = match (prev.barre, curr.barre) {
+        (BarreType::None, BarreType::Full) => 1.8_f32,
+        (BarreType::None, BarreType::Partial) => 0.9_f32,
+        (BarreType::Full, BarreType::Full) if shift_mm > 5.0 => 1.2_f32,
+        _ => 0.0_f32,
+    };
+
+    let raw = shift_weight * shift_mm + 0.30 * changed_strings as f32 + barre_switch
+        - 0.25 * anchor_fingers as f32;
+    raw.max(0.0)
+}
+
+fn precompute_edges(layers: &[Arc<Vec<Voicing>>], profile: OptimizationProfile) -> Vec<f32> {
+    let t_len = layers.len();
+    if t_len <= 1 {
+        return Vec::new();
+    }
+    let stride = TOP_K_CANDIDATES;
+    let mut centroids = vec![0.0_f32; t_len * stride];
+    for (t, layer) in layers.iter().enumerate() {
+        for (i, v) in layer.iter().enumerate() {
+            centroids[t * stride + i] = fretted_centroid_mm(v);
+        }
+    }
+    let mut edges = vec![0.0_f32; (t_len - 1) * stride * stride];
+    for t in 1..t_len {
+        let prev_l = &layers[t - 1];
+        let curr_l = &layers[t];
+        let base = (t - 1) * stride * stride;
+        let p_c_base = (t - 1) * stride;
+        let c_c_base = t * stride;
+        for (i, prev) in prev_l.iter().enumerate() {
+            let c_prev = centroids[p_c_base + i];
+            for (j, curr) in curr_l.iter().enumerate() {
+                edges[base + i * stride + j] = transition_cost_with_centroids(
+                    prev,
+                    c_prev,
+                    curr,
+                    centroids[c_c_base + j],
+                    profile,
+                );
+            }
+        }
+    }
+    edges
+}
+
+fn materialize_path(layers: &[Arc<Vec<Voicing>>], indices: &[usize]) -> Vec<Voicing> {
+    layers
+        .iter()
+        .zip(indices.iter())
+        .map(|(l, &idx)| l[idx].clone())
+        .collect()
+}
+
+/// Exact Sum-Cost DP over candidate layers (optionally enforcing a hard per-step bottleneck cap).
+fn solve_sum_cost_dp(
+    layers: &[Arc<Vec<Voicing>>],
+    profile: OptimizationProfile,
+    max_step_cap: Option<f32>,
+) -> (f32, Vec<Voicing>) {
+    let t_len = layers.len();
+    let stride = TOP_K_CANDIDATES;
+    let edges = precompute_edges(layers, profile);
+    let mut dp = vec![f32::INFINITY; t_len * stride];
+    let mut bp = vec![0_usize; t_len * stride];
+    let mut indices = vec![0_usize; t_len];
+    match solve_sum_cost_dp_indices(
+        layers,
+        &edges,
+        stride,
+        &mut dp,
+        &mut bp,
+        &mut indices,
+        max_step_cap,
+    ) {
+        Some((total, _)) => (total, materialize_path(layers, &indices)),
+        None => (f32::INFINITY, Vec::new()),
+    }
 }
 
 /// Exact Hybrid Sum + Bottleneck/Minimax DP for [`OptimizationProfile::Beginner`].
 ///
-/// Minimizes `sum_cost + lambda * max_step_cost` (`lambda = 2.0`) by enumerating the bottleneck
-/// step-cost thresholds and solving constrained Sum-Cost DP for each unique cap.
+/// Minimizes `sum_cost + lambda * max_step_cost` (`lambda = 2.0`) by sweeping distinct bottleneck
+/// thresholds strictly below the unconstrained path's max step cost.
 fn solve_hybrid_sum_minimax_dp(
-    layers: &[Vec<Voicing>],
+    layers: &[Arc<Vec<Voicing>>],
     profile: OptimizationProfile,
 ) -> (f32, Vec<Voicing>) {
     const BOTTLENECK_WEIGHT: f32 = 2.0;
 
-    // Collect distinct candidate step costs (node + edge) to form exact bottleneck caps.
+    let t_len = layers.len();
+    let stride = TOP_K_CANDIDATES;
+    let edges = precompute_edges(layers, profile);
+    let mut dp = vec![f32::INFINITY; t_len * stride];
+    let mut bp = vec![0_usize; t_len * stride];
+    let mut cur_indices = vec![0_usize; t_len];
+    let mut best_indices = vec![0_usize; t_len];
+
+    let Some((unc_sum, unc_max)) = solve_sum_cost_dp_indices(
+        layers,
+        &edges,
+        stride,
+        &mut dp,
+        &mut bp,
+        &mut cur_indices,
+        None,
+    ) else {
+        return (f32::INFINITY, Vec::new());
+    };
+    let mut best_obj = unc_sum + BOTTLENECK_WEIGHT * unc_max;
+    best_indices.copy_from_slice(&cur_indices);
+
     let mut caps: Vec<f32> = Vec::new();
-    for cand in &layers[0] {
-        caps.push(cand.cost.total);
+    for cand in layers[0].iter() {
+        if cand.cost.total < unc_max - 1e-4 {
+            caps.push(cand.cost.total);
+        }
     }
-    for t in 1..layers.len() {
-        for prev in &layers[t - 1] {
-            for curr in &layers[t] {
-                caps.push(curr.cost.total + transition_cost(prev, curr, profile));
+    for t in 1..t_len {
+        let base = (t - 1) * stride * stride;
+        let prev_len = layers[t - 1].len();
+        let curr_len = layers[t].len();
+        for i in 0..prev_len {
+            for j in 0..curr_len {
+                let sc = layers[t][j].cost.total + edges[base + i * stride + j];
+                if sc < unc_max - 1e-4 {
+                    caps.push(sc);
+                }
             }
         }
     }
+    if caps.is_empty() {
+        return (best_obj, materialize_path(layers, &best_indices));
+    }
     caps.sort_by(f32::total_cmp);
-    // Deduplicate within 1e-3 tolerance for fast exact sweep.
+
     let mut unique_caps: Vec<f32> = Vec::new();
     for c in caps {
         if unique_caps.last().is_none_or(|&prev| (c - prev) > 1e-3) {
             unique_caps.push(c);
         }
     }
-    // Downsample evenly if very long progressions produce many unique thresholds, always keeping endpoints.
-    if unique_caps.len() > 48 {
-        let step = unique_caps.len() / 48;
+    if unique_caps.len() > 24 {
+        let step = unique_caps.len() / 24;
         let mut sampled: Vec<f32> = unique_caps.iter().step_by(step.max(1)).copied().collect();
         if let Some(&last) = unique_caps.last() {
             if sampled.last() != Some(&last) {
@@ -814,33 +1093,25 @@ fn solve_hybrid_sum_minimax_dp(
         unique_caps = sampled;
     }
 
-    let mut best_obj = f32::INFINITY;
-    let mut best_path = Vec::new();
-
     for cap in unique_caps {
-        let (sum_cost, path) = solve_sum_cost_dp(layers, profile, Some(cap));
-        if sum_cost.is_finite() {
-            // Compute actual bottleneck achieved on `path`.
-            let mut actual_max = path[0].cost.total;
-            for t in 1..path.len() {
-                let sc = path[t].cost.total + transition_cost(&path[t - 1], &path[t], profile);
-                if sc > actual_max {
-                    actual_max = sc;
-                }
-            }
+        if let Some((sum_cost, actual_max)) = solve_sum_cost_dp_indices(
+            layers,
+            &edges,
+            stride,
+            &mut dp,
+            &mut bp,
+            &mut cur_indices,
+            Some(cap),
+        ) {
             let obj = sum_cost + BOTTLENECK_WEIGHT * actual_max;
             if obj < best_obj {
                 best_obj = obj;
-                best_path = path;
+                best_indices.copy_from_slice(&cur_indices);
             }
         }
     }
 
-    if !best_obj.is_finite() {
-        solve_sum_cost_dp(layers, profile, None)
-    } else {
-        (best_obj, best_path)
-    }
+    (best_obj, materialize_path(layers, &best_indices))
 }
 
 /// Computes ergonomic hand-transition cost between consecutive voicings `prev` -> `curr`.

@@ -16,6 +16,17 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
+# Binding binaries & compiled packages (PyO3 / WASM)
+*.pyd
+*.so
+*.dylib
+*.dll
+*.wasm
+*.whl
+crates/fretcraft-wasm/pkg/
+crates/fretcraft-wasm/pkg-node/
+crates/fretcraft-wasm/pkg-web/
+
 # Audio, SoundFonts & ML binary artifacts
 *.wav
 *.mp3

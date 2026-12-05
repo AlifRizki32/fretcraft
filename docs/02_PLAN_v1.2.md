@@ -12,7 +12,7 @@ Rencana ini memecah pengerjaan **FretCraft v1.2** menjadi **11 gerbang berurutan
 |---|---|---|---|
 | **00** | Bootstrap toolchain, tata kelola v1.2 & audit lisensi primer | `.gitignore`, `.venv/`, `AGENT_RULES.md`, Blueprint, Plan, `AUDIT.md` (0 sel tidak jelas) | **Selesai (`10a3b8b`)** |
 | **01A** | Monorepo & Rust Core (`crates/fretcraft-core`) | `resample.rs`, `cqt.rs`, `tuning.rs`, `stream.rs`, `viterbi.rs`, `voicing.rs`; `cargo test` + `clippy -D warnings` + `fmt` | **Aktif (Sesi Ini)** |
-| **01B** | Binding PyO3 & WASM, Golden Vectors v2, Baseline PCP & Kunci Awal `shared/LOCKS.json` | 200 batch + 50 stream (1–4096, 58–61) + 20 resample + 30 decoder (`< 1e-4`/exact), `baseline_pcp.csv`, `RFC-0001` | Terjadwal |
+| **01B** | Binding PyO3 & WASM, Golden Vectors v2, Baseline PCP & Kunci Awal `shared/LOCKS.json` | 200 batch + 50 stream (1–4096, 58–61) + 20 resample + 30 decoder (`< 1e-4`/exact), `python/pcp_baseline.py` (lulus uji sintetis; eksekusi GuitarSet `baseline_pcp.csv` di Tahap 02), `RFC-0001` | Aktif (Sesi Ini) |
 | **02** | Korpus cleanroom, sintesis SFZ/SF3, dedupe multi-tahap, augmentasi & Kunci Penuh `shared/LOCKS.json` | `source_id` + hash PCM 22,05k + `fpcalc`, `train∩val∩test == ∅`, FP16 `log1p` `<= 4 GB`, kurikulum 70:30 + 25–30% SFZ alt-tuning, `chord_vocab.json`, `split_manifest.json`, `norm_stats.json`, `audit_gate.py` | Terjadwal |
 | **03** | Model `FretCraftNet-Tiny`, KD Alignment & Dry-Run Lokal | Overfit 1 batch, paritas transposisi `100%`, uji alignment waktu KD (*centered* vs *causal*) | Terjadwal |
 | **04** | Training Kaggle T4 Resumable (Jalur A Akademik vs Jalur B Cleanroom) | Checkpoint resumable, log terpisah Jalur A (`CC BY-NC-SA 4.0`) vs Jalur B (`MIT`/`Apache-2.0`) | Terjadwal |
@@ -59,9 +59,9 @@ Rencana ini memecah pengerjaan **FretCraft v1.2** menjadi **11 gerbang berurutan
     - **20** kasus `resample.rs` (`48000 -> 22050` & `44100 -> 22050`),
     - **30** kasus `viterbi.rs` (Live forward/fixed-lag & File HSMM + ekor geometrik),
     - Toleransi wajib: `max_abs_diff < 1e-4` untuk fitur float dan *exact match* untuk state/voicing diskret.
-  - Jalankan **Baseline PCP** (*Pitch Class Profile* template matching) dan simpan artefak `docs/paper/tables/baseline_pcp.csv`.
-  - Buat **kunci tahap awal `shared/LOCKS.json`** (SHA-256 Golden Vectors v2, kontrak DSP/tuning/stream/decoder/voicing, serta `baseline_pcp.csv`) dan sahkan melalui **`docs/decisions/RFC-0001-*.md`**.
-- **Exit Gate**: 300/300 Golden Vectors v2 hijau lintas PyO3 & WASM; `baseline_pcp.csv`, `RFC-0001`, dan `shared/LOCKS.json` (kunci awal) terkunci.
+  - Implementasikan **Baseline PCP klasik** (`python/pcp_baseline.py`, Krumhansl-Schmuckler + CQT PyO3 + HSMM `viterbi.rs`) dan lulus uji unit sintetis pada `pytest`. Catatan urutan riset: eksekusi resmi `docs/paper/tables/baseline_pcp.csv` pada GuitarSet P1 dijalankan di awal **Tahap 02** segera setelah korpus GuitarSet diunduh dan `split_manifest.json` terkunci.
+  - Buat **kunci tahap awal `shared/LOCKS.json`** (SHA-256 Golden Vectors v2, kontrak DSP/tuning/stream/decoder/voicing, dan `RFC-0001`), diverifikasi otomatis via `scripts/verify_locks.py`.
+- **Exit Gate**: 300/300 Golden Vectors v2 hijau lintas Rust, PyO3, dan Node-WASM; `pcp_baseline.py` lulus uji sintetis; `RFC-0001` dan `shared/LOCKS.json` (tahap 1) terkunci.
 
 ---
 
@@ -80,7 +80,7 @@ Rencana ini memecah pengerjaan **FretCraft v1.2** menjadi **11 gerbang berurutan
     - Pergeseran pitch **`±5` semitone** diikuti **rotasi siklik label & logit teacher** secara presisi,
     - Detuning halus **`±40` cent**,
     - Variasi gain **`-20..+6 dB`**, ditambah konvolusi RIR & injeksi noise cleanroom.
-  - **Kunci Penuh `shared/LOCKS.json`**: Melengkapi `shared/LOCKS.json` dengan digest SHA-256 untuk **`chord_vocab.json`**, **`split_manifest.json`**, **`norm_stats.json`** (dihitung eksklusif per *training fold*), dan **`audit_gate.py`**.
+  - **Kunci Penuh `shared/LOCKS.json`**: Jalankan evaluasi resmi `python/pcp_baseline.py` pada GuitarSet P1 untuk menghasilkan `docs/paper/tables/baseline_pcp.csv`, lalu lengkapi `shared/LOCKS.json` dengan digest SHA-256 untuk **`chord_vocab.json`**, **`split_manifest.json`**, **`norm_stats.json`** (dihitung eksklusif per *training fold*), **`baseline_pcp.csv`**, dan **`audit_gate.py`**.
 - **Exit Gate**: `audit_gate.py` lulus 0 pelanggaran, tes `train ∩ val ∩ test == ∅` lulus, ukuran fitur FP16 `<= 4 GB`, dan kunci penuh `shared/LOCKS.json` tersahkan.
 
 ---
