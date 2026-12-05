@@ -27,39 +27,36 @@ Perubahan arsitektural kunci dari v1.1 ke v1.2 berdasarkan temuan riset dan audi
 [Mic getUserMedia (AEC/NS/AGC=false)] / [Audio File]
                       │
                       ▼
-        crates/fretcraft-core :: resampler
-           (rubato, sinc_len = 64)
+        crates/fretcraft-core :: resample.rs
+           (rubato SincFixedIn, sinc_len = 64; 48k/44.1k -> 22.05k)
                       │
                       ▼
-        crates/fretcraft-core :: cqt_frontend
-   6-Octave D2–C#8 (144 bins, 24 bpo, hop = 1024)
+        crates/fretcraft-core :: cqt.rs + stream.rs
+   6-Octave D2–C#8 (144 bins, 24 bpo, hop = 1024, 6x FFT 512)
    Polyphase Half-Band IIR-7 (80 dB) + Synced Ring-Buffer
-   Causal Window (Ablation: SymHann / DualHann / Gammatone / Asym-VQT g=2Hz)
-                      │
-                      ▼
-              Raw log1p Features
-        (per-fold stats applied outside core)
+   Causal Window (SymHann / DualHann rho=0.20 / Gammatone m=4,p=0.20 / Asym-VQT g=2Hz,rho=0.25)
                       │
                       ▼
         crates/fretcraft-core :: tuning.rs
-   Weighted Circular Stats (< 1.2 kHz, EMA T_half=2.0s, |z|>0.55)
-            + Lanczos-3 6-Tap Fractional Shift
+   Weighted Circular Stats on Parabolic Log-CQT Peaks (< 1.2 kHz, EMA T_half=2.0s, |z|>0.55, low flux)
+   + Lanczos-3 6-Tap Shift on Linear CQT Magnitude (clamped >= 0) -> Raw log1p Features
+        (per-fold stats applied outside core)
                       │
                       ▼
    Dedicated Module Worker (numThreads=1, proxy=false, COOP/COEP=OFF)
         FretCraftNet-Tiny (ONNX MatMul-INT8 <8MB / FP16)
-      Heads: 133 Chord States (12x11+N) + Conditional Bass + Boundary
+      Heads: 133 Chord States (12x11+N) + Conditional Bass (13) + Boundary
                       │
                       ▼
         crates/fretcraft-core :: viterbi.rs
-   Live: Forward Filtering (Tentative) + Fixed-Lag Viterbi (Committed)
-   File: HSMM (D_max = 64 frames + geometric tail p_tail)
+   Live: Forward Filtering (Tentative) + Fixed-Lag Viterbi (L_v in {0,1,2,4,8}) + Boundary Gate
+   File: Factored HSMM (D_max = 64 frames + geometric tail p_tail)
                       │
                       ▼
         crates/fretcraft-core :: voicing.rs
    5 Tunings (EADGBE, Drop-D, Eb, DADGAD, Open G) + chords-db Anchor
    Log-mm Cost (648mm) + RHC + Anti (Open+Fret>4) + Auto-Capo 0..7 (reg c>5)
-   DP Profiles: Sum-Cost (Int/Adv) & Hybrid Sum+Minimax (Beginner)
+   DP Profiles: Sum-Cost (Int/Adv), Hybrid Sum+Minimax (Beginner), & Causal Live Mic
                       │
                       ▼
       Web UI (Glass-Clay Light #F4F6FB, Bilingual ID/EN, Cloudflare Pages)
@@ -92,10 +89,13 @@ Empat kandidat jendela diuji dalam matriks ablasi Tahap 03:
 - Pada pelatihan, statistik $(\mu_f, \sigma_f)$ dihitung eksklusif pada *training split* tiap fold, lalu di-bake/disimpan sebagai vektor tetap di `shared/LOCKS.json` untuk inferensi.
 
 ### 3.5 Pelacakan Tuning & Kompensasi Lanczos-3 (`tuning.rs`)
-- **Ekstraksi Deviasi**: Menghitung fase/magnitudo pada kuartal-nada (`24 bpo`) hanya di pita **`< 1,2 kHz`** (menghindari inharmonisitas parsial tinggi dan noise gesekan senar), lalu mengonversi offset sen ke sudut sirkular $\theta \in [-\pi, \pi)$.
-- **Statistik Sirkular Terbobot**: Resultan kompleks $z_t = (1 - \alpha) z_{t-1} + \alpha \sum_{b < 1.2\text{kHz}} w_b e^{i \theta_b}$ dengan EMA waktu paruh **`T_half = 2,0 s`**.
-- **Gerbang Kepercayaan**: Pergeseran tuning hanya diperbarui jika **`|z| > 0,55`**; saat senyap, perkusi, atau akor sangat disonan, nilai tuning ditahan aman (*hold*).
-- **Pergeseran Fraksional**: Mengoreksi spektrum CQT sebesar $-\Delta b$ bin menggunakan kernel **Lanczos-3 6-tap** agar transposisi sen tidak mendistorsi puncak harmonik.
+- **Ekstraksi Deviasi**: Mendeteksi puncak spektral lokal dengan interpolasi parabolik pada log-CQT pita **`< 1,2 kHz`** (menghindari inharmonisitas parsial tinggi dan noise gesekan senar), mengonversi offset sub-bin ke sudut sirkular $\theta \in [-\pi, \pi)$ (`±50` cent), dan menerapkan gerbang *spectral flux* rendah agar transien serangan senar tidak menggeser estimasi tuning.
+- **Statistik Sirkular Terbobot**: Resultan kompleks $z_t = (1 - \alpha) z_{t-1} + \alpha \sum_{p < 1.2\text{kHz}} w_p e^{i \theta_p}$ dengan EMA waktu paruh **`T_half = 2,0 s`**.
+- **Gerbang Kepercayaan**: Pergeseran tuning hanya diperbarui jika **`|z| > 0,55`** dan *spectral flux* rendah; saat senyap, perkusi, atau akor sangat disonan, nilai tuning ditahan aman (*hold*).
+- **Pergeseran Fraksional**: Mengoreksi **magnitudo linier CQT sebelum `log1p`** sebesar $-\Delta b$ bin menggunakan kernel **Lanczos-3 Windowed-Sinc 6-tap** dengan clamping non-negatif ($\ge 0$), baru kemudian diterapkan `log1p`.
+
+### 3.6 Streaming Deterministik (`stream.rs`)
+- Mengekspos API `push(&[f32]) -> Vec<Frame>` dengan state filter IIR-7 persisten, Synced Ring-Buffer, dan kontinuitas fase dekimasi (delay line + offset `mod 2`) sehingga pemrosesan chunk acak `1..4096` sampel (termasuk chunk kecil `58–61` sampel) identik dengan mode batch (`max_abs_diff < 1e-4`).
 
 ---
 
@@ -150,7 +150,7 @@ Detail audit hukum seluruh sumber tercatat di [`docs/licenses/AUDIT.md`](license
 
 ---
 
-## 8. Arsitektur Web, Deployment & Kontrak `LOCKS.json`
+## 8. Arsitektur Web, Deployment & Kontrak `shared/LOCKS.json`
 
 - **Eksekusi Worker**: Dedicated Module Worker (`numThreads = 1`, `proxy = false`), **COOP/COEP mati secara default** (kompatibel penuh dengan embed/CDN standar tanpa `SharedArrayBuffer`).
 - **Audio Input**: `getUserMedia` dengan `echoCancellation: false`, `noiseSuppression: false`, `autoGainControl: false`.

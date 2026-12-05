@@ -1,93 +1,179 @@
-# FretCraft v1.2 — Rencana Eksekusi Bertahap (Phase Plan)
+# FretCraft v1.2 — Rencana Eksekusi Bertahap (11 Gerbang Riset & Rekayasa)
 
-> **Referensi Utama**: [`AGENT_RULES.md`](../AGENT_RULES.md) · [`docs/01_BLUEPRINT_v1.2.md`](01_BLUEPRINT_v1.2.md) · [`docs/licenses/AUDIT.md`](licenses/AUDIT.md)
+> **Referensi Utama**: [`AGENT_RULES.md`](../AGENT_RULES.md) · [`docs/01_BLUEPRINT_v1.2.md`](01_BLUEPRINT_v1.2.md) · [`docs/licenses/AUDIT.md`](licenses/AUDIT.md) · [`shared/README.md`](../shared/README.md)
 
-Rencana ini memecah pengerjaan **FretCraft v1.2** menjadi 7 gerbang berurutan (Tahap 00 s.d. Tahap 06). Setiap tahap baru hanya boleh dimulai setelah seluruh kriteria *Exit Gate* tahap sebelumnya terverifikasi.
+Rencana ini memecah pengerjaan **FretCraft v1.2** menjadi **11 gerbang berurutan** (`00`, `01A`, `01B`, `02`, `03`, `04`, `04.5`, `05`, `06`, `06.5`, `07`) dengan kontrak numerik dan ilmiah yang dikunci bertahap melalui [`shared/LOCKS.json`](../shared/LOCKS.json). Setiap gerbang baru hanya boleh dimulai setelah seluruh kriteria *Exit Gate* tahap sebelumnya lulus penuh.
 
 ---
 
-## Ringkasan Peta Tahapan
+## Ringkasan Peta 11 Gerbang
 
-| Tahap | Fokus Utama | Artefak Kunci | Status Saat Ini |
+| Tahap | Fokus Utama | Artefak Kunci & Angka Gerbang | Status |
 |---|---|---|---|
-| **Tahap 00** | Bootstrap toolchain, tata kelola v1.2, audit lisensi primer | `.gitignore`, `.venv/`, `AGENT_RULES.md`, `Blueprint`, `Plan`, `AUDIT.md` | **Sedang Diselesaikan (Sesi Ini)** |
-| **Tahap 01A** | Implementasi Rust Core (`crates/fretcraft-core`) | DSP (`rubato`, IIR-7, Synced Ring-Buffer, 4 jendela CQT, `log1p`), `tuning.rs`, `viterbi.rs`, `voicing.rs` | Berikutnya |
-| **Tahap 01B** | Binding PyO3 + WASM, uji paritas & `LOCKS.json` | Wheel `maturin`, paket `wasm-pack`, `shared/LOCKS.json` (SHA-256) | Terjadwal |
-| **Tahap 02** | Kurasi korpus cleanroom, sintesis SFZ/SF3, deduplikasi & augmentasi | Pipeline RIR/Noise terfilter, `fpcalc` dedup, manifest Jalur A vs Jalur B | Terjadwal |
-| **Tahap 03** | Pelatihan `FretCraftNet-Tiny`, ablasi jendela & Dual-Track A/B | Log/tabel/figur di `docs/paper/`, evaluasi `mir_eval` | Terjadwal |
-| **Tahap 04** | Ekspor ONNX, kuantisasi `MatMul`-only INT8 (`< 8 MB`) + FP16 & pin HF CDN | Model terkalibrasi, commit-hash HF terpisah Jalur A vs Jalur B | Terjadwal |
-| **Tahap 05** | Aplikasi Web Glass-Clay (`#F4F6FB`), Module Worker, ID/EN | Web app + Dedicated Worker (`numThreads=1`, `proxy=false`, COOP/COEP off) | Terjadwal |
-| **Tahap 06** | Verifikasi E2E Playwright, audit Cloudflare Pages & finalisasi paper | Laporan E2E, cek `< 25 MiB`/berkas, naskah akhir v1.2 | Terjadwal |
+| **00** | Bootstrap toolchain, tata kelola v1.2 & audit lisensi primer | `.gitignore`, `.venv/`, `AGENT_RULES.md`, Blueprint, Plan, `AUDIT.md` (0 sel tidak jelas) | **Selesai (`10a3b8b`)** |
+| **01A** | Monorepo & Rust Core (`crates/fretcraft-core`) | `resample.rs`, `cqt.rs`, `tuning.rs`, `stream.rs`, `viterbi.rs`, `voicing.rs`; `cargo test` + `clippy -D warnings` + `fmt` | **Aktif (Sesi Ini)** |
+| **01B** | Binding PyO3 & WASM, Golden Vectors v2, Baseline PCP & Kunci Awal `shared/LOCKS.json` | 200 batch + 50 stream (1–4096, 58–61) + 20 resample + 30 decoder (`< 1e-4`/exact), `baseline_pcp.csv`, `RFC-0001` | Terjadwal |
+| **02** | Korpus cleanroom, sintesis SFZ/SF3, dedupe multi-tahap, augmentasi & Kunci Penuh `shared/LOCKS.json` | `source_id` + hash PCM 22,05k + `fpcalc`, `train∩val∩test == ∅`, FP16 `log1p` `<= 4 GB`, kurikulum 70:30 + 25–30% SFZ alt-tuning, `chord_vocab.json`, `split_manifest.json`, `norm_stats.json`, `audit_gate.py` | Terjadwal |
+| **03** | Model `FretCraftNet-Tiny`, KD Alignment & Dry-Run Lokal | Overfit 1 batch, paritas transposisi `100%`, uji alignment waktu KD (*centered* vs *causal*) | Terjadwal |
+| **04** | Training Kaggle T4 Resumable (Jalur A Akademik vs Jalur B Cleanroom) | Checkpoint resumable, log terpisah Jalur A (`CC BY-NC-SA 4.0`) vs Jalur B (`MIT`/`Apache-2.0`) | Terjadwal |
+| **04.5** | Evaluasi Terkunci P1/P2/P3, Baseline, Kalibrasi & Ablasi Pareto | P1 `comp`: MajMin `>= 82%`, Root `>= 86%`, MIREX `>= 82%`, Triads `>= 78%`, Sevenths `>= 68%`, reduksi fragmentasi `>= 40%`; PCP/Chordino/BTC; Temp Scaling + ECE; Pareto `(L_a, L_v, W)` | Terjadwal |
+| **05** | Ekspor ONNX, Kuantisasi `MatMul`-only INT8/FP16 & HF CDN | ONNX `< 8 MB`, Top-1 Frame Agreement `>= 96%` vs PyTorch, `ΔMajMin < 1,0` poin, HF commit-hash pin | Terjadwal |
+| **06** | Web Studio, Playwright & Pengujian Perangkat Nyata | `RTF < 0,10x`, Desktop `latency_e2e_ms < 250 ms`, Mobile 4x throttle, Android Chrome + iOS Safari `>= 16.4`, Cache API + SHA-256, UI lengkap + `/credits` | Terjadwal |
+| **06.5** | User Study Within-Subject AB/BA (`N = 30–36`) | SUS Indonesia (Sharfina & Santoso 2016, target `>= 78,9`), Raw NASA-TLX, telemetri ergonomi, Shapiro-Wilk/Wilcoxon + Holm-Bonferroni, izin KEP & Informed Consent | Terjadwal |
+| **07** | Naskah Jurnal SINTA 2 / SINTA 1 & Verifikasi DOI Crossref | Manuskrip lengkap dari artefak JSON/CSV di `docs/paper/`, 100% referensi terverifikasi DOI Crossref | Terjadwal |
 
 ---
 
-## Rincian Tiap Tahap & Gerbang
+## Rincian Tiap Gerbang & Kriteria Kelulusan
 
-### Tahap 00 — Bootstrap Lingkungan, Spesifikasi v1.2 & Audit Lisensi Primer *(Sesi Ini)*
+### Tahap 00 — Bootstrap Lingkungan, Spesifikasi v1.2 & Audit Lisensi Primer *(Selesai)*
 - **Lingkup**:
-  - Inisialisasi Git (`main` -> `https://github.com/AlifRizki32/fretcraft`) dengan `.gitignore` ketat.
+  - Inisialisasi Git (`main` -> `https://github.com/AlifRizki32/fretcraft`) dengan `.gitignore` ketat (bebas `.env*`, `kaggle.json`, `*secret*`, `*token*`, biner audio/model).
   - Verifikasi toolchain lokal Windows (`rustc`, `cargo`, `wasm32-unknown-unknown`, `clippy`, `rustfmt`, `wasm-pack`, Python 3.11 + `.venv`, Node.js + `npm`/`pnpm`, `ffmpeg`, `fpcalc`).
-  - Verifikasi autentikasi `HF_TOKEN` dan `KAGGLE_API_TOKEN` tanpa membocorkan nilai rahasia.
-  - Penulisan `AGENT_RULES.md`, `docs/01_BLUEPRINT_v1.2.md`, `docs/02_PLAN_v1.2.md`, dan audit primer HTTP/API/ZIP `docs/licenses/AUDIT.md` tanpa sel `"tidak jelas"`.
+  - Penulisan `AGENT_RULES.md`, `docs/01_BLUEPRINT_v1.2.md`, `docs/02_PLAN_v1.2.md`, dan audit primer HTTP/API/ZIP [`docs/licenses/AUDIT.md`](licenses/AUDIT.md) tanpa sel tidak jelas.
+- **Exit Gate**: Commit `10a3b8b` lulus security gate dan ter-push ke `origin/main`.
+
+---
+
+### Tahap 01A — Monorepo & Rust Core (`crates/fretcraft-core`) *(Aktif)*
+- **Lingkup**:
+  - Workspace Cargo (`Cargo.toml` root + `crates/fretcraft-core`) tanpa binding PyO3/WASM (murni Rust deterministik).
+  - `resample.rs`: berbasis `rubato` (`MIT OR Apache-2.0`, `SincFixedIn`, `sinc_len = 64`), mendukung `48000 -> 22050` dan `44100 -> 22050` dengan state persisten untuk mode streaming dan batch.
+  - `cqt.rs`: 22.050 Hz mono, `hop = 1024` (46,44 ms), 6 oktaf `D2–C#8` (`bin-0 = D2 73,42 Hz`, `24 bpo`, `144` bin), `6× FFT 512` di atas `rustfft` + **Polyphase Half-Band IIR (HIIR) orde-7** (`80 dB` stopband, 2-path allpass/elliptic) + **Synced Ring-Buffer** lintas oktaf agar keenam oktaf sejajar pada stempel waktu Oct 0. Konfigurasi 4 jendela kausal: `(a) Sym Hann`, `(b) Asymmetric Dual-Hann (rho = 0.20)`, `(c) Causal Gammatone (m = 4, p = 0.20)`, `(d) Hybrid Asym-VQT (gamma = 2.0 Hz, rho = 0.25)`; penolakan keras `gamma >= 3.0 Hz`. Keluaran berupa `log1p` mentah (tanpa normalisasi fold).
+  - `tuning.rs`: estimasi deviasi tuning polifonik (`±50` cent) via statistik sirkular terbobot pada puncak parabolik log-CQT (`< 1,2 kHz`) dengan confidence-gated EMA (`T_half = 2,0 s`, `|z| > 0,55`, spectral flux rendah); kompensasi sub-bin langsung pada magnitudo linier CQT sebelum `log1p` memakai interpolasi **Lanczos-3 Windowed-Sinc (6-tap)** dengan clamping non-negatif.
+  - `stream.rs`: API `push(&[f32]) -> Vec<Frame>` dengan state filter persisten & kontinuitas fase dekimasi (delay line + offset `mod 2`) untuk chunk acak `1..4096` sampel yang identik dengan batch.
+  - `viterbi.rs`: 133 state terfaktorisasi (`12 Root × 11 Quality + N`) + dekoding Bass (`13` kelas) terkondisi pada root pemenang; Live mode = *forward filtering* (tentatif) + *fixed-lag Viterbi* (`L_v ∈ {0, 1, 2, 4, 8}`) + *boundary-gated self-transition*; File mode = Factored HSMM $O(T(S^2 + S D))$, `D_max = 64` + ekor geometrik (`p_tail`).
+  - `voicing.rs`: Algorithmic Voicing Generator multi-tuning (`EADGBE`, `Drop-D`, `Eb Standard`, `DADGAD`, `Open G`) + dukungan anchor open-chord `EADGBE` (skema kompatibel `chords-db`), biaya biomekanik milimeter logaritmik (`648 mm`), penalti barre (full vs partial), kelemahan jari, Right-Hand Complexity (RHC), guard larangan `open-string + fret > 4` di `EADGBE`, optimasi Sum-Cost DP (Menengah/Mahir), Hybrid Sum + Bottleneck/Minimax DP (Pemula), mode kausal daring (Live Mic), dan Smart Auto-Capo (`0..7`, regularisasi register `c > 5`).
 - **Exit Gate**:
-  - Seluruh pemeriksaan pre-commit bersih dari secret & biner besar; commit & push ke `origin/main` berhasil.
-  - **Dilarang menulis kode Rust inti pada sesi ini.**
+  - `cargo test --workspace` lulus 100% (mencakup uji sinus murni D2/E2/A2/A4, respons impuls lintas oktaf, paritas streaming chunk acak 58–61 & 1–4096 vs batch `max_abs_diff < 1e-4`, `tuning.rs` galat `< 2` cent + perbaikan L2 Lanczos-3, HSMM vs brute-force identik termasuk ekor `d > 64`, fixed-lag Viterbi/forward filtering pada transien, dan `voicing.rs` 133 state × capo 0..7 × 5 tuning 0 panic + guard EADGBE + Smart Auto-Capo `F#m-D-A-E-Bm-C#m`).
+  - `cargo clippy --workspace --all-targets -- -D warnings` dan `cargo fmt --check` lulus bersih.
 
-### Tahap 01A — Implementasi Rust Core (`crates/fretcraft-core`)
-- **Lingkup**:
-  - Setup workspace Cargo `crates/fretcraft-core` dengan `rubato` (`sinc_len = 64`).
-  - Modul `dsp`: Polyphase Half-Band IIR orde-7 (`80 dB`), Synced Ring-Buffer 6 oktaf (`D2–C#8`, 144 bin, 24 bpo, `hop = 1024`), serta 4 varian jendela kausal (`Symmetric Hann`, `Asymmetric Dual-Hann`, `Causal Gammatone`, `Hybrid Asym-VQT gamma=2 Hz`) yang mengeluarkan `log1p` mentah.
-  - Modul `tuning.rs`: statistik sirkular terbobot (`< 1,2 kHz`, EMA `T_half = 2,0 s`, `|z| > 0,55`) + pergeseran Lanczos-3 6-tap.
-  - Modul `viterbi.rs`: 133 state (`12 Root × 11 Quality + N`) + Bass terkondisi; mode Live (*forward filtering* + *fixed-lag Viterbi*) & mode File (HSMM `D_max = 64` + ekor geometrik `p_tail`).
-  - Modul `voicing.rs`: generator multi-tuning (`EADGBE`, `Drop-D`, `Eb`, `DADGAD`, `Open G`), loader anchor `chords-db`, biaya milimeter logaritmik (`648 mm`) + RHC + guard `open-string + fret > 4` di EADGBE, Sum-Cost DP & Hybrid Sum+Minimax DP, Smart Auto-Capo `0..7` (regularisasi `c > 5`).
-- **Exit Gate**: `cargo test`, `cargo clippy -- -D warnings`, dan `cargo fmt --check` lulus 100%; uji unit setiap modul DSP, dekoder, dan voicing hijau.
+---
 
-### Tahap 01B — Binding PyO3 & WASM, Uji Paritas & Kunci `LOCKS.json`
+### Tahap 01B — Binding PyO3 & WASM, Golden Vectors v2, Baseline PCP & Kunci Awal `shared/LOCKS.json`
 - **Lingkup**:
-  - Ekspos antarmuka PyO3 (kompilasi via `maturin` ke `.venv/`) dan `wasm-bindgen` (kompilasi via `wasm-pack` ke target web).
-  - Uji paritas numerik otomatis pada berkas audio sintetis dan rekaman nyata: selisih fitur `log1p`, estimasi tuning, jalur Viterbi/HSMM, dan output voicing antara Rust native, Python PyO3, dan WASM (`node`/headless) berada dalam toleransi float32/float64.
-  - Pembuatan dan penguncian `shared/LOCKS.json` beserta hash SHA-256 seluruh konstanta kontrak; buat `docs/decisions/RFC-0001-*.md` sebagai kontrak dasar.
-- **Exit Gate**: Suite `pytest` paritas lulus 100%; `shared/LOCKS.json` terkunci.
+  - Bangun crate/binding PyO3 (`maturin` ke `.venv/`) dan WASM (`wasm-pack` target `wasm32-unknown-unknown`).
+  - Hasilkan dan verifikasi **Golden Vectors v2** lintas Rust native ↔ Python PyO3 ↔ WASM (`node`):
+    - **200** kasus *batch* CQT/tuning,
+    - **50** kasus *streaming* chunk acak `1–4096` sampel (termasuk chunk kecil `58–61` sampel),
+    - **20** kasus `resample.rs` (`48000 -> 22050` & `44100 -> 22050`),
+    - **30** kasus `viterbi.rs` (Live forward/fixed-lag & File HSMM + ekor geometrik),
+    - Toleransi wajib: `max_abs_diff < 1e-4` untuk fitur float dan *exact match* untuk state/voicing diskret.
+  - Jalankan **Baseline PCP** (*Pitch Class Profile* template matching) dan simpan artefak `docs/paper/tables/baseline_pcp.csv`.
+  - Buat **kunci tahap awal `shared/LOCKS.json`** (SHA-256 Golden Vectors v2, kontrak DSP/tuning/stream/decoder/voicing, serta `baseline_pcp.csv`) dan sahkan melalui **`docs/decisions/RFC-0001-*.md`**.
+- **Exit Gate**: 300/300 Golden Vectors v2 hijau lintas PyO3 & WASM; `baseline_pcp.csv`, `RFC-0001`, dan `shared/LOCKS.json` (kunci awal) terkunci.
 
-### Tahap 02 — Pipeline Korpus Cleanroom, Sintesis SFZ/SF3 & Augmentasi
-- **Prasyarat Alat**: Pasang `sfizz` (`sfizz_render`) dan `fluidsynth` untuk Windows (rilis resmi / MSYS2 / conda — dicatat belum tersedia di `winget` pada Tahap 00).
-- **Lingkup**:
-  - Unduh & verifikasi korpus HIJAU (`GuitarSet`, `Guitar-TECHS`, `EGSet12`, `EGFxSet`, `Slakh2100`, `SPDMX/PDMX`) serta sumber AMBER dengan filter kode wajib:
-    - `severyn-k/isolated-guitar-chords`: **buang seluruh folder `Noise/`** (`rodriler` tidak digabung ganda).
-    - `FSD50K`: filter metadata otomatis yang **hanya meloloskan klip `CC0-1.0`**.
-    - `PaRIRset`: whitelist ketat **hanya `d1_*`, `d2_*`, `d3_*`, dan `test/*_test.wav`**; blokir keras `GP_ACE`, `GP_MIT`, `GP_SLR28`.
-    - Noise & RIR pelengkap: `MUSAN` (`SLR17`), `AIR v1.4`, `OpenSLR SLR28` (dan `OpenAIR` hanya bila server pulih serta per-berkas lolos verifikasi CC BY/CC0).
-  - Sintesis offline dari 4 SFZ CC0 (`emilyguitar`, `shinyguitar`, `black-and-green-guitars`, `freepats`) + `MuseScore_General.sf3`.
-  - Augmentasi efek offline terisolasi memakai `spotify/pedalboard` (`GPL-3.0`) dalam skrip terpisah.
-  - Deduplikasi sidik jari akustik lintas split menggunakan `fpcalc` (Chromaprint 1.6.2) untuk mencegah kebocoran lagu antar train/val/test.
-  - Ekstraksi fitur `log1p` melalui binding PyO3 `fretcraft-core` dan pemisahan manifest **Jalur A** vs **Jalur B**.
-- **Exit Gate**: 0 kontaminasi Daftar Hitam (`AUDIT.md`), 0 duplikasi `fpcalc` lintas split, statistik normalisasi dihitung hanya dari fold pelatihan.
+---
 
-### Tahap 03 — Pelatihan `FretCraftNet-Tiny`, Ablasi & Dual-Track A/B
+### Tahap 02 — Kurasi Korpus Cleanroom, Sintesis SFZ/SF3, Deduplikasi & Kunci Penuh `shared/LOCKS.json`
+- **Prasyarat Alat**: Pasang `sfizz` (`sfizz_render`) & `fluidsynth` untuk Windows; pastikan kredensial HF/Kaggle aktif bila menarik data dari Hub/Kaggle.
 - **Lingkup**:
-  - Jalankan studi ablasi 4 jendela kausal (`Sym Hann`, `Asym Dual-Hann`, `Causal Gammatone`, `Hybrid Asym-VQT gamma=2 Hz`) pada arsitektur `FretCraftNet-Tiny` (~1,16M parameter, grid `W ∈ {32, 44}`, `L_a ∈ {1, 2, 3}`).
-  - Latih model **Jalur B** (100% cleanroom HIJAU) dan model **Jalur A** (distilasi `BTC-ISMIR19`, terisolasi untuk riset/paper `CC BY-NC-SA 4.0`).
-  - Evaluasi menggunakan `mir_eval` (Root, Maj/Min, Triads, Sevenths, Segmentation, Slash/Bass) serta ukur latensi stream.
-  - Simpan log pelatihan, tabel metrik, dan grafik ke `docs/paper/{logs,tables,figs}/`.
-- **Exit Gate**: Arsitektur dan jendela pemenang terkunci via RFC di `docs/decisions/` dan pembaruan `LOCKS.json`.
+  - **Audit & Filter Lisensi Otomatis (`audit_gate.py`)**: Menegakkan [`docs/licenses/AUDIT.md`](licenses/AUDIT.md) secara terprogram — 100% korpus HIJAU (`GuitarSet`, `Guitar-TECHS`, `EGSet12`, `EGFxSet`, `Slakh2100`, `SPDMX/PDMX`, `MUSAN`, `AIR v1.4`, `SLR28`, 4 SFZ CC0, `MuseScore_General.sf3`, `chords-db`) + filter wajib AMBER (`severyn-k` tanpa `Noise/` & tanpa duplikasi `rodriler`, `FSD50K` khusus `CC0`, `PaRIRset` khusus tag `d1_*`/`d2_*`/`d3_*`/`test/*_test.wav` dengan blokir `GP_ACE`/`GP_MIT`/`GP_SLR28`, isolasi offline `spotify/pedalboard` `GPL-3.0`) + penolakan keras seluruh Daftar Hitam.
+  - **Deduplikasi Multi-Tahap & Pencegahan Kebocoran**:
+    1. Pencocokan `source_id` / metadata karya,
+    2. Hash deterministik PCM mono `22.050 Hz` hasil `resample.rs`,
+    3. Sidik jari akustik `fpcalc` (Chromaprint),
+    4. Pengujian otomatis wajib **`train ∩ val ∩ test == ∅`**.
+  - **Ekstraksi Fitur & Anggaran Penyimpanan**: Ekstrak fitur **`FP16` `log1p` mentah** melalui PyO3 `fretcraft-core` dengan total jejak disk **`<= 4 GB`** (normalisasi statistik tidak dibake ke fitur mentah).
+  - **Kurikulum Komposisi Data**: **`70%` gitar solo : `30%` synthetic full-band**, dengan **`25–30%`** kontribusi sintesis SFZ pada **alternate tuning** (`Drop-D`, `Eb Standard`, `DADGAD`, `Open G`).
+  - **Spesifikasi Augmentasi Online**:
+    - Pergeseran pitch **`±5` semitone** diikuti **rotasi siklik label & logit teacher** secara presisi,
+    - Detuning halus **`±40` cent**,
+    - Variasi gain **`-20..+6 dB`**, ditambah konvolusi RIR & injeksi noise cleanroom.
+  - **Kunci Penuh `shared/LOCKS.json`**: Melengkapi `shared/LOCKS.json` dengan digest SHA-256 untuk **`chord_vocab.json`**, **`split_manifest.json`**, **`norm_stats.json`** (dihitung eksklusif per *training fold*), dan **`audit_gate.py`**.
+- **Exit Gate**: `audit_gate.py` lulus 0 pelanggaran, tes `train ∩ val ∩ test == ∅` lulus, ukuran fitur FP16 `<= 4 GB`, dan kunci penuh `shared/LOCKS.json` tersahkan.
 
-### Tahap 04 — Ekspor ONNX, Kuantisasi `MatMul`-only INT8 & Rilis Bobot
-- **Lingkup**:
-  - Ekspor model pemenang Jalur B (dan Jalur A terpisah) ke ONNX; jalankan kuantisasi **`MatMul`-only INT8** (verifikasi ukuran **`< 8 MB`**) dan **FP16**.
-  - Uji degradasi akurasi INT8 vs FP16 di `onnxruntime` Python serta kalibrasi probabilitas untuk `viterbi.rs`.
-  - Unggah bobot ke repositori Hugging Face masing-masing (repo publik MIT/Apache-2.0 untuk Jalur B; repo terpisah `CC BY-NC-SA 4.0` untuk Jalur A) dan pin **commit-hash** penuh ke `shared/LOCKS.json`.
-- **Exit Gate**: Model INT8 `< 8 MB`, paritas keluaran ONNX terverifikasi, commit-hash HF terkunci.
+---
 
-### Tahap 05 — Aplikasi Web FretCraft
+### Tahap 03 — Model `FretCraftNet-Tiny`, KD Alignment & Dry-Run Lokal
 - **Lingkup**:
-  - Bangun aplikasi web (`pnpm`) menggunakan paket WASM `fretcraft-core` dan `onnxruntime-web`.
-  - Konfigurasi wajib: **Dedicated Module Worker** (`numThreads = 1`, `proxy = false`), **COOP/COEP mati default**, `getUserMedia` raw audio (`echoCancellation/noiseSuppression/autoGainControl = false`).
-  - Antarmuka **Glass-Clay terang (`#F4F6FB`)**, dwibahasa **ID/EN**, mode Live (tentatif + committed) & mode File (HSMM), pilihan 5 tuning + profil DP Pemula/Menengah-Mahir + Smart Auto-Capo `0..7`.
-- **Exit Gate**: Build produksi `web/dist/` bersih dan lolos uji fungsional lokal tanpa error konsol/CSP.
+  - Implementasi arsitektur `FretCraftNet-Tiny` (`~1,16M` parameter, ruang desain `W ∈ {32, 44}`, `L_a ∈ {1, 2, 3}`) dengan head terfaktorisasi 133 state + Bass (13) + boundary.
+  - **Uji Gerbang Dry-Run Lokal (Wajib Sebelum GPU Cloud)**:
+    1. **Overfit 1 batch**: memverifikasi gradien & loss turun mendekati nol pada 1 mini-batch tanpa NaN/bug masking.
+    2. **Paritas Transposisi `100%`**: menguji bahwa pergeseran pitch `±k` semitone pada input/label + rotasi logit teacher menghasilkan kesesuaian label & kelas 100% eksak.
+    3. **Uji Alignment Waktu KD (*Centered* vs *Causal*)**: mengukur offset frame antara teacher `BTC-ISMIR19` (jendela *centered*) dan student `FretCraftNet-Tiny` (jendela *causal* asimetris) untuk Jalur A agar distilasi tidak mengalami pergeseran fase (*lag bias*).
+- **Exit Gate**: Overfit 1 batch lulus, paritas transposisi `100%`, alignment waktu KD terukur & terdokumentasi di `docs/paper/logs/`.
 
-### Tahap 06 — Verifikasi E2E Playwright, Cloudflare Pages & Finalisasi Paper
+---
+
+### Tahap 04 — Training Kaggle T4 Resumable (Jalur A vs Jalur B)
 - **Lingkup**:
-  - Instalasi browser Playwright pada lingkungan uji.
-  - Uji E2E otomatis lintas mode File dan simulasi Live Audio, validasi tidak ada ketergantungan `SharedArrayBuffer`/COOP/COEP, dan audit ukuran setiap berkas pada `web/dist/` (`< 25 MiB`/berkas untuk Cloudflare Pages).
-  - Finalisasi tabel, grafik ablasi, dan laporan riset v1.2 di `docs/paper/`.
-- **Exit Gate**: Seluruh uji Playwright hijau, batas Cloudflare Pages terpenuhi, rilis v1.2 siap dipublikasikan.
+  - Eksekusi pelatihan terpisah dan *resumable* di lingkungan GPU Kaggle T4 (checkpoint periodik + pemulihan otomatis lintas sesi 9–12 jam):
+    - **Jalur B (Cleanroom Produksi — `MIT`/`Apache-2.0`)**: 100% data HIJAU/AMBER terfilter tanpa distilasi BTC.
+    - **Jalur A (Akademik / Riset — `CC BY-NC-SA 4.0`)**: menambahkan distilasi teacher `BTC-ISMIR19` dengan alignment waktu dari Tahap 03 (artefak terisolasi penuh dari Jalur B).
+  - Menjalankan studi ablasi 4 jendela kausal (`Sym Hann`, `Asym Dual-Hann`, `Causal Gammatone`, `Hybrid Asym-VQT gamma=2.0 Hz`) serta eksplorasi grid `(W, L_a)`.
+- **Exit Gate**: Seluruh fold LOPO dan eksperimen ablasi tersimpan rapi di `docs/paper/logs/` tanpa kontaminasi antar-jalur A/B.
+
+---
+
+### Tahap 04.5 — Evaluasi Terkunci P1/P2/P3, Baseline, Kalibrasi & Ablasi Pareto
+- **Lingkup & Protokol Evaluasi Terkunci (`mir_eval`)**:
+  - **P1 — LOPO 6-Fold GuitarSet**: Evaluasi terpisah sub-gaya **`comp`** vs **`solo`**.
+  - **P2 — Leave-Progression-Out**: Menguji generalisasi ke progresi akor tak terlihat (*unseen chord progressions*).
+  - **P3 — Zero-Shot Out-of-Domain**: Evaluasi lintas korpus pada **`EGSet12`** (gitar elektrik) + **`severyn-k/isolated-guitar-chords`** (tanpa folder `Noise/`).
+  - **Ambang Kelulusan Keras P1 `comp`**:
+    - `MajMin >= 82%`
+    - `Root >= 86%`
+    - `MIREX >= 82%`
+    - `Triads >= 78%`
+    - `Sevenths >= 68%`
+    - **Reduksi fragmentasi segmen `>= 40%`** (HSMM/Viterbi vs *framewise argmax*).
+  - **Perbandingan Baseline Wajib**: `PCP` (`baseline_pcp.csv`), **`Chordino / NNLS Chroma`**, dan **`BTC-ISMIR19` mentah**.
+  - **Kalibrasi Probabilitas**: **Temperature Scaling** + pelaporan **ECE (*Expected Calibration Error*)** sebelum dan sesudah kalibrasi.
+  - **Kurva Pareto**: Pemetaan akurasi vs latensi/ukuran pada ruang **`(L_a, L_v, W)`** (`L_a ∈ {1,2,3}`, `L_v ∈ {0,1,2,4,8}`, `W ∈ {32,44}`) untuk mengunci konfigurasi final lewat RFC di `docs/decisions/`.
+- **Exit Gate**: Seluruh ambang P1 `comp` terpenuhi, seluruh tabel/grafik Pareto & kalibrasi tersimpan di `docs/paper/{tables,figs}/`.
+
+---
+
+### Tahap 05 — Ekspor ONNX, Kuantisasi `MatMul`-only INT8/FP16 & HF CDN
+- **Lingkup**:
+  - Ekspor model terpilih Jalur B (serta artefak Jalur A terpisah) ke format ONNX; buat varian **`MatMul`-only INT8** dan **FP16**.
+  - **Ambang Kelulusan Kuantisasi**:
+    - Ukuran artefak ONNX produksi **`< 8 MB`**,
+    - **Top-1 Frame Agreement `>= 96%`** terhadap inferensi PyTorch FP32,
+    - Degradasi akurasi **`ΔMajMin < 1,0` poin persentase**.
+  - Publikasi bobot Jalur B (`MIT`/`Apache-2.0`) dan Jalur A (`CC BY-NC-SA 4.0`) ke repositori Hugging Face **terpisah**, lalu pin URL CDN menggunakan **commit-hash penuh** dan digest SHA-256 ke `shared/LOCKS.json`.
+- **Exit Gate**: Seluruh ambang ukuran/paritas ONNX lulus; commit-hash & SHA-256 HF CDN terkunci.
+
+---
+
+### Tahap 06 — Web Studio, Playwright & Pengujian Perangkat Nyata
+- **Lingkup Arsitektur Web**:
+  - Aplikasi web (`pnpm`) menggunakan WASM `fretcraft-core` + `onnxruntime-web` di dalam **Dedicated Module Worker** (`numThreads = 1`, `proxy = false`), **COOP/COEP mati default**, dan `getUserMedia` raw audio (`echoCancellation/noiseSuppression/autoGainControl = false`).
+  - Caching model berbasis **Cache API + verifikasi integritas SHA-256** terhadap `shared/LOCKS.json`.
+  - **Antarmuka Lengkap (Glass-Clay terang `#F4F6FB`, dwibahasa ID/EN)**:
+    - **VU meter** level input real-time,
+    - **Live Tuner / Detune badge** (deviasi cent dari `tuning.rs`),
+    - **Confidence & Top-2 chord hint** (stream tentatif vs committed),
+    - **Waveform + chord timeline + A-B loop slowdown** untuk mode analisis berkas,
+    - Visualisasi fretboard interaktif (5 tuning, profil Pemula/Menengah-Mahir, Smart Auto-Capo `0..7`),
+    - **Ekspor anotasi `.lab` / `.json` / `.txt`**,
+    - Halaman **`/credits`** yang menampilkan seluruh atribusi lisensi korpus & pustaka sesuai `AUDIT.md`.
+- **Verifikasi Kinerja & Perangkat**:
+  - **`RTF < 0,10x`** (*Real-Time Factor*).
+  - Pengukuran **`latency_e2e_ms` empiris** melalui *fake media stream* berisi onset akor sintetis dengan target **Desktop `< 250 ms`**.
+  - Pengujian **Playwright** (termasuk profil **Mobile 4x CPU throttle**).
+  - Pengujian **perangkat nyata**: **Android low-end (Chrome)** dan **iOS Safari `>= 16.4`**.
+  - Audit batas **Cloudflare Pages (`< 25 MiB` per berkas)** pada `web/dist/`.
+- **Exit Gate**: Seluruh uji Playwright, target RTF/latensi, perangkat nyata Android+iOS, dan audit `< 25 MiB` lulus.
+
+---
+
+### Tahap 06.5 — User Study Within-Subject AB/BA (`N = 30–36`)
+- **Lingkup & Desain Eksperimen**:
+  - Studi pengguna ***Within-Subject* berdesain *counterbalanced* AB/BA** dengan **`N = 30–36` partisipan** (gitaris pemula hingga mahir) pada aplikasi Web Studio produksi.
+  - **Etika Penelitian**: Pengajuan dan perolehan **izin KEP (Komisi Etik Penelitian)** serta formulir ***Informed Consent*** tertulis sebelum pengambilan data partisipan.
+  - **Instrumen & Metrik Evaluasi Baku**:
+    1. **SUS (*System Usability Scale*) Bahasa Indonesia** (adaptasi **Sharfina & Santoso, 2016**) dengan target kelulusan **`>= 78,9`**,
+    2. **Raw NASA-TLX** untuk pengukuran beban kerja kognitif & operasional,
+    3. **Telemetri ergonomi** & tingkat keberhasilan tugas (latensi pemilihan voicing, jumlah koreksi fingering, pemanfaatan Smart Auto-Capo).
+  - **Analisis Statistik Formal**: Uji normalitas **Shapiro-Wilk**, uji perbandingan berpasangan **Wilcoxon signed-rank** (atau paired t-test bila normal), disertai koreksi perbandingan berganda **Holm-Bonferroni**; seluruh keluaran tersimpan ke `docs/paper/{logs,tables,figs}/`.
+- **Exit Gate**: Izin KEP & *Informed Consent* terdokumentasi, data teranonimisasi lengkap (`N = 30–36`), skor SUS Indonesia `>= 78,9`, Raw NASA-TLX, telemetri ergonomi, serta analisis Shapiro-Wilk/Wilcoxon + Holm-Bonferroni terverifikasi.
+
+---
+
+### Tahap 07 — Naskah Jurnal SINTA 2 / SINTA 1 & Verifikasi DOI Crossref
+- **Lingkup**:
+  - Penyusunan naskah jurnal ilmiah lengkap (target publikasi **SINTA 2 / SINTA 1**) di `docs/paper/` yang **dihasilkan secara reprodusibel dari artefak JSON/CSV** (log eksperimen, tabel ablasi, kurva Pareto, hasil kuantisasi ONNX, metrik Web/perangkat nyata, serta hasil User Study `N = 30–36`).
+  - **Verifikasi Bibliografi 100%**: Setiap sitasi dan DOI divalidasi langsung terhadap API **Crossref** (nol referensi fabrikasi atau DOI rusak).
+- **Exit Gate**: Manuskrip siap kirim, seluruh angka/tabel/gambar bereprodusibilitas penuh dari artefak JSON/CSV di `docs/paper/`, dan 100% DOI lolos verifikasi Crossref.

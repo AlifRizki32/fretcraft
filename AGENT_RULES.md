@@ -5,7 +5,7 @@ Dokumen ini adalah hukum teknis mutlak bagi seluruh agen AI, skrip otomasi, dan 
 ---
 
 ## 1. Prinsip Arsitektur Inti Tunggal (Single Rust Core & Zero Duplication)
-- **Satu Sumber Kebenaran (`crates/fretcraft-core`)**: Seluruh logika pemrosesan sinyal (DSP), pelacakan tuning (`tuning.rs`), dekoder temporal (`viterbi.rs`), dan generator voicing (`voicing.rs`) **wajib** hidup di satu crate Rust tunggal `crates/fretcraft-core`.
+- **Satu Sumber Kebenaran (`crates/fretcraft-core`)**: Seluruh logika pemrosesan sinyal (`resample.rs`, `cqt.rs`, `stream.rs`), pelacakan tuning (`tuning.rs`), dekoder temporal (`viterbi.rs`), dan generator voicing (`voicing.rs`) **wajib** hidup di satu crate Rust tunggal `crates/fretcraft-core`.
 - **Target Kompilasi Ganda**:
   - **PyO3 / `maturin`**: Menghasilkan modul Python native untuk prapemrosesan korpus, pelatihan, ablasi, dan evaluasi metrik `mir_eval`.
   - **WASM / `wasm-pack` (`wasm32-unknown-unknown`)**: Menghasilkan paket WebAssembly untuk runtime browser sisi klien.
@@ -97,9 +97,11 @@ Proyek FretCraft memisahkan secara tegas dua jalur kepatuhan lisensi berdasarkan
 
 ---
 
-## 8. Kontrak Terkunci (`LOCKS.json`) & Tata Kelola RFC
-- Seluruh konstanta lintas komponen (DSP, `tuning.rs`, `viterbi.rs`, `voicing.rs`, skema tensor ONNX) dikunci dengan digest **SHA-256** di [`shared/LOCKS.json`](shared/LOCKS.json).
-- Setelah `LOCKS.json` terkunci pada Tahap 01B, segala perubahan kontrak **wajib** diajukan melalui dokumen **RFC** di `docs/decisions/RFC-XXXX-<slug>.md` dan disetujui sebelum mengubah kode inti.
+## 8. Kontrak Terkunci (`shared/LOCKS.json`) & Tata Kelola RFC
+- Seluruh konstanta lintas komponen (DSP, `tuning.rs`, `stream.rs`, `viterbi.rs`, `voicing.rs`, skema tensor ONNX, Golden Vectors v2, manifest split, dan statistik normalisasi) dikunci bertahap dengan digest **SHA-256** di [`shared/LOCKS.json`](shared/LOCKS.json):
+  - **Tahap 01B**: Mengunci Golden Vectors v2, Baseline PCP (`baseline_pcp.csv`), dan kontrak inti melalui `RFC-0001`.
+  - **Tahap 02**: Melengkapi kunci penuh `chord_vocab.json`, `split_manifest.json`, `norm_stats.json`, dan `audit_gate.py`.
+- Setelah `shared/LOCKS.json` terkunci, segala perubahan kontrak **wajib** diajukan melalui dokumen **RFC** di `docs/decisions/RFC-XXXX-<slug>.md` dan disetujui sebelum mengubah kode inti.
 
 ---
 
