@@ -21,7 +21,8 @@ pub const ROOT_NAMES: [&str; NUM_ROOTS] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 
-/// Canonical 11 guitar chord qualities per root (`12 * 11 + N = 133` states).
+/// Canonical 11 guitar chord qualities per root (`12 * 11 + N = 133` states, aligned with
+/// `shared/chord_vocab.json` per RFC-0002).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum ChordQuality {
@@ -30,12 +31,12 @@ pub enum ChordQuality {
     Dom7 = 2,
     Maj7 = 3,
     Min7 = 4,
-    Sus2 = 5,
-    Sus4 = 6,
-    Dim = 7,
-    Aug = 8,
-    Power5 = 9,
-    Add9 = 10,
+    Hdim7 = 5,
+    Dim = 6,
+    Aug = 7,
+    Sus2 = 8,
+    Sus4 = 9,
+    Power5 = 10,
 }
 
 impl ChordQuality {
@@ -46,12 +47,12 @@ impl ChordQuality {
         Self::Dom7,
         Self::Maj7,
         Self::Min7,
-        Self::Sus2,
-        Self::Sus4,
+        Self::Hdim7,
         Self::Dim,
         Self::Aug,
+        Self::Sus2,
+        Self::Sus4,
         Self::Power5,
-        Self::Add9,
     ];
 
     /// Converts an index `0..11` to [`ChordQuality`].
@@ -63,12 +64,12 @@ impl ChordQuality {
             2 => Some(Self::Dom7),
             3 => Some(Self::Maj7),
             4 => Some(Self::Min7),
-            5 => Some(Self::Sus2),
-            6 => Some(Self::Sus4),
-            7 => Some(Self::Dim),
-            8 => Some(Self::Aug),
-            9 => Some(Self::Power5),
-            10 => Some(Self::Add9),
+            5 => Some(Self::Hdim7),
+            6 => Some(Self::Dim),
+            7 => Some(Self::Aug),
+            8 => Some(Self::Sus2),
+            9 => Some(Self::Sus4),
+            10 => Some(Self::Power5),
             _ => None,
         }
     }
@@ -82,16 +83,16 @@ impl ChordQuality {
             Self::Dom7 => &[0, 4, 7, 10],
             Self::Maj7 => &[0, 4, 7, 11],
             Self::Min7 => &[0, 3, 7, 10],
-            Self::Sus2 => &[0, 2, 7],
-            Self::Sus4 => &[0, 5, 7],
+            Self::Hdim7 => &[0, 3, 6, 10],
             Self::Dim => &[0, 3, 6],
             Self::Aug => &[0, 4, 8],
+            Self::Sus2 => &[0, 2, 7],
+            Self::Sus4 => &[0, 5, 7],
             Self::Power5 => &[0, 7],
-            Self::Add9 => &[0, 4, 7, 2],
         }
     }
 
-    /// Required intervals (omitting optional 5th on 4-note voicings).
+    /// Required intervals (omitting optional 5th on non-altered 4-note voicings).
     #[must_use]
     pub const fn required_intervals(self) -> &'static [u8] {
         match self {
@@ -100,16 +101,16 @@ impl ChordQuality {
             Self::Dom7 => &[0, 4, 10],
             Self::Maj7 => &[0, 4, 11],
             Self::Min7 => &[0, 3, 10],
-            Self::Sus2 => &[0, 2, 7],
-            Self::Sus4 => &[0, 5, 7],
+            Self::Hdim7 => &[0, 3, 6, 10],
             Self::Dim => &[0, 3, 6],
             Self::Aug => &[0, 4, 8],
+            Self::Sus2 => &[0, 2, 7],
+            Self::Sus4 => &[0, 5, 7],
             Self::Power5 => &[0, 7],
-            Self::Add9 => &[0, 4, 2],
         }
     }
 
-    /// Compact human-readable quality suffix (`""`, `"m"`, `"7"`, `"maj7"`, ...).
+    /// Compact human-readable quality suffix (`""`, `"m"`, `"7"`, `"m7b5"`, ...).
     #[must_use]
     pub const fn suffix(self) -> &'static str {
         match self {
@@ -118,12 +119,30 @@ impl ChordQuality {
             Self::Dom7 => "7",
             Self::Maj7 => "maj7",
             Self::Min7 => "m7",
-            Self::Sus2 => "sus2",
-            Self::Sus4 => "sus4",
+            Self::Hdim7 => "m7b5",
             Self::Dim => "dim",
             Self::Aug => "aug",
+            Self::Sus2 => "sus2",
+            Self::Sus4 => "sus4",
             Self::Power5 => "5",
-            Self::Add9 => "add9",
+        }
+    }
+
+    /// Canonical Harte quality string matching `shared/chord_vocab.json`.
+    #[must_use]
+    pub const fn harte_quality(self) -> &'static str {
+        match self {
+            Self::Maj => "maj",
+            Self::Min => "min",
+            Self::Dom7 => "7",
+            Self::Maj7 => "maj7",
+            Self::Min7 => "min7",
+            Self::Hdim7 => "hdim7",
+            Self::Dim => "dim",
+            Self::Aug => "aug",
+            Self::Sus2 => "sus2",
+            Self::Sus4 => "sus4",
+            Self::Power5 => "5",
         }
     }
 }

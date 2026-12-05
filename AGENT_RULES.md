@@ -122,4 +122,13 @@ Proyek FretCraft memisahkan secara tegas dua jalur kepatuhan lisensi berdasarkan
 ## 10. Keamanan Rahasia & Disiplin Git (Mutlak)
 - Kredensial sistem (`HF_TOKEN`, `KAGGLE_API_TOKEN`) hanya boleh dibaca dari environment variable lokal pada saat eksekusi.
 - **Dilarang keras** mencetak nilai token ke stdout/stderr/log, menyimpannya ke berkas repositori, atau membuat berkas `.env` yang tidak diabaikan `.gitignore`.
-- Sebelum setiap `git commit` dan `git push origin main`, wajib memverifikasi bahwa tidak ada berkas rahasia (`.env*`, `kaggle.json`, `*secret*`, `*token*`), pola token aktif, maupun biner besar (`.wav`, `.mp3`, `.sf2`, `.sf3`, `.onnx`, `.pt`, `.pth`, `.bin`, `.ckpt`) yang ikut di-stage.
+- Sebelum setiap `git commit` dan `git push origin main`, wajib memverifikasi bahwa tidak ada berkas rahasia (`.env*`, `kaggle.json`, `*secret*`, `*token*`), pola token aktif, maupun biner besar (`.wav`, `.mp3`, `.sf2`, `.sf3`, `.sfz`, `.onnx`, `.pt`, `.pth`, `.bin`, `.ckpt`) yang ikut di-stage.
+
+---
+
+## 11. Kebijakan Zero-Local-Dataset & Lightweight-Laptop (Mutlak)
+- **Larangan Dataset Lokal**: DILARANG KERAS mengunduh korpus audio mentah, RIR, noise, SoundFont (`.sf2`/`.sf3`/`.sfz`), arsip dataset (`.zip`/`.tar.gz`), maupun menyimpan fitur mentah besar (`.npz`/`.npy`/`.h5`/`.parquet`) di laptop lokal pengguna.
+- **Batas Konten Lokal**: Laptop lokal HANYA boleh menyimpan kode sumber, dokumen, unit test sintetis, Golden Vectors (`< 5 MB`), manifest JSON, tabel CSV, log JSON, serta grafik PNG/PDF (target total artefak tarikan cloud `< 10 MB`).
+- **Eksekusi 100% Kaggle Cloud**: Seluruh pengunduhan korpus, dedupe, sintesis SFZ/SF3, augmentasi offline, ekstraksi fitur FP16 (`<= 4 GB`), evaluasi korpus penuh, serta pelatihan & ablasi model pada Tahap **02A**, **02B**, **04**, dan **04.5** WAJIB berjalan di **Kaggle Cloud (`kaggle kernels push`)** dengan penyimpanan besar di **Kaggle Dataset** dan scratch sementara di `/tmp` yang dihapus di akhir eksekusi.
+- **Konservasi Kuota GPU Gratis**: Tahap **02A** dan **02B** WAJIB dijalankan menggunakan **Kaggle CPU Kernel (`enable_gpu: false`, `enable_internet: true`)** sehingga kuota GPU T4 gratis (`30` jam/minggu) tetap utuh 100% khusus untuk pelatihan & ablasi Tahap **04** dan **04.5**.
+- **Perkakas Linux Cloud**: `libchromaprint-tools` (`fpcalc`), `sfizz`, `fluidsynth`, serta `spotify/pedalboard` (`GPL-3.0` terisolasi) dipasang langsung di dalam kontainer Linux Kaggle saat eksekusi Tahap 02A/02B tanpa membebani sistem Windows lokal.

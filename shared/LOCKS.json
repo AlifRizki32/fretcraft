@@ -78,14 +78,20 @@
     "shared/golden_vectors/gv_decoder.json": {
       "stage": "01B",
       "status": "locked",
-      "size_bytes": 1042495,
-      "sha256": "3135ebc5e3c4d2af1fc36e032d9c108ecee72359754c37d116d847cdd87329a8"
+      "size_bytes": 1042489,
+      "sha256": "408412209d78705fc1f25ad4e56a7fd81975099661544121dbc8d6f9e9b5f27b"
     },
     "docs/decisions/RFC-0001-core-dsp-and-parity-contract.md": {
       "stage": "01B",
       "status": "locked",
       "size_bytes": 5956,
       "sha256": "9e417842b4932c51810f71d1bcc2f8cbb015dac287f01566e42cfbe999e520f5"
+    },
+    "docs/decisions/RFC-0002-chord-vocab-133-alignment.md": {
+      "stage": "01B",
+      "status": "locked",
+      "size_bytes": 2942,
+      "sha256": "599585222a034b04a381d28095972b57c5ad856694b4ad127af346d2f8d39c19"
     },
     "shared/chord_vocab.json": {
       "stage": "02",
@@ -105,7 +111,7 @@
       "size_bytes": null,
       "sha256": null
     },
-    "scripts/audit_gate.py": {
+    "train/eval/audit_gate.py": {
       "stage": "02",
       "status": "pending_stage_02",
       "size_bytes": null,

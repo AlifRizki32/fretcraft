@@ -142,7 +142,7 @@ impl ChordsDbAnchorSet {
     /// Built-in canonical `EADGBE` open-chord anchors matching standard `chords-db` open shapes.
     #[must_use]
     pub fn builtin_eadgbe_open_anchors() -> Self {
-        use ChordQuality::{Add9, Dom7, Maj, Maj7, Min, Min7, Power5, Sus2, Sus4};
+        use ChordQuality::{Dom7, Hdim7, Maj, Maj7, Min, Min7, Power5, Sus2, Sus4};
         let specs: &[(u8, ChordQuality, [i8; 6])] = &[
             // Major open shapes (C, A, G, E, D)
             (0, Maj, [-1, 3, 2, 0, 1, 0]),  // C
@@ -173,14 +173,16 @@ impl ChordsDbAnchorSet {
             (9, Min7, [-1, 0, 2, 0, 1, 0]),  // Am7
             (4, Min7, [0, 2, 0, 0, 0, 0]),   // Em7
             (2, Min7, [-1, -1, 0, 2, 1, 1]), // Dm7
-            // Sus2 / Sus4 / Add9 open shapes
-            (9, Sus2, [-1, 0, 2, 2, 0, 0]),  // Asus2
-            (2, Sus2, [-1, -1, 0, 2, 3, 0]), // Dsus2
-            (9, Sus4, [-1, 0, 2, 2, 3, 0]),  // Asus4
-            (2, Sus4, [-1, -1, 0, 2, 3, 3]), // Dsus4
-            (4, Sus4, [0, 2, 2, 2, 0, 0]),   // Esus4
-            (0, Add9, [-1, 3, 2, 0, 3, 0]),  // Cadd9
-            (7, Add9, [3, 0, 0, 2, 0, 3]),   // Gadd9
+            // Sus2 / Sus4 / Hdim7 open shapes
+            (9, Sus2, [-1, 0, 2, 2, 0, 0]),    // Asus2
+            (2, Sus2, [-1, -1, 0, 2, 3, 0]),   // Dsus2
+            (9, Sus4, [-1, 0, 2, 2, 3, 0]),    // Asus4
+            (2, Sus4, [-1, -1, 0, 2, 3, 3]),   // Dsus4
+            (4, Sus4, [0, 2, 2, 2, 0, 0]),     // Esus4
+            (11, Hdim7, [-1, 2, 3, 2, 3, -1]), // Bm7b5
+            (4, Hdim7, [0, 1, 2, 0, 3, 0]),    // Em7b5
+            (2, Hdim7, [-1, -1, 0, 1, 1, 1]),  // Dm7b5
+            (9, Hdim7, [-1, 0, 1, 0, 1, -1]),  // Am7b5
             // Open power chords
             (4, Power5, [0, 2, 2, -1, -1, -1]), // E5
             (9, Power5, [-1, 0, 2, 2, -1, -1]), // A5
@@ -1477,12 +1479,12 @@ fn parse_chords_db_suffix(suffix: &str) -> Option<ChordQuality> {
         "7" => Some(ChordQuality::Dom7),
         "maj7" => Some(ChordQuality::Maj7),
         "m7" | "min7" => Some(ChordQuality::Min7),
+        "m7b5" | "hdim7" | "min7b5" => Some(ChordQuality::Hdim7),
         "sus2" => Some(ChordQuality::Sus2),
         "sus4" => Some(ChordQuality::Sus4),
         "dim" => Some(ChordQuality::Dim),
         "aug" => Some(ChordQuality::Aug),
         "5" => Some(ChordQuality::Power5),
-        "add9" => Some(ChordQuality::Add9),
         _ => None,
     }
 }

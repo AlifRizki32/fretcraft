@@ -44,3 +44,21 @@ crates/fretcraft-wasm/pkg-web/
 # OS / Editor noise
 .DS_Store
 Thumbs.db
+
+# Local datasets, features & external tools (Zero-Local-Dataset Policy — NEVER stored locally)
+data_raw/
+data_processed/
+data_features/
+.tools/
+*.jams
+*.zip
+*.tar
+*.tar.gz
+*.npz
+*.npy
+*.h5
+*.parquet
+*.gp
+*.gp5
+*.gpx
+*.sfz

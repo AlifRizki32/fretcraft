@@ -562,7 +562,7 @@ fn main() {
         ],
         &[
             (4, ChordQuality::Min, None),
-            (0, ChordQuality::Add9, None),
+            (11, ChordQuality::Hdim7, None),
             (7, ChordQuality::Maj, None),
             (2, ChordQuality::Sus4, None),
         ],

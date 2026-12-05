@@ -32,6 +32,7 @@ def test_verify_locks_fails_nonzero_on_tamper(tmp_path: Path) -> None:
         "shared/golden_vectors/gv_resample.json",
         "shared/golden_vectors/gv_decoder.json",
         "docs/decisions/RFC-0001-core-dsp-and-parity-contract.md",
+        "docs/decisions/RFC-0002-chord-vocab-133-alignment.md",
     ]:
         dst = tmp_path / rel
         dst.parent.mkdir(parents=True, exist_ok=True)

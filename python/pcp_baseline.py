@@ -26,20 +26,20 @@ _KS_MINOR = np.array(
     dtype=np.float32,
 )
 
-# Canonical 11 chord qualities in `fretcraft_core` (order matches `viterbi::ChordQuality`):
-# 0:Maj, 1:Min, 2:Dom7, 3:Maj7, 4:Min7, 5:Sus2, 6:Sus4, 7:Dim, 8:Aug, 9:Power5, 10:Add9
+# Canonical 11 chord qualities in `fretcraft_core` (order matches `viterbi::ChordQuality` per RFC-0002):
+# 0:Maj, 1:Min, 2:Dom7, 3:Maj7, 4:Min7, 5:Hdim7, 6:Dim, 7:Aug, 8:Sus2, 9:Sus4, 10:Power5
 _QUALITY_INTERVALS: list[tuple[int, ...]] = [
-    (0, 4, 7),
-    (0, 3, 7),
-    (0, 4, 7, 10),
-    (0, 4, 7, 11),
-    (0, 3, 7, 10),
-    (0, 2, 7),
-    (0, 5, 7),
-    (0, 3, 6),
-    (0, 4, 8),
-    (0, 7),
-    (0, 4, 7, 2),
+    (0, 4, 7),      # 0: maj
+    (0, 3, 7),      # 1: min
+    (0, 4, 7, 10),  # 2: 7
+    (0, 4, 7, 11),  # 3: maj7
+    (0, 3, 7, 10),  # 4: min7
+    (0, 3, 6, 10),  # 5: hdim7
+    (0, 3, 6),      # 6: dim
+    (0, 4, 8),      # 7: aug
+    (0, 2, 7),      # 8: sus2
+    (0, 5, 7),      # 9: sus4
+    (0, 7),         # 10: 5
 ]
 
 
@@ -62,11 +62,11 @@ def build_pcp_templates() -> np.ndarray:
             for pos, iv in enumerate(intervals):
                 pc = (root + iv) % 12
                 vec[pc] += 1.0 if pos == 0 else (0.85 if pos == 1 else 0.72)
-            # Blend subtle Krumhansl-Schmuckler contextual profile for major/minor families
-            if q_idx in (0, 2, 3, 5, 6, 8, 9, 10):
-                ks_rot = np.roll(ks_maj, root)
-            else:
+            # Blend subtle Krumhansl-Schmuckler contextual profile for minor vs major/neutral families
+            if q_idx in (1, 4, 5, 6):
                 ks_rot = np.roll(ks_min, root)
+            else:
+                ks_rot = np.roll(ks_maj, root)
             vec = 0.85 * vec + 0.15 * ks_rot
             templates[root * 11 + q_idx] = _normalize_template(vec)
     return templates
@@ -162,6 +162,64 @@ def predict_chords_pcp(
         "symbols": symbols,
         "segments": decoded["segments"],
         "pcp": fold_cqt_to_pcp(tuned_cqt),
+        "tuning_cents": feats["tuning_cents"],
+    }
+
+
+def predict_chords_pcp_modes(
+    samples: np.ndarray,
+    input_sample_rate: int = 22_050,
+    window: str = "asym_dual_hann",
+    enable_tuning_compensation: bool = True,
+    live_lag: int = 4,
+) -> dict:
+    """Runs CQT -> PCP emissions and decodes Mode A (Raw Argmax), Mode B (HSMM), and Live Viterbi."""
+    audio = np.ascontiguousarray(samples, dtype=np.float32)
+    proc = fretcraft_core.StreamProcessor(
+        input_sample_rate=input_sample_rate,
+        window=window,
+        enable_tuning_compensation=enable_tuning_compensation,
+    )
+    feats = proc.process_batch_arrays(audio)
+    tuned_cqt = feats["tuned_log_cqt"]
+    pcp = fold_cqt_to_pcp(tuned_cqt)
+    emissions = compute_chord_log_emissions(tuned_cqt)
+
+    # Mode A: framewise argmax (no temporal smoothing)
+    raw_states = np.argmax(emissions, axis=1).astype(int).tolist() if len(emissions) > 0 else []
+
+    # Mode B: Factored HSMM (Rust single core)
+    hsmm = fretcraft_core.FactoredHsmm.default_guitar()
+    decoded_hsmm = hsmm.decode(emissions, None)
+
+    # Mode B (live path): Fixed-lag Viterbi (default L_v = 4) with PCP flux boundary probability
+    live = fretcraft_core.LiveDecoder(lag=live_lag)
+    uniform_bass = np.full(
+        fretcraft_core.NUM_BASS_CLASSES,
+        -np.log(fretcraft_core.NUM_BASS_CLASSES),
+        dtype=np.float32,
+    )
+    live_committed: list[int] = []
+    if len(pcp) > 0:
+        pcp_norms = np.maximum(np.linalg.norm(pcp, axis=1, keepdims=True), 1e-8)
+        pcp_u = pcp / pcp_norms
+        for t in range(len(emissions)):
+            if t == 0:
+                b_prob = 0.0
+            else:
+                cos_sim = float(np.clip(np.dot(pcp_u[t], pcp_u[t - 1]), -1.0, 1.0))
+                b_prob = float(np.clip(1.0 - cos_sim, 0.0, 1.0))
+            step_out = live.step(emissions[t], uniform_bass, b_prob)
+            if step_out["committed"] is not None:
+                live_committed.append(int(step_out["committed"]["state"]))
+        for tail_item in live.flush():
+            live_committed.append(int(tail_item["state"]))
+
+    return {
+        "mode_a_raw_argmax": raw_states,
+        "mode_b_rust_hsmm": [int(s) for s in decoded_hsmm["frame_states"]],
+        "mode_b_live_viterbi": live_committed,
+        "hsmm_segments": decoded_hsmm["segments"],
         "tuning_cents": feats["tuning_cents"],
     }
 

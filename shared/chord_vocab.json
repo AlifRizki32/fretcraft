@@ -1,0 +1,1397 @@
+{
+  "schema_version": "1.2.0",
+  "aligned_rfc": "docs/decisions/RFC-0002-chord-vocab-133-alignment.md",
+  "roots": [
+    "C",
+    "C#",
+    "D",
+    "D#",
+    "E",
+    "F",
+    "F#",
+    "G",
+    "G#",
+    "A",
+    "A#",
+    "B",
+    "N"
+  ],
+  "enharmonic_aliases": {
+    "Db": "C#",
+    "Eb": "D#",
+    "Fb": "E",
+    "E#": "F",
+    "Gb": "F#",
+    "Ab": "G#",
+    "Bb": "A#",
+    "Cb": "B",
+    "B#": "C",
+    "Bbb": "A",
+    "Ebb": "D",
+    "Abb": "G",
+    "Dbb": "C",
+    "Gbb": "F",
+    "Cbb": "A#",
+    "Fbb": "D#",
+    "F##": "G",
+    "C##": "D",
+    "G##": "A",
+    "D##": "E",
+    "A##": "B",
+    "E##": "F#",
+    "B##": "C#"
+  },
+  "qualities": [
+    "maj",
+    "min",
+    "7",
+    "maj7",
+    "min7",
+    "hdim7",
+    "dim",
+    "aug",
+    "sus2",
+    "sus4",
+    "5",
+    "N"
+  ],
+  "quality_intervals": {
+    "maj": [
+      0,
+      4,
+      7
+    ],
+    "min": [
+      0,
+      3,
+      7
+    ],
+    "7": [
+      0,
+      4,
+      7,
+      10
+    ],
+    "maj7": [
+      0,
+      4,
+      7,
+      11
+    ],
+    "min7": [
+      0,
+      3,
+      7,
+      10
+    ],
+    "hdim7": [
+      0,
+      3,
+      6,
+      10
+    ],
+    "dim": [
+      0,
+      3,
+      6
+    ],
+    "aug": [
+      0,
+      4,
+      8
+    ],
+    "sus2": [
+      0,
+      2,
+      7
+    ],
+    "sus4": [
+      0,
+      5,
+      7
+    ],
+    "5": [
+      0,
+      7
+    ],
+    "N": []
+  },
+  "bass": [
+    "C",
+    "C#",
+    "D",
+    "D#",
+    "E",
+    "F",
+    "F#",
+    "G",
+    "G#",
+    "A",
+    "A#",
+    "B",
+    "N"
+  ],
+  "boundary": {
+    "num_classes": 1,
+    "type": "binary",
+    "positive_meaning": "chord_change_frame"
+  },
+  "consistency_rules": {
+    "no_chord_equivalence": "root == N <=> quality == N <=> bass == N (state == 132)",
+    "non_inversion_bass": "bass == root",
+    "unknown_label_policy": "X -> masked from loss (ignore_index = -100) and excluded from evaluation",
+    "ignore_index": -100
+  },
+  "oov_quality_mapping": {
+    "": "maj",
+    "maj": "maj",
+    "min": "min",
+    "7": "7",
+    "maj7": "maj7",
+    "min7": "min7",
+    "hdim7": "hdim7",
+    "dim": "dim",
+    "aug": "aug",
+    "sus2": "sus2",
+    "sus4": "sus4",
+    "5": "5",
+    "1": "5",
+    "maj6": "maj",
+    "6": "maj",
+    "min6": "min",
+    "9": "7",
+    "maj9": "maj7",
+    "min9": "min7",
+    "minmaj7": "min",
+    "dim7": "dim",
+    "7sus4": "sus4",
+    "11": "7",
+    "maj11": "maj7",
+    "min11": "min7",
+    "13": "7",
+    "maj13": "maj7",
+    "min13": "min7",
+    "add9": "maj",
+    "N": "N",
+    "X": "MASK"
+  },
+  "harte_bass_scale_degrees": {
+    "0": "",
+    "1": "b2",
+    "2": "2",
+    "3": "b3",
+    "4": "3",
+    "5": "4",
+    "6": "b5",
+    "7": "5",
+    "8": "b6",
+    "9": "6",
+    "10": "b7",
+    "11": "7"
+  },
+  "decoder_states_133": {
+    "num_states": 133,
+    "no_chord_state": 132,
+    "num_roots_pitch": 12,
+    "num_qualities_pitch": 11,
+    "states": [
+      {
+        "state": 0,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "C:maj",
+        "symbol": "C"
+      },
+      {
+        "state": 1,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "C:min",
+        "symbol": "Cm"
+      },
+      {
+        "state": 2,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "C:7",
+        "symbol": "C7"
+      },
+      {
+        "state": 3,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "C:maj7",
+        "symbol": "Cmaj7"
+      },
+      {
+        "state": 4,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "C:min7",
+        "symbol": "Cm7"
+      },
+      {
+        "state": 5,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "C:hdim7",
+        "symbol": "Cm7b5"
+      },
+      {
+        "state": 6,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "C:dim",
+        "symbol": "Cdim"
+      },
+      {
+        "state": 7,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "C:aug",
+        "symbol": "Caug"
+      },
+      {
+        "state": 8,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "C:sus2",
+        "symbol": "Csus2"
+      },
+      {
+        "state": 9,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "C:sus4",
+        "symbol": "Csus4"
+      },
+      {
+        "state": 10,
+        "root": "C",
+        "root_idx": 0,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "C:5",
+        "symbol": "C5"
+      },
+      {
+        "state": 11,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "C#:maj",
+        "symbol": "C#"
+      },
+      {
+        "state": 12,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "C#:min",
+        "symbol": "C#m"
+      },
+      {
+        "state": 13,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "C#:7",
+        "symbol": "C#7"
+      },
+      {
+        "state": 14,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "C#:maj7",
+        "symbol": "C#maj7"
+      },
+      {
+        "state": 15,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "C#:min7",
+        "symbol": "C#m7"
+      },
+      {
+        "state": 16,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "C#:hdim7",
+        "symbol": "C#m7b5"
+      },
+      {
+        "state": 17,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "C#:dim",
+        "symbol": "C#dim"
+      },
+      {
+        "state": 18,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "C#:aug",
+        "symbol": "C#aug"
+      },
+      {
+        "state": 19,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "C#:sus2",
+        "symbol": "C#sus2"
+      },
+      {
+        "state": 20,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "C#:sus4",
+        "symbol": "C#sus4"
+      },
+      {
+        "state": 21,
+        "root": "C#",
+        "root_idx": 1,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "C#:5",
+        "symbol": "C#5"
+      },
+      {
+        "state": 22,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "D:maj",
+        "symbol": "D"
+      },
+      {
+        "state": 23,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "D:min",
+        "symbol": "Dm"
+      },
+      {
+        "state": 24,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "D:7",
+        "symbol": "D7"
+      },
+      {
+        "state": 25,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "D:maj7",
+        "symbol": "Dmaj7"
+      },
+      {
+        "state": 26,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "D:min7",
+        "symbol": "Dm7"
+      },
+      {
+        "state": 27,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "D:hdim7",
+        "symbol": "Dm7b5"
+      },
+      {
+        "state": 28,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "D:dim",
+        "symbol": "Ddim"
+      },
+      {
+        "state": 29,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "D:aug",
+        "symbol": "Daug"
+      },
+      {
+        "state": 30,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "D:sus2",
+        "symbol": "Dsus2"
+      },
+      {
+        "state": 31,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "D:sus4",
+        "symbol": "Dsus4"
+      },
+      {
+        "state": 32,
+        "root": "D",
+        "root_idx": 2,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "D:5",
+        "symbol": "D5"
+      },
+      {
+        "state": 33,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "D#:maj",
+        "symbol": "D#"
+      },
+      {
+        "state": 34,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "D#:min",
+        "symbol": "D#m"
+      },
+      {
+        "state": 35,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "D#:7",
+        "symbol": "D#7"
+      },
+      {
+        "state": 36,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "D#:maj7",
+        "symbol": "D#maj7"
+      },
+      {
+        "state": 37,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "D#:min7",
+        "symbol": "D#m7"
+      },
+      {
+        "state": 38,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "D#:hdim7",
+        "symbol": "D#m7b5"
+      },
+      {
+        "state": 39,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "D#:dim",
+        "symbol": "D#dim"
+      },
+      {
+        "state": 40,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "D#:aug",
+        "symbol": "D#aug"
+      },
+      {
+        "state": 41,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "D#:sus2",
+        "symbol": "D#sus2"
+      },
+      {
+        "state": 42,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "D#:sus4",
+        "symbol": "D#sus4"
+      },
+      {
+        "state": 43,
+        "root": "D#",
+        "root_idx": 3,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "D#:5",
+        "symbol": "D#5"
+      },
+      {
+        "state": 44,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "E:maj",
+        "symbol": "E"
+      },
+      {
+        "state": 45,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "E:min",
+        "symbol": "Em"
+      },
+      {
+        "state": 46,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "E:7",
+        "symbol": "E7"
+      },
+      {
+        "state": 47,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "E:maj7",
+        "symbol": "Emaj7"
+      },
+      {
+        "state": 48,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "E:min7",
+        "symbol": "Em7"
+      },
+      {
+        "state": 49,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "E:hdim7",
+        "symbol": "Em7b5"
+      },
+      {
+        "state": 50,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "E:dim",
+        "symbol": "Edim"
+      },
+      {
+        "state": 51,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "E:aug",
+        "symbol": "Eaug"
+      },
+      {
+        "state": 52,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "E:sus2",
+        "symbol": "Esus2"
+      },
+      {
+        "state": 53,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "E:sus4",
+        "symbol": "Esus4"
+      },
+      {
+        "state": 54,
+        "root": "E",
+        "root_idx": 4,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "E:5",
+        "symbol": "E5"
+      },
+      {
+        "state": 55,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "F:maj",
+        "symbol": "F"
+      },
+      {
+        "state": 56,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "F:min",
+        "symbol": "Fm"
+      },
+      {
+        "state": 57,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "F:7",
+        "symbol": "F7"
+      },
+      {
+        "state": 58,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "F:maj7",
+        "symbol": "Fmaj7"
+      },
+      {
+        "state": 59,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "F:min7",
+        "symbol": "Fm7"
+      },
+      {
+        "state": 60,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "F:hdim7",
+        "symbol": "Fm7b5"
+      },
+      {
+        "state": 61,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "F:dim",
+        "symbol": "Fdim"
+      },
+      {
+        "state": 62,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "F:aug",
+        "symbol": "Faug"
+      },
+      {
+        "state": 63,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "F:sus2",
+        "symbol": "Fsus2"
+      },
+      {
+        "state": 64,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "F:sus4",
+        "symbol": "Fsus4"
+      },
+      {
+        "state": 65,
+        "root": "F",
+        "root_idx": 5,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "F:5",
+        "symbol": "F5"
+      },
+      {
+        "state": 66,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "F#:maj",
+        "symbol": "F#"
+      },
+      {
+        "state": 67,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "F#:min",
+        "symbol": "F#m"
+      },
+      {
+        "state": 68,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "F#:7",
+        "symbol": "F#7"
+      },
+      {
+        "state": 69,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "F#:maj7",
+        "symbol": "F#maj7"
+      },
+      {
+        "state": 70,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "F#:min7",
+        "symbol": "F#m7"
+      },
+      {
+        "state": 71,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "F#:hdim7",
+        "symbol": "F#m7b5"
+      },
+      {
+        "state": 72,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "F#:dim",
+        "symbol": "F#dim"
+      },
+      {
+        "state": 73,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "F#:aug",
+        "symbol": "F#aug"
+      },
+      {
+        "state": 74,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "F#:sus2",
+        "symbol": "F#sus2"
+      },
+      {
+        "state": 75,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "F#:sus4",
+        "symbol": "F#sus4"
+      },
+      {
+        "state": 76,
+        "root": "F#",
+        "root_idx": 6,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "F#:5",
+        "symbol": "F#5"
+      },
+      {
+        "state": 77,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "G:maj",
+        "symbol": "G"
+      },
+      {
+        "state": 78,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "G:min",
+        "symbol": "Gm"
+      },
+      {
+        "state": 79,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "G:7",
+        "symbol": "G7"
+      },
+      {
+        "state": 80,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "G:maj7",
+        "symbol": "Gmaj7"
+      },
+      {
+        "state": 81,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "G:min7",
+        "symbol": "Gm7"
+      },
+      {
+        "state": 82,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "G:hdim7",
+        "symbol": "Gm7b5"
+      },
+      {
+        "state": 83,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "G:dim",
+        "symbol": "Gdim"
+      },
+      {
+        "state": 84,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "G:aug",
+        "symbol": "Gaug"
+      },
+      {
+        "state": 85,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "G:sus2",
+        "symbol": "Gsus2"
+      },
+      {
+        "state": 86,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "G:sus4",
+        "symbol": "Gsus4"
+      },
+      {
+        "state": 87,
+        "root": "G",
+        "root_idx": 7,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "G:5",
+        "symbol": "G5"
+      },
+      {
+        "state": 88,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "G#:maj",
+        "symbol": "G#"
+      },
+      {
+        "state": 89,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "G#:min",
+        "symbol": "G#m"
+      },
+      {
+        "state": 90,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "G#:7",
+        "symbol": "G#7"
+      },
+      {
+        "state": 91,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "G#:maj7",
+        "symbol": "G#maj7"
+      },
+      {
+        "state": 92,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "G#:min7",
+        "symbol": "G#m7"
+      },
+      {
+        "state": 93,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "G#:hdim7",
+        "symbol": "G#m7b5"
+      },
+      {
+        "state": 94,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "G#:dim",
+        "symbol": "G#dim"
+      },
+      {
+        "state": 95,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "G#:aug",
+        "symbol": "G#aug"
+      },
+      {
+        "state": 96,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "G#:sus2",
+        "symbol": "G#sus2"
+      },
+      {
+        "state": 97,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "G#:sus4",
+        "symbol": "G#sus4"
+      },
+      {
+        "state": 98,
+        "root": "G#",
+        "root_idx": 8,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "G#:5",
+        "symbol": "G#5"
+      },
+      {
+        "state": 99,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "A:maj",
+        "symbol": "A"
+      },
+      {
+        "state": 100,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "A:min",
+        "symbol": "Am"
+      },
+      {
+        "state": 101,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "A:7",
+        "symbol": "A7"
+      },
+      {
+        "state": 102,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "A:maj7",
+        "symbol": "Amaj7"
+      },
+      {
+        "state": 103,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "A:min7",
+        "symbol": "Am7"
+      },
+      {
+        "state": 104,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "A:hdim7",
+        "symbol": "Am7b5"
+      },
+      {
+        "state": 105,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "A:dim",
+        "symbol": "Adim"
+      },
+      {
+        "state": 106,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "A:aug",
+        "symbol": "Aaug"
+      },
+      {
+        "state": 107,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "A:sus2",
+        "symbol": "Asus2"
+      },
+      {
+        "state": 108,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "A:sus4",
+        "symbol": "Asus4"
+      },
+      {
+        "state": 109,
+        "root": "A",
+        "root_idx": 9,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "A:5",
+        "symbol": "A5"
+      },
+      {
+        "state": 110,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "A#:maj",
+        "symbol": "A#"
+      },
+      {
+        "state": 111,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "A#:min",
+        "symbol": "A#m"
+      },
+      {
+        "state": 112,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "A#:7",
+        "symbol": "A#7"
+      },
+      {
+        "state": 113,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "A#:maj7",
+        "symbol": "A#maj7"
+      },
+      {
+        "state": 114,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "A#:min7",
+        "symbol": "A#m7"
+      },
+      {
+        "state": 115,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "A#:hdim7",
+        "symbol": "A#m7b5"
+      },
+      {
+        "state": 116,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "A#:dim",
+        "symbol": "A#dim"
+      },
+      {
+        "state": 117,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "A#:aug",
+        "symbol": "A#aug"
+      },
+      {
+        "state": 118,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "A#:sus2",
+        "symbol": "A#sus2"
+      },
+      {
+        "state": 119,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "A#:sus4",
+        "symbol": "A#sus4"
+      },
+      {
+        "state": 120,
+        "root": "A#",
+        "root_idx": 10,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "A#:5",
+        "symbol": "A#5"
+      },
+      {
+        "state": 121,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "maj",
+        "quality_idx": 0,
+        "harte": "B:maj",
+        "symbol": "B"
+      },
+      {
+        "state": 122,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "min",
+        "quality_idx": 1,
+        "harte": "B:min",
+        "symbol": "Bm"
+      },
+      {
+        "state": 123,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "7",
+        "quality_idx": 2,
+        "harte": "B:7",
+        "symbol": "B7"
+      },
+      {
+        "state": 124,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "maj7",
+        "quality_idx": 3,
+        "harte": "B:maj7",
+        "symbol": "Bmaj7"
+      },
+      {
+        "state": 125,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "min7",
+        "quality_idx": 4,
+        "harte": "B:min7",
+        "symbol": "Bm7"
+      },
+      {
+        "state": 126,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "hdim7",
+        "quality_idx": 5,
+        "harte": "B:hdim7",
+        "symbol": "Bm7b5"
+      },
+      {
+        "state": 127,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "dim",
+        "quality_idx": 6,
+        "harte": "B:dim",
+        "symbol": "Bdim"
+      },
+      {
+        "state": 128,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "aug",
+        "quality_idx": 7,
+        "harte": "B:aug",
+        "symbol": "Baug"
+      },
+      {
+        "state": 129,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "sus2",
+        "quality_idx": 8,
+        "harte": "B:sus2",
+        "symbol": "Bsus2"
+      },
+      {
+        "state": 130,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "sus4",
+        "quality_idx": 9,
+        "harte": "B:sus4",
+        "symbol": "Bsus4"
+      },
+      {
+        "state": 131,
+        "root": "B",
+        "root_idx": 11,
+        "quality": "5",
+        "quality_idx": 10,
+        "harte": "B:5",
+        "symbol": "B5"
+      },
+      {
+        "state": 132,
+        "root": "N",
+        "root_idx": 12,
+        "quality": "N",
+        "quality_idx": 11,
+        "harte": "N",
+        "symbol": "N"
+      }
+    ]
+  }
+}

@@ -102,7 +102,7 @@ Empat kandidat jendela diuji dalam matriks ablasi Tahap 03:
 ## 4. Dekoder Temporal & Kosakata (`viterbi.rs`)
 
 - **Kosakata 133 State**:
-  - `12` kelas root kromatik (`C..B`) × `11` kualitas akor dasar gitar (e.g., `maj`, `min`, `7`, `maj7`, `min7`, `sus2`, `sus4`, `dim`, `aug`, `5`, `add9` — daftar kanonis dikunci di `shared/LOCKS.json`) = `132` state + `1` state `N` (No-Chord) = **`133` state**.
+  - `12` kelas root kromatik (`C..B`) × `11` kualitas akor dasar gitar (`maj`, `min`, `7`, `maj7`, `min7`, `hdim7`, `dim`, `aug`, `sus2`, `sus4`, `5` — dikunci selaras oleh [`RFC-0002`](decisions/RFC-0002-chord-vocab-133-alignment.md) dan [`shared/chord_vocab.json`](../shared/chord_vocab.json)) = `132` state + `1` state `N` (No-Chord) = **`133` state**.
 - **Head Bass Terkondisi**: Memprediksi kelas bass (`12` pitch-class + `N/none`) secara terkondisi terhadap state akor utama untuk menangkap *slash chord* (`C/G`, `D/F#`, `Am/E`) yang krusial pada komposisi gitar tanpa meledakkan ruang state Viterbi ke $133 \times 12$.
 - **Mode Live**:
   1. **Tentative Stream**: *Forward filtering* ($\alpha_t(s)$) menghasilkan prediksi instan setiap frame untuk umpan balik visual langsung.
@@ -144,7 +144,8 @@ Detail audit hukum seluruh sumber tercatat di [`docs/licenses/AUDIT.md`](license
   - **Audio Nyata AMBER Terfilter**: `severyn-k/isolated-guitar-chords` (**WAJIB buang folder `Noise/`**; `rodriler` hanya cadangan identik, dilarang digabung).
   - **Sintesis SFZ/SF3**: `karoryfer.emilyguitar`, `karoryfer.shinyguitar`, `karoryfer.black-and-green-guitars`, `freepats` (`spanish-classical-guitar`, `electric-guitar-FSBS-clean`) [semua `CC0-1.0`] + `MuseScore_General.sf3` [`MIT`].
   - **Noise & RIR Cleanroom**: `MUSAN` (`SLR17`, `CC BY 4.0`), `FSD50K` (**subset `CC0` saja**), `PaRIRset` (**hanya tag `d1_*`, `d2_*`, `d3_*`, `test/*_test.wav`** — wajib blokir `GP_ACE`, `GP_MIT`, `GP_SLR28`), `AIR v1.4` (`MIT`), `OpenSLR SLR28` (`Apache-2.0`).
-  - **Alat Offline Terisolasi**: `spotify/pedalboard` (`GPL-3.0`) hanya dipakai sebagai generator augmentasi audio offline di Tahap 02; terpisah total dari runtime.
+  - **Alat Offline Terisolasi**: `spotify/pedalboard` (`GPL-3.0`) hanya dipakai sebagai generator augmentasi audio offline di kontainer Kaggle Tahap 02B; terpisah total dari runtime.
+- **Kebijakan Eksekusi Zero-Local-Dataset**: Laptop lokal hanya menyimpan kode, dokumen, unit test sintetis, Golden Vectors (`< 5 MB`), dan laporan ringan JSON/CSV/PNG/PDF (`< 10 MB`). Seluruh korpus audio, sintesis SFZ/SF3, RIR, noise, fitur FP16 (`Kaggle Dataset`), dan training/evaluasi korpus penuh berjalan 100% di **Kaggle Cloud** (**CPU Kernel** `enable_gpu: false` untuk Tahap 02A & 02B demi menjaga utuh kuota GPU `30` jam/minggu; **GPU T4 Kernel** untuk Tahap 04 & 04.5).
 - **Jalur A (Akademik / Riset — `CC BY-NC-SA 4.0`)**:
   - Menambahkan distilasi dari teacher `BTC-ISMIR19` (kode MIT, bobot non-cleanroom) di atas korpus bersih. Artefak bobot wajib diasingkan di repositori HF terpisah berlisensi `CC BY-NC-SA 4.0`.
 

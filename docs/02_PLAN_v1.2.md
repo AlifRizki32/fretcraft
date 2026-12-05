@@ -65,8 +65,13 @@ Rencana ini memecah pengerjaan **FretCraft v1.2** menjadi **11 gerbang berurutan
 
 ---
 
-### Tahap 02 — Kurasi Korpus Cleanroom, Sintesis SFZ/SF3, Deduplikasi & Kunci Penuh `shared/LOCKS.json`
-- **Prasyarat Alat**: Pasang `sfizz` (`sfizz_render`) & `fluidsynth` untuk Windows; pastikan kredensial HF/Kaggle aktif bila menarik data dari Hub/Kaggle.
+### Tahap 02 — Kurasi Korpus Cleanroom, Sintesis SFZ/SF3, Deduplikasi & Kunci Penuh `shared/LOCKS.json` *(100% Kaggle CPU Cloud)*
+- **Kebijakan Zero-Local-Dataset & Lightweight-Laptop (Mutlak)**:
+  - **Nol berkas korpus audio/RIR/noise/SoundFont/fitur di laptop lokal**: seluruh pengunduhan korpus nyata, `sfizz`/`fluidsynth`, augmentasi offline `spotify/pedalboard`, ekstraksi fitur `FP16` (`<= 4 GB`), dan evaluasi korpus penuh **wajib dieksekusi di Kaggle CPU Kernel** (`enable_gpu: false`, `enable_internet: true`, scratch sementara di `/tmp/` yang dihapus di akhir eksekusi) agar kuota GPU T4 gratis (`30` jam/minggu) utuh 100% untuk Tahap 04 & 04.5.
+  - Artefak besar (`FP16` features + `norm_stats.json`) disimpan sebagai **Kaggle Dataset**; laptop lokal hanya menarik manifest/log/tabel ringan (`< 10 MB`).
+  - Dibagi menjadi dua sub-gerbang berurutan:
+    - **Tahap 02A**: Spesifikasi `shared/chord_vocab.json`, evaluator `train/eval/audit_gate.py`, uji unit sintetis lokal, serta Kaggle CPU Kernel untuk kurasi korpus nyata HIJAU, dedupe (`source_id` + PCM 22,05k + `fpcalc`), `shared/split_manifest.json` (P1/P2/P3), dan evaluasi resmi `docs/paper/tables/baseline_pcp.csv` pada GuitarSet P1.
+    - **Tahap 02B**: Kaggle CPU Kernel untuk pemasangan `sfizz`/`fluidsynth`/`pedalboard`, sintesis SFZ/SF3 (25–30% alternate tuning), augmentasi offline cleanroom, ekstraksi fitur `FP16` + `norm_stats.json` ke Kaggle Dataset, pembangkitan `fig1`, dan kunci penuh `shared/LOCKS.json` Stage-2.
 - **Lingkup**:
   - **Audit & Filter Lisensi Otomatis (`audit_gate.py`)**: Menegakkan [`docs/licenses/AUDIT.md`](licenses/AUDIT.md) secara terprogram — 100% korpus HIJAU (`GuitarSet`, `Guitar-TECHS`, `EGSet12`, `EGFxSet`, `Slakh2100`, `SPDMX/PDMX`, `MUSAN`, `AIR v1.4`, `SLR28`, 4 SFZ CC0, `MuseScore_General.sf3`, `chords-db`) + filter wajib AMBER (`severyn-k` tanpa `Noise/` & tanpa duplikasi `rodriler`, `FSD50K` khusus `CC0`, `PaRIRset` khusus tag `d1_*`/`d2_*`/`d3_*`/`test/*_test.wav` dengan blokir `GP_ACE`/`GP_MIT`/`GP_SLR28`, isolasi offline `spotify/pedalboard` `GPL-3.0`) + penolakan keras seluruh Daftar Hitam.
   - **Deduplikasi Multi-Tahap & Pencegahan Kebocoran**:

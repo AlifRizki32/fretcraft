@@ -22,13 +22,14 @@ STAGE_1_FILES = [
     "shared/golden_vectors/gv_resample.json",
     "shared/golden_vectors/gv_decoder.json",
     "docs/decisions/RFC-0001-core-dsp-and-parity-contract.md",
+    "docs/decisions/RFC-0002-chord-vocab-133-alignment.md",
 ]
 
 STAGE_2_PENDING_FILES = [
     "shared/chord_vocab.json",
     "shared/split_manifest.json",
     "shared/norm_stats.json",
-    "scripts/audit_gate.py",
+    "train/eval/audit_gate.py",
     "docs/paper/tables/baseline_pcp.csv",
 ]
 
@@ -41,7 +42,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def build_stage1_locks(root: Path = ROOT) -> dict:
+def build_locks(root: Path = ROOT, stage: int = 1) -> dict:
     artifacts: dict[str, dict] = {}
     for rel in STAGE_1_FILES:
         p = root / rel
@@ -56,7 +57,9 @@ def build_stage1_locks(root: Path = ROOT) -> dict:
 
     for rel in STAGE_2_PENDING_FILES:
         p = root / rel
-        if p.exists():
+        if stage >= 2:
+            if not p.exists():
+                raise FileNotFoundError(f"missing Stage-2 artifact: {rel}")
             artifacts[rel] = {
                 "stage": "02",
                 "status": "locked",
@@ -73,7 +76,7 @@ def build_stage1_locks(root: Path = ROOT) -> dict:
 
     return {
         "schema_version": "1.2.0",
-        "locked_stage": "01B",
+        "locked_stage": "02B" if stage >= 2 else "01B",
         "core_contract": {
             "sample_rate_hz": 22050,
             "hop_size": 1024,
@@ -146,16 +149,17 @@ def verify_locks(locks_path: Path = LOCKS_PATH, root: Path = ROOT) -> tuple[bool
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify or write shared/LOCKS.json")
-    parser.add_argument("--write", action="store_true", help="Write Stage-1 shared/LOCKS.json")
+    parser.add_argument("--write", action="store_true", help="Write shared/LOCKS.json")
+    parser.add_argument("--stage", type=int, choices=[1, 2], default=1, help="Lock stage (1=Stage-01B, 2=Full Stage-02)")
     parser.add_argument("--locks-path", type=Path, default=LOCKS_PATH)
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args()
 
     if args.write:
-        payload = build_stage1_locks(args.root)
+        payload = build_locks(args.root, stage=args.stage)
         args.locks_path.parent.mkdir(parents=True, exist_ok=True)
         args.locks_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        print(f"Wrote Stage-1 lock manifest to {args.locks_path}")
+        print(f"Wrote Stage-{args.stage} lock manifest to {args.locks_path}")
         return 0
 
     ok, errors = verify_locks(args.locks_path, args.root)
