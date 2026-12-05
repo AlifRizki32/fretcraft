@@ -1,0 +1,35 @@
+# Secrets & credentials (ABSOLUTE)
+.env
+.env.*
+kaggle.json
+*secret*
+*token*
+
+# Local environments & build outputs
+.venv/
+target/
+node_modules/
+web/dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Audio, SoundFonts & ML binary artifacts
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.sf2
+*.sf3
+*.onnx
+*.pt
+*.pth
+*.bin
+*.ckpt
+*.safetensors
+
+# OS / Editor noise
+.DS_Store
+Thumbs.db
