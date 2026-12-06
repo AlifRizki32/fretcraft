@@ -1,0 +1,206 @@
+"""Builds and pushes the lightweight code bundle (`< 2 MB`) to `johndoee32/fretcraft-code-bundle`.
+
+Follows RFC-0003 (Zero-Local-Dataset + Thin Runner/Dispatcher):
+- Bundles ONLY `Cargo.toml`, `Cargo.lock`, `crates/{fretcraft-core,fretcraft-py,fretcraft-wasm}` sources,
+  `python/`, `train/`, `shared/chord_vocab.json`, `shared/LOCKS.json`, `kaggle_stage_mode.txt`, and `git_commit.txt`.
+- Scans strictly for zero secrets/tokens (`KGAT_`, `hf_`, `.env*`, `kaggle.json`) and zero audio/binaries.
+- Pushes via `kaggle datasets version --dir-mode zip` (or `create --dir-mode zip` on first push).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+STAGE_DIR = ROOT / ".tools" / "code_bundle_stage"
+DATASET_ID = "johndoee32/fretcraft-code-bundle"
+DATASET_TITLE = "FretCraft Code Bundle"
+MAX_BUNDLE_BYTES = 2 * 1024 * 1024  # Hard < 2 MB limit
+
+FORBIDDEN_EXTS = {
+    ".wav", ".mp3", ".ogg", ".flac", ".jams", ".zip", ".tar", ".gz",
+    ".sf2", ".sf3", ".sfz", ".npz", ".npy", ".h5", ".parquet",
+    ".pyd", ".so", ".dll", ".dylib", ".wasm", ".whl", ".pt", ".pth", ".onnx", ".bin", ".ckpt",
+}
+TOKEN_RE = re.compile(r"(KGAT_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{20,})")
+SECRET_NAME_RE = re.compile(r"(\.env|kaggle\.json|secret|token)", re.I)
+
+
+def kaggle_exe() -> str:
+    venv_k = ROOT / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / (
+        "kaggle.exe" if sys.platform == "win32" else "kaggle"
+    )
+    return str(venv_k) if venv_k.exists() else "kaggle"
+
+
+def git_head_sha() -> str:
+    proc = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=False
+    )
+    return proc.stdout.strip() if proc.returncode == 0 else "unknown"
+
+
+def copy_clean_tree(src_dir: Path, dst_dir: Path, allowed_exts: set[str]) -> None:
+    for p in sorted(src_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        parts = set(p.parts)
+        if {"__pycache__", "target", "pkg", "pkg-node", "pkg-web", ".pytest_cache"} & parts:
+            continue
+        if p.suffix.lower() not in allowed_exts and p.name not in ("Cargo.toml", "pyproject.toml"):
+            continue
+        rel = p.relative_to(src_dir)
+        out = dst_dir / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, out)
+
+
+def stage_bundle(mode: str | None = None) -> tuple[Path, int]:
+    if STAGE_DIR.exists():
+        shutil.rmtree(STAGE_DIR)
+    STAGE_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 1. Root Cargo workspace manifests
+    for fname in ("Cargo.toml", "Cargo.lock"):
+        shutil.copy2(ROOT / fname, STAGE_DIR / fname)
+
+    # 2. Rust crates (source + manifests only; no Golden Vector tests/examples needed in cloud build)
+    for crate in ("fretcraft-core", "fretcraft-py", "fretcraft-wasm"):
+        c_src = ROOT / "crates" / crate
+        c_dst = STAGE_DIR / "crates" / crate
+        c_dst.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(c_src / "Cargo.toml", c_dst / "Cargo.toml")
+        if (c_src / "pyproject.toml").exists():
+            shutil.copy2(c_src / "pyproject.toml", c_dst / "pyproject.toml")
+        copy_clean_tree(c_src / "src", c_dst / "src", {".rs"})
+
+    # 3. Python & train modules
+    copy_clean_tree(ROOT / "python", STAGE_DIR / "python", {".py"})
+    copy_clean_tree(ROOT / "train", STAGE_DIR / "train", {".py", ".json", ".txt"})
+
+    # 4. Shared contracts (chord_vocab.json & LOCKS.json only)
+    (STAGE_DIR / "shared").mkdir(parents=True, exist_ok=True)
+    for sf in ("chord_vocab.json", "LOCKS.json"):
+        shutil.copy2(ROOT / "shared" / sf, STAGE_DIR / "shared" / sf)
+
+    # 5. Stage mode & git commit pin
+    stage_mode_file = ROOT / "train" / "kaggle" / "kaggle_stage_mode.txt"
+    active_mode = (mode or stage_mode_file.read_text(encoding="utf-8")).strip()
+    (STAGE_DIR / "kaggle_stage_mode.txt").write_text(active_mode + "\n", encoding="utf-8")
+    (STAGE_DIR / "train" / "kaggle" / "kaggle_stage_mode.txt").write_text(
+        active_mode + "\n", encoding="utf-8"
+    )
+    (STAGE_DIR / "git_commit.txt").write_text(git_head_sha() + "\n", encoding="utf-8")
+
+    # 6. Security & size audit before writing dataset-metadata.json
+    total_bytes = 0
+    for f in STAGE_DIR.rglob("*"):
+        if not f.is_file():
+            continue
+        assert not SECRET_NAME_RE.search(f.name), f"Forbidden secret filename in bundle: {f}"
+        assert f.suffix.lower() not in FORBIDDEN_EXTS, f"Forbidden binary/audio ext in bundle: {f}"
+        total_bytes += f.stat().st_size
+        txt = f.read_text(encoding="utf-8", errors="ignore")
+        assert not TOKEN_RE.search(txt), f"Active token pattern detected in bundle file: {f}"
+
+    assert total_bytes < MAX_BUNDLE_BYTES, (
+        f"Bundle size {total_bytes} B exceeds 2 MB limit ({MAX_BUNDLE_BYTES} B)"
+    )
+
+    meta = {
+        "title": DATASET_TITLE,
+        "id": DATASET_ID,
+        "licenses": [{"name": "MIT"}],
+    }
+    (STAGE_DIR / "dataset-metadata.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    return STAGE_DIR, total_bytes
+
+
+def dataset_exists() -> bool:
+    proc = subprocess.run(
+        [kaggle_exe(), "datasets", "status", DATASET_ID],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and "ready" in (proc.stdout or "").lower() or (
+        proc.returncode == 0 and bool((proc.stdout or "").strip())
+    )
+
+
+def push_bundle(mode: str | None = None, message: str = "Update FretCraft code bundle", dry_run: bool = False) -> None:
+    try:
+        stage_path, total_bytes = stage_bundle(mode=mode)
+        active_mode = (stage_path / "kaggle_stage_mode.txt").read_text(encoding="utf-8").strip()
+        print(
+            f"Staged clean code bundle ({total_bytes / 1024:.1f} KB < 2048 KB) | "
+            f"mode={active_mode} | SECURITY_CHECK=PASS"
+        )
+        if dry_run:
+            return
+
+        exists = dataset_exists()
+        if exists:
+            cmd = [
+                kaggle_exe(),
+                "datasets",
+                "version",
+                "-p",
+                str(stage_path),
+                "-m",
+                f"{message} (mode={active_mode})",
+                "--dir-mode",
+                "zip",
+            ]
+        else:
+            cmd = [
+                kaggle_exe(),
+                "datasets",
+                "create",
+                "-p",
+                str(stage_path),
+                "--dir-mode",
+                "zip",
+            ]
+        proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
+        print(proc.stdout.strip())
+        if proc.returncode != 0:
+            # If status check raced or dataset already existed, retry with `version`
+            if not exists and "already" in (proc.stdout + proc.stderr).lower():
+                cmd_v = [
+                    kaggle_exe(),
+                    "datasets",
+                    "version",
+                    "-p",
+                    str(stage_path),
+                    "-m",
+                    f"{message} (mode={active_mode})",
+                    "--dir-mode",
+                    "zip",
+                ]
+                proc = subprocess.run(cmd_v, text=True, capture_output=True, check=False)
+                print(proc.stdout.strip())
+            if proc.returncode != 0:
+                raise RuntimeError(f"Kaggle dataset push failed: {proc.stdout}\n{proc.stderr}")
+    finally:
+        if STAGE_DIR.exists():
+            shutil.rmtree(STAGE_DIR, ignore_errors=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build & push johndoee32/fretcraft-code-bundle")
+    parser.add_argument("--mode", type=str, default=None, help="Override kaggle_stage_mode.txt")
+    parser.add_argument("--message", type=str, default="Sync FretCraft code bundle")
+    parser.add_argument("--dry-run", action="store_true", help="Stage and audit locally without uploading")
+    args = parser.parse_args()
+    push_bundle(mode=args.mode, message=args.message, dry_run=args.dry_run)
+
+
+if __name__ == "__main__":
+    main()

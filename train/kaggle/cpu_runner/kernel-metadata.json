@@ -1,0 +1,19 @@
+{
+  "id": "johndoee32/fretcraft-cpu-runner",
+  "title": "FretCraft CPU Runner",
+  "code_file": "runner_entry.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "johndoee32/fretcraft-code-bundle"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [
+    "johndoee32/fretcraft-02a-ingest"
+  ],
+  "model_sources": []
+}

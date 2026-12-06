@@ -93,6 +93,12 @@
       "size_bytes": 2942,
       "sha256": "599585222a034b04a381d28095972b57c5ad856694b4ad127af346d2f8d39c19"
     },
+    "docs/decisions/RFC-0003-five-zone-kaggle-orchestration-and-corpus-audit.md": {
+      "stage": "01B",
+      "status": "locked",
+      "size_bytes": 5519,
+      "sha256": "4cbfbe074585e2f6a8f734c42de7ca8ce3d12b2ba834a2e64175f82cb1af1849"
+    },
     "shared/chord_vocab.json": {
       "stage": "02",
       "status": "pending_stage_02",

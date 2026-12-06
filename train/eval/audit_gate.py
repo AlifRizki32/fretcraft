@@ -760,6 +760,8 @@ def audit_manifest_cleanroom(manifest: dict[str, Any]) -> tuple[bool, list[str]]
         joined = f"{sid.lower()} {corpus} {rel_path}"
         if "/noise/" in f"/{rel_path}" or rel_path.startswith("noise/"):
             errors.append(f"AMBER VIOLATION: Noise/ file present: {sid} ({rel_path})")
+        if corpus == "egfxset":
+            errors.append(f"RFC-0003 VIOLATION: monophonic egfxset excluded from ACR split_manifest: {sid}")
         for bad in BLACKLIST_PATTERNS:
             if bad in joined:
                 errors.append(f"BLACKLIST VIOLATION ({bad}): {sid} ({rel_path})")
@@ -803,11 +805,22 @@ def audit_manifest_cleanroom(manifest: dict[str, Any]) -> tuple[bool, list[str]]
             f"P2 progression_group overlap: tr&va={tr_pg & va_pg}, tr&te={tr_pg & te_pg}, va&te={va_pg & te_pg}"
         )
 
-    # 4. P3 zero-shot vs GuitarSet & train_aux disjointness
+    # 4. P3 zero-shot vs GuitarSet & active train_aux disjointness
     p3 = manifest.get("protocols", {}).get("P3_ZeroShot", {})
-    p3_all = resolve(p3.get("egset12", []) + p3.get("isolated_guitar_chords", []))
+    p3_ids = list(
+        dict.fromkeys(
+            p3.get("isolated_guitar_chords", [])
+            + p3.get("egset12", [])
+            + p3.get("p3_note_midi_aux", [])
+        )
+    )
+    p3_all = resolve(p3_ids)
     gs_all = resolve(p2.get("train", []) + p2.get("val", []) + p2.get("test", []))
-    aux_ids = manifest.get("protocols", {}).get("train_aux", {}).get("all", [])
+    train_aux_block = manifest.get("protocols", {}).get("train_aux", {})
+    aux_ids = train_aux_block.get("all", [])
+    quarantined_ids = set(train_aux_block.get("quarantined_train_aux", []))
+    if set(aux_ids) & quarantined_ids:
+        errors.append(f"quarantined_train_aux still present in active train_aux.all: {set(aux_ids) & quarantined_ids}")
     aux_all = resolve(aux_ids)
     _check_disjoint(p3_all, gs_all, "P3.test", "GuitarSet", errors)
     _check_disjoint(p3_all, aux_all, "P3.test", "train_aux", errors)

@@ -140,12 +140,17 @@ Empat kandidat jendela diuji dalam matriks ablasi Tahap 03:
 
 Detail audit hukum seluruh sumber tercatat di [`docs/licenses/AUDIT.md`](licenses/AUDIT.md):
 - **Jalur B (Cleanroom Produksi — `MIT / Apache-2.0`)**:
-  - **Audio Nyata HIJAU**: `GuitarSet`, `Guitar-TECHS`, `EGSet12`, `EGFxSet`, `Slakh2100`, `SPDMX` (hanya stem + `PDMX` dengan renderer SFZ CC0 / SF3 MIT).
+  - **Audio Nyata HIJAU**: `GuitarSet`, `Guitar-TECHS` (`P1_chords`, `P2_chords`, `P3_music`), `EGSet12` (diaudit `.gp`/`.jams`; `p3_note_midi_aux` bila tanpa label akor eksplisit), `Slakh2100`, `SPDMX` (hanya stem + `PDMX` dengan renderer SFZ CC0 / SF3 MIT). Catatan `RFC-0003`: `EGFxSet` dikeluarkan dari `split_manifest` ACR karena 100% monofonik 1-nada tanpa anotasi akor; ketangguhan elektrik/distorsi dipenuhi oleh `Guitar-TECHS` elektrik + `pedalboard` clipping + IR kabinet bersih + SFZ `CC0`.
   - **Audio Nyata AMBER Terfilter**: `severyn-k/isolated-guitar-chords` (**WAJIB buang folder `Noise/`**; `rodriler` hanya cadangan identik, dilarang digabung).
   - **Sintesis SFZ/SF3**: `karoryfer.emilyguitar`, `karoryfer.shinyguitar`, `karoryfer.black-and-green-guitars`, `freepats` (`spanish-classical-guitar`, `electric-guitar-FSBS-clean`) [semua `CC0-1.0`] + `MuseScore_General.sf3` [`MIT`].
   - **Noise & RIR Cleanroom**: `MUSAN` (`SLR17`, `CC BY 4.0`), `FSD50K` (**subset `CC0` saja**), `PaRIRset` (**hanya tag `d1_*`, `d2_*`, `d3_*`, `test/*_test.wav`** — wajib blokir `GP_ACE`, `GP_MIT`, `GP_SLR28`), `AIR v1.4` (`MIT`), `OpenSLR SLR28` (`Apache-2.0`).
   - **Alat Offline Terisolasi**: `spotify/pedalboard` (`GPL-3.0`) hanya dipakai sebagai generator augmentasi audio offline di kontainer Kaggle Tahap 02B; terpisah total dari runtime.
-- **Kebijakan Eksekusi Zero-Local-Dataset**: Laptop lokal hanya menyimpan kode, dokumen, unit test sintetis, Golden Vectors (`< 5 MB`), dan laporan ringan JSON/CSV/PNG/PDF (`< 10 MB`). Seluruh korpus audio, sintesis SFZ/SF3, RIR, noise, fitur FP16 (`Kaggle Dataset`), dan training/evaluasi korpus penuh berjalan 100% di **Kaggle Cloud** (**CPU Kernel** `enable_gpu: false` untuk Tahap 02A & 02B demi menjaga utuh kuota GPU `30` jam/minggu; **GPU T4 Kernel** untuk Tahap 04 & 04.5).
+- **Arsitektur 5 Zona Rp 0 & Thin Runner Kaggle (`RFC-0003`)**:
+  1. **Zona 1 (Laptop Lokal)**: 0 GB dataset/audio; hanya kode, kontrak terkunci, Golden Vectors (`< 5 MB`), `docs/paper/` (`< 10 MB`), dry-run sintetis, & ekspor ONNX (`~4,6 MB` FP32 / `< 8 MB` INT8).
+  2. **Zona 2 (GitHub `AlifRizki32/fretcraft`)**: kode, RFC, `shared/LOCKS.json`, `train/kaggle/`, `docs/paper/`.
+  3. **Zona 3 (Kaggle Cloud Persisten)**: `johndoee32/fretcraft-code-bundle` (`< 2 MB` + `kaggle_stage_mode.txt`), `johndoee32/fretcraft-02a-ingest` (`~3,1 GB` shard `f32` 22,05 kHz di-mount via `kernel_sources`), `johndoee32/fretcraft-cpu-runner` (`enable_gpu: false`), dan `johndoee32/fretcraft-02b-shards` (`FP16` `log1p`).
+  4. **Zona 4 (HF Private `Jamaludinnnnm/fretcraft-checkpoints`)**: *auto-backup* & *auto-resume* Tahap 04 + **safe-stop 675 menit** via Kaggle Secret `HF_TOKEN`.
+  5. **Zona 5 (HF Public CDN)**: `Jamaludinnnnm/fretcraft-onnx` (Jalur B `MIT`/`Apache-2.0`) & repo terpisah Jalur A (`CC BY-NC-SA 4.0`).
 - **Jalur A (Akademik / Riset — `CC BY-NC-SA 4.0`)**:
   - Menambahkan distilasi dari teacher `BTC-ISMIR19` (kode MIT, bobot non-cleanroom) di atas korpus bersih. Artefak bobot wajib diasingkan di repositori HF terpisah berlisensi `CC BY-NC-SA 4.0`.
 

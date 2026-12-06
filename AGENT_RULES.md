@@ -126,9 +126,14 @@ Proyek FretCraft memisahkan secara tegas dua jalur kepatuhan lisensi berdasarkan
 
 ---
 
-## 11. Kebijakan Zero-Local-Dataset & Lightweight-Laptop (Mutlak)
-- **Larangan Dataset Lokal**: DILARANG KERAS mengunduh korpus audio mentah, RIR, noise, SoundFont (`.sf2`/`.sf3`/`.sfz`), arsip dataset (`.zip`/`.tar.gz`), maupun menyimpan fitur mentah besar (`.npz`/`.npy`/`.h5`/`.parquet`) di laptop lokal pengguna.
-- **Batas Konten Lokal**: Laptop lokal HANYA boleh menyimpan kode sumber, dokumen, unit test sintetis, Golden Vectors (`< 5 MB`), manifest JSON, tabel CSV, log JSON, serta grafik PNG/PDF (target total artefak tarikan cloud `< 10 MB`).
-- **Eksekusi 100% Kaggle Cloud**: Seluruh pengunduhan korpus, dedupe, sintesis SFZ/SF3, augmentasi offline, ekstraksi fitur FP16 (`<= 4 GB`), evaluasi korpus penuh, serta pelatihan & ablasi model pada Tahap **02A**, **02B**, **04**, dan **04.5** WAJIB berjalan di **Kaggle Cloud (`kaggle kernels push`)** dengan penyimpanan besar di **Kaggle Dataset** dan scratch sementara di `/tmp` yang dihapus di akhir eksekusi.
-- **Konservasi Kuota GPU Gratis**: Tahap **02A** dan **02B** WAJIB dijalankan menggunakan **Kaggle CPU Kernel (`enable_gpu: false`, `enable_internet: true`)** sehingga kuota GPU T4 gratis (`30` jam/minggu) tetap utuh 100% khusus untuk pelatihan & ablasi Tahap **04** dan **04.5**.
-- **Perkakas Linux Cloud**: `libchromaprint-tools` (`fpcalc`), `sfizz`, `fluidsynth`, serta `spotify/pedalboard` (`GPL-3.0` terisolasi) dipasang langsung di dalam kontainer Linux Kaggle saat eksekusi Tahap 02A/02B tanpa membebani sistem Windows lokal.
+## 11. Arsitektur 5 Zona Penyimpanan Rp 0 & Kebijakan Zero-Local-Dataset (Mutlak — `RFC-0003`)
+- **Zona 1 — Laptop Lokal (0 GB Dataset)**: DILARANG KERAS mengunduh korpus audio mentah, RIR, noise, SoundFont (`.sf2`/`.sf3`/`.sfz`), arsip dataset, maupun fitur besar di laptop lokal. Laptop lokal HANYA menyimpan kode sumber, kontrak terkunci, Golden Vectors (`< 5 MB`), artefak `docs/paper/` (JSON/CSV/grafik 300 DPI `< 10 MB`), dry-run sintetis lokal, dan ekspor ONNX (`~4,6 MB` FP32 / `< 8 MB` INT8).
+- **Zona 2 — GitHub (`AlifRizki32/fretcraft`)**: Menyimpan kode sumber, RFC (`docs/decisions/`), kontrak `shared/LOCKS.json`, skrip orkestrasi `train/kaggle/`, dan laporan `docs/paper/` (bebas secret & biner dataset).
+- **Zona 3 — Kaggle Cloud Persisten (Thin Runner + `kernel_sources`)**:
+  - `johndoee32/fretcraft-code-bundle`: Kaggle Dataset kode tipis (`< 2 MB`) + `kaggle_stage_mode.txt`.
+  - `johndoee32/fretcraft-02a-ingest`: Kaggle CPU Kernel Output persisten (`~3,1 GB` shard `curated_pcm_f32.bin` 22,05 kHz hasil `resample.rs` + `curated_index.json` + `annotations.tar.gz`), diunduh **1x** lalu di-mount via `kernel_sources` ke seluruh kernel hilir tanpa unduh ulang Zenodo/HF.
+  - `johndoee32/fretcraft-cpu-runner`: Thin Runner + Dispatcher (`02A_ANALYZE`, `02B_SHARDS`) dengan `enable_gpu: false` agar kuota GPU T4 gratis (`30` jam/minggu) utuh 100% untuk Tahap 04 & 04.5.
+  - `johndoee32/fretcraft-02b-shards`: Shard fitur CQT `FP16` `log1p` mentah (`<= 4 GB`) + sintesis SFZ/SF3 & augmentasi offline (`sfizz`, `fluidsynth`, `fpcalc`, `spotify/pedalboard` dipasang langsung di Linux Kaggle).
+- **Zona 4 — HF Private (`Jamaludinnnnm/fretcraft-checkpoints`)**: *Auto-backup* & *auto-resume* Tahap 04 (`fretcraft_pipeline_state.json`, `best_ckpt.safetensors`, `metrics.jsonl`, `audit_report.json`) dengan **safe-stop `675` menit** menggunakan Kaggle Secret `HF_TOKEN`.
+- **Zona 5 — HF Public CDN**: `Jamaludinnnnm/fretcraft-onnx` untuk bobot produksi Jalur B Cleanroom (`MIT`/`Apache-2.0`) serta repositori terpisah untuk Jalur A (`CC BY-NC-SA 4.0`), dipin menggunakan commit-hash penuh.
+- **Aturan Kurasi & Dedupe (`RFC-0003`)**: `EGFxSet` (monofonik 1-nada tanpa label akor) dieksklusi dari `split_manifest` ACR; `EGSet12` diaudit `.gp`/`.jams` (`p3_note_midi_aux` bila tanpa label akor eksplisit, dengan `severyn-k/isolated-guitar-chords` bersih sebagai P3 zero-shot akor primer); near-duplicate `fpcalc` wajib sadar-hening (`< -45 dBFS` dimasking, `min_overlap >= 32`, `coverage >= 0.50`, `max_ber <= 0.10`) dengan karantina otomatis `train_aux`.

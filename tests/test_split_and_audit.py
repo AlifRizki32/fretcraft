@@ -13,22 +13,31 @@ sys.path.insert(0, str(ROOT / "train" / "eval"))
 from audit_gate import BLACKLIST_PATTERNS, audit_manifest_cleanroom  # noqa: E402
 
 
-def test_split_manifest_cleanroom_disjoint_and_guitarset_distribution() -> None:
+def test_split_manifest_cleanroom_disjoint_and_rfc0003_policies() -> None:
     manifest_path = ROOT / "shared" / "split_manifest.json"
     audit_path = ROOT / "docs" / "paper" / "logs" / "phase02a_corpus_audit.json"
-    assert manifest_path.exists(), "shared/split_manifest.json missing (pull from Kaggle Phase 02A output)"
+    assert manifest_path.exists(), "shared/split_manifest.json missing"
     assert audit_path.exists(), "docs/paper/logs/phase02a_corpus_audit.json missing"
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     ok, errors = audit_manifest_cleanroom(manifest)
     assert ok, "Cleanroom audit failed:\n" + "\n".join(errors)
 
+    # RFC-0003: EGFxSet excluded; post-quarantine cross-corpus leakage == 0
+    corpora_present = {c["corpus"] for c in manifest["clips"].values()}
+    assert "egfxset" not in corpora_present
+    assert {"guitarset", "egset12", "isolated_guitar_chords", "guitar_techs"} <= corpora_present
+
     dedupe = manifest["dedupe_summary"]
+    assert dedupe["silence_mask_dbfs"] == -45.0
+    assert dedupe["near_dup_min_overlap_frames"] >= 32
+    assert dedupe["near_dup_min_coverage"] >= 0.50
+    assert dedupe["near_dup_max_ber"] <= 0.10
     assert dedupe["cross_corpus_exact_pcm_dups"] == []
     assert dedupe["cross_corpus_exact_fpcalc_dups"] == []
     assert dedupe["cross_corpus_near_fpcalc_pairs"] == []
 
-    # Verify zero Noise/ & zero blacklist across all clips explicitly
+    # Zero Noise/ & zero blacklist across all clips
     for sid, clip in manifest["clips"].items():
         rel_l = clip["rel_path"].lower().replace("\\", "/")
         assert "/noise/" not in f"/{rel_l}"
@@ -38,8 +47,9 @@ def test_split_manifest_cleanroom_disjoint_and_guitarset_distribution() -> None:
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
     assert audit["corpora"]["isolated_guitar_chords"]["noise_files_present"] == 0
     assert audit["corpora"]["isolated_guitar_chords"]["rodriler_merged"] is False
+    assert "egset12_audit" in audit and audit["egset12_audit"]["tracks_audited"] == 12
 
-    # Verify GuitarSet distribution contains expected ~3h total, hdim7, and rare classes
+    # GuitarSet distribution contains expected ~3h total, hdim7, and rare classes
     dist = manifest["guitarset_class_distribution"]["all"]
     assert 2.5 < dist["total_hours"] < 3.5
     rare = dist["rare_classes_sec"]
