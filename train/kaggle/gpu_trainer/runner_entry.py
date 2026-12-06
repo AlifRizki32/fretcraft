@@ -17,24 +17,32 @@ def find_code_bundle() -> Path:
     raise FileNotFoundError(f"Could not locate fretcraft-code-bundle under {root}")
 
 
-def inject_hf_secret_silently() -> None:
+def inject_hf_secret_silently() -> str:
     if os.environ.get("HF_TOKEN"):
-        return
+        os.environ["FRETCRAFT_HF_SECRET_SOURCE"] = "env"
+        return "env"
     try:
         from kaggle_secrets import UserSecretsClient  # type: ignore
 
         tok = UserSecretsClient().get_secret("HF_TOKEN")
-        if tok:
-            os.environ["HF_TOKEN"] = tok
-    except Exception:
-        pass
+        if tok and str(tok).strip():
+            os.environ["HF_TOKEN"] = str(tok).strip()
+            os.environ["FRETCRAFT_HF_SECRET_SOURCE"] = "kaggle_secrets"
+            return "kaggle_secrets"
+        os.environ["FRETCRAFT_HF_SECRET_SOURCE"] = "missing"
+        os.environ["FRETCRAFT_HF_SECRET_ERR"] = "EmptySecret"
+    except Exception as exc:
+        os.environ["FRETCRAFT_HF_SECRET_SOURCE"] = "missing"
+        os.environ["FRETCRAFT_HF_SECRET_ERR"] = type(exc).__name__
+    return "missing"
 
 
 def main() -> None:
-    inject_hf_secret_silently()
+    secret_src = inject_hf_secret_silently()
     bundle = find_code_bundle()
     mode = (bundle / "kaggle_stage_mode.txt").read_text(encoding="utf-8").strip()
     dispatcher = bundle / "train" / "kaggle" / "dispatch_gpu.py"
+    print(f"GPU Thin Runner located bundle={bundle} | stage_mode={mode} | hf_secret_source={secret_src}", flush=True)
     env = os.environ.copy()
     env["PYTHONPATH"] = str(bundle)
     proc = subprocess.run(
