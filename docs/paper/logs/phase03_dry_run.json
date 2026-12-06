@@ -1,0 +1,66 @@
+{
+  "stage": "03",
+  "model": "FretCraftNetTiny",
+  "param_count": 1169643,
+  "gate2_overfit": {
+    "track_B": {
+      "init_loss": 7.798973,
+      "final_loss": 0.002621,
+      "root_acc": 1.0,
+      "quality_acc": 1.0,
+      "bass_acc": 1.0
+    },
+    "track_A": {
+      "init_loss": 17.441082,
+      "final_loss": 0.009245,
+      "root_acc": 1.0,
+      "quality_acc": 1.0,
+      "bass_acc": 1.0
+    }
+  },
+  "gate3_transposition_parity": {
+    "shifts_tested": 11,
+    "parity_pct": 100.0,
+    "max_btc_marginal_diff": 1.7881393432617188e-07
+  },
+  "gate4_kd_alignment_ms": {
+    "asym_dual_hann": {
+      "group_delay_ms": 97.201,
+      "alignment_error_ms": 0.9534
+    },
+    "causal_gammatone": {
+      "group_delay_ms": 97.201,
+      "alignment_error_ms": 0.9534
+    },
+    "hybrid_asym_vqt": {
+      "group_delay_ms": 63.823,
+      "alignment_error_ms": 0.9534
+    },
+    "sym_hann": {
+      "group_delay_ms": 235.07,
+      "alignment_error_ms": 0.9534
+    }
+  },
+  "cpu_dry_run_throughput": {
+    "W32": {
+      "cpu_ms_per_step_bs64": 1327.85
+    },
+    "W44": {
+      "cpu_ms_per_step_bs64": 1712.71
+    }
+  },
+  "kaggle_t4x2_budget_estimate": {
+    "tag": "[ESTIMASI DRY-RUN]",
+    "cpu_bs64_W32_ms_per_step": 1327.85,
+    "cpu_bs64_W44_ms_per_step": 1712.71,
+    "estimated_gpu_hours_per_fold": 1.4,
+    "estimated_6fold_lopo_track_b_hours": 8.4,
+    "estimated_window_ablation_3runs_hours": 4.2,
+    "estimated_track_a_kd_runs_hours": 9.8,
+    "estimated_p2_and_pareto_grid_hours": 3.6,
+    "total_estimated_phase04_hours": 26.0,
+    "kaggle_weekly_gpu_quota_hours": 30.0,
+    "fits_single_week_quota": true,
+    "safe_stop_minutes_per_session": 675
+  }
+}

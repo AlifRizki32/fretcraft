@@ -109,6 +109,14 @@ Rencana ini memecah pengerjaan **FretCraft v1.2** menjadi **11 gerbang berurutan
     - **Jalur B (Cleanroom Produksi — `MIT`/`Apache-2.0`)**: 100% data HIJAU/AMBER terfilter tanpa distilasi BTC.
     - **Jalur A (Akademik / Riset — `CC BY-NC-SA 4.0`)**: menambahkan distilasi teacher `BTC-ISMIR19` dengan alignment waktu dari Tahap 03 (artefak terisolasi penuh dari Jalur B).
   - Menjalankan studi ablasi 4 jendela kausal (`Sym Hann`, `Asym Dual-Hann`, `Causal Gammatone`, `Hybrid Asym-VQT gamma=2.0 Hz`) serta eksplorasi grid `(W, L_a)`.
+- **Estimasi Anggaran GPU Kaggle `T4x2` `[ESTIMASI DRY-RUN]`** *(berdasarkan benchmark CPU dry-run `bs=64`: `W=32` `1.327,85 ms/step`, `W=44` `1.712,71 ms/step`, diskalakan konservatif untuk `2×T4 AMP FP16` efektif `bs=256`; detail di [`phase03_dry_run.json`](paper/logs/phase03_dry_run.json))*:
+  | Paket Eksperimen Tahap 04 | Cakupan Run | Estimasi Jam GPU `T4x2` `[ESTIMASI DRY-RUN]` |
+  |---|---|---:|
+  | Jalur B LOPO 6-Fold (`asym_dual_hann`, `W=32, L_a=2`) | `6` fold (`~1,4` jam/fold) | `8,4` jam |
+  | Ablasi Jendela Kausal Jalur B (`sym_hann`, `causal_gammatone`, `hybrid_asym_vqt`) | `3` run pembanding | `4,2` jam |
+  | Jalur A Teacher-KD (`BTC-ISMIR19` LOPO + alignment) | `~7` run | `9,8` jam |
+  | Generalisasi P2 (Leave-Progression-Out) & Grid Pareto `(W, L_a)` | `3` run terarah | `3,6` jam |
+  | **Total Estimasi Tahap 04** | **All Phase 04** | **`~26,0` jam (`<= 30,0` jam/minggu, safe-stop `675` menit/sesi)** |
 - **Exit Gate**: Seluruh fold LOPO dan eksperimen ablasi tersimpan rapi di `docs/paper/logs/` tanpa kontaminasi antar-jalur A/B.
 
 ---
