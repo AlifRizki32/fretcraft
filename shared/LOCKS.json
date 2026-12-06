@@ -1,6 +1,6 @@
 {
   "schema_version": "1.2.0",
-  "locked_stage": "01B",
+  "locked_stage": "02B",
   "core_contract": {
     "sample_rate_hz": 22050,
     "hop_size": 1024,
@@ -101,33 +101,39 @@
     },
     "shared/chord_vocab.json": {
       "stage": "02",
-      "status": "pending_stage_02",
-      "size_bytes": null,
-      "sha256": null
+      "status": "locked",
+      "size_bytes": 29071,
+      "sha256": "fa360b6beae6912e168149b2e168bfa0ad2c45553408055d3b0e8a9d9f775631"
     },
     "shared/split_manifest.json": {
       "stage": "02",
-      "status": "pending_stage_02",
-      "size_bytes": null,
-      "sha256": null
+      "status": "locked",
+      "size_bytes": 1299046,
+      "sha256": "fa3abb08f4774fb1b7f0810b13b605620cde01404bb9910ff0f981868adbb9fd"
     },
     "shared/norm_stats.json": {
       "stage": "02",
-      "status": "pending_stage_02",
-      "size_bytes": null,
-      "sha256": null
+      "status": "locked",
+      "size_bytes": 205311,
+      "sha256": "3e1bf34b75eeb7a7de746f8baaa2fff4f5fd1d16af7c4a0397a59352e65f74d9"
     },
     "train/eval/audit_gate.py": {
       "stage": "02",
-      "status": "pending_stage_02",
-      "size_bytes": null,
-      "sha256": null
+      "status": "locked",
+      "size_bytes": 29616,
+      "sha256": "10877471dcb31f6ab124918f3c0eaebb9c7f2641b782cddd4ee7fe75814dada7"
     },
     "docs/paper/tables/baseline_pcp.csv": {
       "stage": "02",
-      "status": "pending_stage_02",
-      "size_bytes": null,
-      "sha256": null
+      "status": "locked",
+      "size_bytes": 11312,
+      "sha256": "30d7655efef807371e0fc04053d507756a297da83c13e678f2f76b349999d350"
+    },
+    "docs/decisions/RFC-0004-phase02b-cleanroom-shards-and-stage2-locks.md": {
+      "stage": "02",
+      "status": "locked",
+      "size_bytes": 6968,
+      "sha256": "a5ebd6988a884840671f7264fbb72e3ad5058bfba11422a750f1338bdab3d5dc"
     }
   }
 }

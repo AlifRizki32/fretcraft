@@ -84,10 +84,17 @@ def stage_bundle(mode: str | None = None) -> tuple[Path, int]:
     copy_clean_tree(ROOT / "python", STAGE_DIR / "python", {".py"})
     copy_clean_tree(ROOT / "train", STAGE_DIR / "train", {".py", ".json", ".txt"})
 
-    # 4. Shared contracts (chord_vocab.json & LOCKS.json only)
+    # 4. Shared contracts (chord_vocab.json, LOCKS.json, and compacted split_manifest.json if present)
     (STAGE_DIR / "shared").mkdir(parents=True, exist_ok=True)
     for sf in ("chord_vocab.json", "LOCKS.json"):
         shutil.copy2(ROOT / "shared" / sf, STAGE_DIR / "shared" / sf)
+    manifest_src = ROOT / "shared" / "split_manifest.json"
+    if manifest_src.exists():
+        manifest_obj = json.loads(manifest_src.read_text(encoding="utf-8"))
+        (STAGE_DIR / "shared" / "split_manifest.json").write_text(
+            json.dumps(manifest_obj, separators=(",", ":")),
+            encoding="utf-8",
+        )
 
     # 5. Stage mode & git commit pin
     stage_mode_file = ROOT / "train" / "kaggle" / "kaggle_stage_mode.txt"
@@ -191,6 +198,12 @@ def push_bundle(mode: str | None = None, message: str = "Update FretCraft code b
     finally:
         if STAGE_DIR.exists():
             shutil.rmtree(STAGE_DIR, ignore_errors=True)
+        tools_dir = STAGE_DIR.parent
+        if tools_dir.exists():
+            try:
+                tools_dir.rmdir()
+            except OSError:
+                pass
 
 
 def main() -> None:

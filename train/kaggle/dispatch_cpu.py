@@ -42,7 +42,21 @@ def main() -> None:
         if proc.returncode != 0:
             raise SystemExit(proc.returncode)
     elif mode == "02B_SHARDS":
-        raise NotImplementedError("02B_SHARDS is scheduled for Tahap 02B (strictly stopped after 02A).")
+        stage_script = args.bundle_dir / "train" / "kaggle" / "shards_02b" / "build_02b_shards.py"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-u",
+                str(stage_script),
+                "--bundle-dir",
+                str(args.bundle_dir),
+                "--out-dir",
+                str(args.out_dir),
+            ],
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise SystemExit(proc.returncode)
     else:
         raise ValueError(f"Unknown kaggle_stage_mode: {mode!r}")
 

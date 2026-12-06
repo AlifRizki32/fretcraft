@@ -12,6 +12,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCKS_PATH = ROOT / "shared" / "LOCKS.json"
@@ -26,12 +27,13 @@ STAGE_1_FILES = [
     "docs/decisions/RFC-0003-five-zone-kaggle-orchestration-and-corpus-audit.md",
 ]
 
-STAGE_2_PENDING_FILES = [
+STAGE_2_FILES = [
     "shared/chord_vocab.json",
     "shared/split_manifest.json",
     "shared/norm_stats.json",
     "train/eval/audit_gate.py",
     "docs/paper/tables/baseline_pcp.csv",
+    "docs/decisions/RFC-0004-phase02b-cleanroom-shards-and-stage2-locks.md",
 ]
 
 
@@ -56,7 +58,7 @@ def build_locks(root: Path = ROOT, stage: int = 1) -> dict:
             "sha256": sha256_file(p),
         }
 
-    for rel in STAGE_2_PENDING_FILES:
+    for rel in STAGE_2_FILES:
         p = root / rel
         if stage >= 2:
             if not p.exists():
@@ -122,18 +124,24 @@ def build_locks(root: Path = ROOT, stage: int = 1) -> dict:
     }
 
 
-def verify_locks(locks_path: Path = LOCKS_PATH, root: Path = ROOT) -> tuple[bool, list[str]]:
+def verify_locks(locks_path: Path = LOCKS_PATH, root: Path = ROOT) -> tuple[bool, list[str], dict[str, Any]]:
     errors: list[str] = []
     if not locks_path.exists():
-        return False, [f"LOCKS file not found: {locks_path}"]
+        return False, [f"LOCKS file not found: {locks_path}"], {}
     data = json.loads(locks_path.read_text(encoding="utf-8"))
+    locked_stage = str(data.get("locked_stage", "01B"))
     artifacts = data.get("artifacts", {})
     if not artifacts:
-        return False, ["LOCKS.json contains no artifacts"]
+        return False, ["LOCKS.json contains no artifacts"], {}
 
+    verified_count = 0
+    pending_count = 0
     for rel, meta in artifacts.items():
         status = meta.get("status")
         if status == "pending_stage_02":
+            pending_count += 1
+            if locked_stage == "02B":
+                errors.append(f"Stage-2 LOCKS cannot contain pending_stage_02 entry: {rel}")
             continue
         p = root / rel
         if not p.exists():
@@ -145,7 +153,10 @@ def verify_locks(locks_path: Path = LOCKS_PATH, root: Path = ROOT) -> tuple[bool
             errors.append(
                 f"SHA-256 mismatch for {rel}: expected {expected_hash}, got {actual_hash}"
             )
-    return len(errors) == 0, errors
+        else:
+            verified_count += 1
+    meta_out = {"locked_stage": locked_stage, "verified": verified_count, "pending": pending_count}
+    return len(errors) == 0, errors, meta_out
 
 
 def main() -> int:
@@ -163,12 +174,15 @@ def main() -> int:
         print(f"Wrote Stage-{args.stage} lock manifest to {args.locks_path}")
         return 0
 
-    ok, errors = verify_locks(args.locks_path, args.root)
+    ok, errors, meta = verify_locks(args.locks_path, args.root)
     if not ok:
         for e in errors:
             print(f"LOCK_ERROR: {e}", file=sys.stderr)
         return 1
-    print("LOCKS_VERIFIED=True (all Stage-1 SHA-256 digests match)")
+    print(
+        f"LOCKS_VERIFIED=True (stage={meta['locked_stage']}, "
+        f"all {meta['verified']} SHA-256 digests match, {meta['pending']} pending)"
+    )
     return 0
 
 

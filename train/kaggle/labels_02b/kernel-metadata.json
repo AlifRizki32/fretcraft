@@ -1,0 +1,20 @@
+{
+  "id": "johndoee32/fretcraft-02b-labels",
+  "title": "FretCraft 02B Labels",
+  "code_file": "relabel_02b_performed.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": false,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "johndoee32/fretcraft-code-bundle"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [
+    "johndoee32/fretcraft-02a-ingest",
+    "johndoee32/fretcraft-02b-shards"
+  ],
+  "model_sources": []
+}

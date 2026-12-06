@@ -1,0 +1,137 @@
+{
+  "schema_version": "1.2.0",
+  "stage": "02B",
+  "aligned_rfc": "RFC-0004",
+  "git_commit": "84b9c49031e9b89ef8c9f214b7a964f4394481fa",
+  "kernel_id": "johndoee32/fretcraft-02b-shards",
+  "gpu_hours_used": 0.0,
+  "elapsed_sec": 4906.63,
+  "runtime_deps": {
+    "fluidsynth_available": true,
+    "sfizz_apt_rc": 100,
+    "sfizz_render_bin": null,
+    "fretcraft_core_wheel": "fretcraft_core-0.1.0-cp313-cp313-manylinux_2_35_x86_64.whl"
+  },
+  "guitar_techs_annotation_audit": {
+    "annotation_files_found": 68,
+    "extension_counts": {
+      ".mid": 68
+    },
+    "sample_files": [
+      "guitar_techs/P1_chords/midi/midi_Drop3_7.mid",
+      "guitar_techs/P1_chords/midi/midi_Drop3_Maj7.mid",
+      "guitar_techs/P1_chords/midi/midi_Drop3_m7.mid",
+      "guitar_techs/P1_chords/midi/midi_Drop3_m7b5.mid",
+      "guitar_techs/P1_chords/midi/midi_Set1_7.mid",
+      "guitar_techs/P1_chords/midi/midi_Set1_Maj7.mid",
+      "guitar_techs/P1_chords/midi/midi_Set1_aug.mid",
+      "guitar_techs/P1_chords/midi/midi_Set1_dim.mid",
+      "guitar_techs/P1_chords/midi/midi_Set1_m7.mid",
+      "guitar_techs/P1_chords/midi/midi_Set1_m7b5.mid",
+      "guitar_techs/P1_chords/midi/midi_Set1_maj.mid",
+      "guitar_techs/P1_chords/midi/midi_Set1_min.mid",
+      "guitar_techs/P1_chords/midi/midi_Set2_7.mid",
+      "guitar_techs/P1_chords/midi/midi_Set2_Maj7.mid",
+      "guitar_techs/P1_chords/midi/midi_Set2_aug.mid",
+      "guitar_techs/P1_chords/midi/midi_Set2_dim.mid",
+      "guitar_techs/P1_chords/midi/midi_Set2_m7.mid",
+      "guitar_techs/P1_chords/midi/midi_Set2_m7b5.mid",
+      "guitar_techs/P1_chords/midi/midi_Set2_maj.mid",
+      "guitar_techs/P1_chords/midi/midi_Set2_min.mid"
+    ],
+    "midi_chord_text_markers_found": 0,
+    "explicit_chord_annotations_available": false,
+    "masking_policy": "Guitar-TECHS contains hexaphonic per-string MIDI notes only (no explicit Harte chord labels); all frames masked with IGNORE_INDEX=-100 so audio never corrupts chord/bass loss.",
+    "total_clips": 136
+  },
+  "cleanroom_assets_audit": {
+    "sfz_cc0_repos_files": {
+      "emilyguitar": 331,
+      "shinyguitar": 871,
+      "blackgreen": 1884,
+      "freepats_classical": 56,
+      "freepats_electric": 140
+    },
+    "musescore_sf3_mit": "MuseScore_General.sf3",
+    "parirset_allowed_wavs": 760,
+    "parirset_gp_mit_files": 0,
+    "parirset_gp_ace_files": 0,
+    "parirset_gp_slr28_files": 0,
+    "air_v1_4_mit_files": 219,
+    "slr28_apache2_subset": {
+      "simulated_rirs": 120,
+      "real_rirs": 40,
+      "pointsource_noises": 120
+    },
+    "musan_ccby4_subset": {
+      "musan_noise_files": 0,
+      "musan_speech_files": 0
+    },
+    "librispeech_dev_clean_ccby4_speech_files": 140,
+    "cleanroom_cab_irs_cc0": 8,
+    "demand_files": 0,
+    "mit_ir_survey_files": 0,
+    "tone3000_files": 0,
+    "pedalboard_gpl3_isolated_module": "train/data/augment_offline.py",
+    "track_a_teacher_isolated_file": "track_a_teacher_c1_2048_fp16.bin",
+    "rir_pool_loaded": 360,
+    "noise_pool_loaded": 120,
+    "speech_pool_loaded": 140
+  },
+  "synthesis_calibration": {
+    "synth_clean_clips": 540,
+    "synth_harm_clips": 456,
+    "synth_no_chord_clips": 84,
+    "synth_clean_hours": 4.3469,
+    "synth_harmonic_hours": 3.8424,
+    "synth_alternate_tuning_hours": 1.0031,
+    "synth_alternate_tuning_pct": 26.107,
+    "synth_tuning_breakdown_sec": {
+      "dadgad": 775.81,
+      "drop_d": 861.67,
+      "eadgbe": 10221.4,
+      "eb_standard": 1134.19,
+      "open_g": 839.62
+    },
+    "guitarset_aug_copies_written": 720,
+    "synth_aug_copies_written": 1080,
+    "curriculum_clean_solo_count": 1122,
+    "curriculum_full_band_count": 510,
+    "curriculum_clean_solo_pct": 68.75,
+    "curriculum_full_band_pct": 31.25,
+    "n_class_pct_p1_mean_train": 12.606,
+    "n_class_pct_combined_clean": 10.874,
+    "n_class_pct_all_train_with_aug": 10.874
+  },
+  "shards_storage": {
+    "total_working_bytes": 2920508437,
+    "total_working_gb": 2.7199,
+    "cap_gb": 4.0,
+    "total_clips": 3622,
+    "total_student_frames": 2234110,
+    "total_teacher_frames": 1119802,
+    "files": {
+      "corpus_distribution_summary.csv": 4157,
+      "labels_i16.bin": 22341100,
+      "norm_stats.json": 205311,
+      "phase02b_shards_audit.json": 4785,
+      "shards_index.json": 1755388,
+      "student_asym_dual_hann_fp16.bin": 643423680,
+      "student_causal_gammatone_fp16.bin": 643423680,
+      "student_hybrid_asym_vqt_fp16.bin": 643423680,
+      "student_sym_hann_fp16.bin": 643423680,
+      "track_a_teacher_c1_2048_fp16.bin": 322502976
+    },
+    "combined_02b_bytes": 2920508437,
+    "combined_02b_gb": 2.7199
+  },
+  "norm_stats_sha256": "3e1bf34b75eeb7a7de746f8baaa2fff4f5fd1d16af7c4a0397a59352e65f74d9",
+  "corpus_distribution_csv_sha256": "b15ddb2ab67b8b6c1ccc8c7e57348c28863dde007292e498e1787956d2c6b478",
+  "shards_index_sha256": "481c391e9c1d40d363de9e1a08388f08c7342f90b7960a8446fa0638a9df66dd",
+  "labels_kernel_id": "johndoee32/fretcraft-02b-labels",
+  "guitarset_annotation_mode": "performed",
+  "guitarset_performed_clips_verified": 360,
+  "guitarset_clips_relabeled": 1080,
+  "relabel_elapsed_sec": 36.62,
+  "labels_performed_sha256": "0cd9fbadb6f16762da59d821953cd017a502faa07d3590664d739dc65f8528d5"
+}

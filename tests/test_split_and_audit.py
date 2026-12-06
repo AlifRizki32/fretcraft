@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "train" / "eval"))
 
@@ -81,3 +83,59 @@ def test_official_baseline_pcp_p1_outputs_exist_and_hsmm_reduces_fragmentation()
         b_spur = mode_b["summary"][st]["mean"]["spurious_changes_per_min"]
         assert b_spur < a_spur, f"HSMM should reduce spurious changes in {st}: {b_spur} vs {a_spur}"
         assert mode_b["fragmentation_reduction"][st]["spurious_changes_reduction"] > 0.40
+
+
+def test_phase02b_norm_stats_audit_csv_and_fig1() -> None:
+    norm_path = ROOT / "shared" / "norm_stats.json"
+    audit_path = ROOT / "docs" / "paper" / "logs" / "phase02b_shards_audit.json"
+    csv_path = ROOT / "docs" / "paper" / "tables" / "corpus_distribution_summary.csv"
+    fig_png = ROOT / "docs" / "paper" / "figs" / "fig1_corpus_distribution.png"
+    fig_pdf = ROOT / "docs" / "paper" / "figs" / "fig1_corpus_distribution.pdf"
+
+    for p in (norm_path, audit_path, csv_path, fig_png, fig_pdf):
+        assert p.exists() and p.stat().st_size > 1000, f"Missing or tiny 02B artifact: {p}"
+
+    ns = json.loads(norm_path.read_text(encoding="utf-8"))
+    assert ns["leakage_verified"] is True
+    assert ns["num_cqt_bins"] == 144
+    expected_wins = {"sym_hann", "asym_dual_hann", "causal_gammatone", "hybrid_asym_vqt"}
+    for fold_id, block in ns["P1_LOPO"].items():
+        assert set(block["windows"].keys()) == expected_wins, fold_id
+        for w, wdata in block["windows"].items():
+            mean = np.array(wdata["mean"], dtype=np.float64)
+            std = np.array(wdata["std"], dtype=np.float64)
+            assert mean.shape == (144,) and std.shape == (144,)
+            assert np.isfinite(mean).all() and np.isfinite(std).all() and float(std.min()) > 1e-4
+
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    assert audit["gpu_hours_used"] == 0.0
+    assert audit["guitarset_annotation_mode"] == "performed"
+    assert audit["guitarset_performed_clips_verified"] == 360
+    assert audit["shards_storage"]["total_working_bytes"] <= 4_000_000_000
+
+    clean_audit = audit["cleanroom_assets_audit"]
+    assert clean_audit["parirset_gp_mit_files"] == 0
+    assert clean_audit["parirset_gp_ace_files"] == 0
+    assert clean_audit["parirset_gp_slr28_files"] == 0
+    assert clean_audit["demand_files"] == 0
+    assert clean_audit["mit_ir_survey_files"] == 0
+    assert clean_audit["tone3000_files"] == 0
+
+    cal = audit["synthesis_calibration"]
+    assert 25.0 <= cal["synth_alternate_tuning_pct"] <= 30.0
+    assert 65.0 <= cal["curriculum_clean_solo_pct"] <= 75.0
+
+    with csv_path.open("r", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    lookup = {(r["regime"], r["class_label"]): float(r["pct_of_regime"]) for r in rows}
+    # Authoritative performed GuitarSet tier verified
+    assert lookup[("guitarset_real_before", "maj7")] > 5.0
+    assert lookup[("guitarset_real_before", "min7")] > 5.0
+    assert lookup[("guitarset_real_before", "5")] > 7.0
+    assert lookup[("guitarset_real_before", "slash_inversions")] > 20.0
+    assert lookup[("guitarset_real_before", "N")] == 0.0
+    # Post-synthesis rare class upsampling & N calibration
+    assert 8.0 <= lookup[("combined_clean_after", "N")] <= 14.0
+    assert 8.0 <= lookup[("p1_fold_mean_train_with_aug", "N")] <= 14.0
+    for rare in ("dim", "aug", "sus2", "sus4", "hdim7"):
+        assert lookup[("p1_fold_mean_train_with_aug", rare)] > lookup[("guitarset_real_before", rare)]
