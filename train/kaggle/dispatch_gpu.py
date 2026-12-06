@@ -33,13 +33,42 @@ EXPECTED_SHARD_FILES = (
 )
 
 
-def find_mounted_dir(filename: str, required_sibling: str | None = None) -> Path:
+def find_mounted_dir(
+    filename: str,
+    required_sibling: str | None = None,
+    forbidden_sibling: str | None = None,
+    path_contains: str | None = None,
+) -> Path:
     root = Path("/kaggle/input")
-    for p in root.rglob(filename):
+    for p in sorted(root.rglob(filename)):
         parent = p.parent
-        if required_sibling is None or (parent / required_sibling).exists():
-            return parent
-    raise FileNotFoundError(f"Could not locate {filename} under {root}")
+        if required_sibling is not None and not (parent / required_sibling).exists():
+            continue
+        if forbidden_sibling is not None and (parent / forbidden_sibling).exists():
+            continue
+        if path_contains is not None and path_contains.lower() not in str(parent).lower():
+            continue
+        return parent
+    raise FileNotFoundError(
+        f"Could not locate {filename} under {root} "
+        f"(required={required_sibling}, forbidden={forbidden_sibling}, contains={path_contains})"
+    )
+
+
+def find_labels_dir() -> Path:
+    try:
+        return find_mounted_dir(
+            "labels_i16.bin",
+            required_sibling="corpus_distribution_summary.csv",
+            forbidden_sibling="shards_index.json",
+            path_contains="fretcraft-02b-labels",
+        )
+    except FileNotFoundError:
+        return find_mounted_dir(
+            "labels_i16.bin",
+            required_sibling="corpus_distribution_summary.csv",
+            forbidden_sibling="shards_index.json",
+        )
 
 
 def _sha256_file(path: Path) -> str:
@@ -111,7 +140,9 @@ def run_check_env_and_secret(
         raise FileNotFoundError(f"Missing required bundle files under {bundle_dir}: {missing_bundle}")
 
     shards_dir = shards_dir or find_mounted_dir("shards_index.json", "student_asym_dual_hann_fp16.bin")
-    labels_dir = labels_dir or find_mounted_dir("labels_i16.bin", "corpus_distribution_summary.csv")
+    labels_dir = labels_dir or find_labels_dir()
+    print(f"Resolved shards_dir={shards_dir}", flush=True)
+    print(f"Resolved labels_dir={labels_dir}", flush=True)
 
     shard_files = {
         fname: (shards_dir / fname).stat().st_size if (shards_dir / fname).exists() else None
@@ -248,7 +279,7 @@ def main() -> None:
     from train.trainer import run_parallel_t4x2
 
     shards_dir = find_mounted_dir("shards_index.json", "student_asym_dual_hann_fp16.bin")
-    labels_dir = find_mounted_dir("labels_i16.bin", "corpus_distribution_summary.csv")
+    labels_dir = find_labels_dir()
     manifest_p = args.bundle_dir / "shared" / "split_manifest.json"
     norm_p = shards_dir / "norm_stats.json"
     if not norm_p.exists():
