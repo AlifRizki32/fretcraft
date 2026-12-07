@@ -109,14 +109,15 @@ Rencana ini memecah pengerjaan **FretCraft v1.2** menjadi **11 gerbang berurutan
     - **Jalur B (Cleanroom Produksi — `MIT`/`Apache-2.0`)**: 100% data HIJAU/AMBER terfilter tanpa distilasi BTC.
     - **Jalur A (Akademik / Riset — `CC BY-NC-SA 4.0`)**: menambahkan distilasi teacher `BTC-ISMIR19` dengan alignment waktu dari Tahap 03 (artefak terisolasi penuh dari Jalur B).
   - Menjalankan studi ablasi 4 jendela kausal (`Sym Hann`, `Asym Dual-Hann`, `Causal Gammatone`, `Hybrid Asym-VQT gamma=2.0 Hz`) serta eksplorasi grid `(W, L_a)`.
-- **Estimasi Anggaran GPU Kaggle `T4x2` `[ESTIMASI DRY-RUN]`** *(berdasarkan benchmark CPU dry-run `bs=64`: `W=32` `1.327,85 ms/step`, `W=44` `1.712,71 ms/step`, diskalakan konservatif untuk `2×T4 AMP FP16` efektif `bs=256`; detail di [`phase03_dry_run.json`](paper/logs/phase03_dry_run.json))*:
-  | Paket Eksperimen Tahap 04 | Cakupan Run | Estimasi Jam GPU `T4x2` `[ESTIMASI DRY-RUN]` |
+- **Proyeksi Anggaran GPU Kaggle `T4x2` `[TERUKUR NYATA — TAHAP 04A]`** *(diperbarui dari estimasi dry-run CPU `~26,0` jam ke pengukuran aktual `2× Tesla T4` AMP FP16 `bs=256`, `frame_stride=2`: **`207,70–209,27 s/epoch`**, puncak VRAM **`884,06 MB`**, `1,19` jam/pasang 2 run paralel; detail di [`phase04a_fold0_calibration_report.json`](paper/02_training_logs/phase04a_fold0_calibration_report.json))*:
+  | Paket Eksperimen Tahap 04 | Cakupan Run | Proyeksi Jam Sesi `T4x2` `[TERUKUR NYATA]` |
   |---|---|---:|
-  | Jalur B LOPO 6-Fold (`asym_dual_hann`, `W=32, L_a=2`) | `6` fold (`~1,4` jam/fold) | `8,4` jam |
-  | Ablasi Jendela Kausal Jalur B (`sym_hann`, `causal_gammatone`, `hybrid_asym_vqt`) | `3` run pembanding | `4,2` jam |
-  | Jalur A Teacher-KD (`BTC-ISMIR19` LOPO + alignment) | `~7` run | `9,8` jam |
-  | Generalisasi P2 (Leave-Progression-Out) & Grid Pareto `(W, L_a)` | `3` run terarah | `3,6` jam |
-  | **Total Estimasi Tahap 04** | **All Phase 04** | **`~26,0` jam (`<= 30,0` jam/minggu, safe-stop `675` menit/sesi)** |
+  | **Tahap 04A — Kalibrasi `Fold 0` Jalur B** (`sw=1.0` vs `sw=0.5`, paralel `2×T4`) *(SELESAI)* | `2` run (`1` pasang) | **`1,19` jam** *(aktual)* |
+  | Jalur B LOPO 6-Fold (`sw=0.5`, `asym_dual_hann`, `W=32, L_a=2`; sisa `5` fold / penuh `6` fold) | `5–6` fold (`3` pasang paralel) | `~3,57` jam |
+  | Ablasi 3 Jendela Kausal Jalur B (`sym_hann`, `causal_gammatone`, `hybrid_asym_vqt`) | `3` run (`2` pasang paralel) | `~2,38` jam |
+  | Jalur A Teacher-KD (`BTC-ISMIR19` LOPO 6-Fold + alignment lintas grid) | `6` fold (`3` pasang paralel) | `~3,90` jam |
+  | Generalisasi P2 (`Leave-Progression-Out`) & Grid Pareto `(W ∈ {32,44}, L_a ∈ {1,2,3})` | `6` run (`3` pasang paralel) | `~3,57` jam |
+  | **Total Proyeksi Tahap 04B (Sisa 21 Run / 11 Pasang `T4x2`)** | **`21` run (`11` pasang)** | **`~13,09` jam (`<= 30,0` jam/minggu, safe-stop `675` menit/sesi)** |
 - **Exit Gate**: Seluruh fold LOPO dan eksperimen ablasi tersimpan rapi di `docs/paper/logs/` tanpa kontaminasi antar-jalur A/B.
 
 ---
