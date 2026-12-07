@@ -102,16 +102,19 @@ def check_4_cloud_container_hazards() -> None:
     if "invalidate_caches()" not in disp_src:
         raise RuntimeError("dispatch_gpu.ensure_gpu_runtime_deps missing importlib.invalidate_caches()!")
 
-    cfgs_04a = dispatch_gpu.build_configs_for_mode("04A_CALIBRATE_FOLD0")
-    if len(cfgs_04a) != 2:
-        raise RuntimeError(f"Expected 2 configs for 04A_CALIBRATE_FOLD0, got {len(cfgs_04a)}")
-    for c in cfgs_04a:
-        if c.num_workers != 0:
-            raise RuntimeError(f"Config {c.run_id} has num_workers={c.num_workers} (must be 0 to prevent /dev/shm Bus error)!")
-        if not c.gpu_augment or not c.preload_ram:
-            raise RuntimeError(f"Config {c.run_id} must set gpu_augment=True and preload_ram=True!")
-        if c.keep_local_weights:
-            raise RuntimeError(f"Config {c.run_id} must set keep_local_weights=False!")
+    for mode_chk, exp_n in (("04A_CALIBRATE_FOLD0", 2), ("04B1_TRACKB_6FOLD_AND_P2", 6)):
+        cfgs = dispatch_gpu.build_configs_for_mode(mode_chk)
+        if len(cfgs) != exp_n:
+            raise RuntimeError(f"Expected {exp_n} configs for {mode_chk}, got {len(cfgs)}")
+        for c in cfgs:
+            if c.num_workers != 0:
+                raise RuntimeError(f"Config {c.run_id} has num_workers={c.num_workers} (must be 0 to prevent /dev/shm Bus error)!")
+            if not c.gpu_augment or not c.preload_ram:
+                raise RuntimeError(f"Config {c.run_id} must set gpu_augment=True and preload_ram=True!")
+            if c.keep_local_weights:
+                raise RuntimeError(f"Config {c.run_id} must set keep_local_weights=False!")
+            if mode_chk == "04B1_TRACKB_6FOLD_AND_P2" and abs(c.synth_loss_weight - 0.5) > 1e-6:
+                raise RuntimeError(f"Config {c.run_id} must lock winning synth_loss_weight=0.5, got {c.synth_loss_weight}")
 
     bkp_src = inspect.getsource(trainer.backup_state_to_hf_private)
     if "max_retries" not in bkp_src or "stagger" not in bkp_src:
@@ -179,7 +182,44 @@ def check_5_two_subprocess_e2e_simulation() -> None:
             raise RuntimeError("Found prohibited model weights inside /kaggle/working simulation output!")
         assert set(report["runs"].keys()) == {"fold_00_sw1.0", "fold_00_sw0.5"}
         assert report["winner_run_id"] in {"fold_00_sw1.0", "fold_00_sw0.5"}
-    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 dispatcher simulation completed cleanly (3/3 JSON/CSV outputs, 0 weights leaked).")
+
+        # Also validate 04B1_TRACKB_6FOLD_AND_P2 2-subprocess parallel pairs + fold_00 reeval + P3 chord_label fix
+        from tests.test_phase04b1_trackb import _build_synthetic_04b1_bundle
+        from train.kaggle.dispatch_gpu import run_04b1_trackb_6fold_and_p2
+
+        b4 = _build_synthetic_04b1_bundle(tp / "b4_sim")
+        out_4b1 = tp / "kaggle_working_04b1"
+        sum_4b1 = run_04b1_trackb_6fold_and_p2(
+            bundle_dir=b4["bundle_dir"],
+            shards_dir=b4["shards_dir"],
+            labels_dir=b4["labels_dir"],
+            out_dir=out_4b1,
+            hf_guard_info={"blocked": False, "hf_user": "dryrun_gate", "hf_role": "write"},
+            work_root=tp / "work_04b1",
+            config_overrides={
+                "epochs": 1,
+                "warmup_epochs": 1,
+                "batch_size": 16,
+                "eval_batch_size": 32,
+                "max_steps_per_epoch": 2,
+                "enable_hf_backup": False,
+                "synthetic_dry_run": True,
+            },
+            fold0_local_ckpt_dir=b4["fold0_ckpt_dir"],
+            force_parallel_subprocesses=True,
+        )
+        exp_4b1 = {
+            "phase04b1_trackb_summary.json",
+            "phase04b1_trackb_p1_table.csv",
+            "phase04b1_trackb_epoch_metrics.csv",
+        }
+        act_4b1 = {p.name for p in out_4b1.iterdir() if p.is_file()}
+        if act_4b1 != exp_4b1:
+            raise RuntimeError(f"Unexpected 04B1 artifacts: got {act_4b1}, expected {exp_4b1}")
+        if any(out_4b1.rglob("*.safetensors")) or any(out_4b1.rglob("*.pt")):
+            raise RuntimeError("Found prohibited model weights inside 04B1 /kaggle/working simulation output!")
+        assert len(sum_4b1["p1_lopo_6fold"]["mode_b_hsmm"]["per_fold"]) == 6
+    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 dispatcher simulations (04A & 04B1) completed cleanly (0 weights leaked).")
 
 
 def check_6_bundle_dry_run() -> None:

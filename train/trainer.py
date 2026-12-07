@@ -41,9 +41,11 @@ if str(ROOT / "train" / "eval") not in sys.path:
     sys.path.insert(0, str(ROOT / "train" / "eval"))
 
 from audit_gate import (  # noqa: E402
+    QUALITY_NAMES_12,
     evaluate_p1_lopo,
     evaluate_track,
     frames_to_harte_intervals,
+    parse_harte_label,
     state_bass_to_harte,
 )
 from train.data.shard_dataset import (  # noqa: E402
@@ -227,6 +229,91 @@ def restore_state_from_hf_private(work_dir: Path, hf_repo_id: str, run_prefix: s
         return {"restored": bool(restored), "files": restored}
     except Exception as exc:
         return {"restored": False, "reason": type(exc).__name__}
+
+
+def try_restore_completed_fold_from_hf(
+    work_dir: Path,
+    out_dir: Path,
+    hf_repo_id: str,
+    run_prefix: str,
+) -> dict[str, Any] | None:
+    """Returns pre-existing completed `audit_report.json` from HF Private so finished folds skip re-training."""
+    token = os.environ.get("HF_TOKEN", "").strip()
+    if not token:
+        return None
+    try:
+        from huggingface_hub import HfApi, hf_hub_download
+
+        api = HfApi(token=token)
+        repo_files = set(api.list_repo_files(repo_id=hf_repo_id, repo_type="model"))
+        rep_key = f"{run_prefix}/audit_report.json"
+        if rep_key not in repo_files:
+            return None
+        dl_dir = work_dir / "_hf_done"
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        rep_p = hf_hub_download(repo_id=hf_repo_id, filename=rep_key, repo_type="model", token=token, local_dir=str(dl_dir))
+        rep = json.loads(Path(rep_p).read_text(encoding="utf-8"))
+        if not rep.get("run_completed", False) or not rep.get("p3_chord_label_fixed", False):
+            return None
+        fe = rep.get("final_full_eval", {})
+        if not fe or "per_track_scores" not in fe:
+            return None
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "audit_report.json").write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
+        met_key = f"{run_prefix}/metrics.jsonl"
+        if met_key in repo_files:
+            met_p = hf_hub_download(repo_id=hf_repo_id, filename=met_key, repo_type="model", token=token, local_dir=str(dl_dir))
+            (out_dir / "metrics.jsonl").write_text(Path(met_p).read_text(encoding="utf-8"), encoding="utf-8")
+        print(f"[{rep.get('run_id', run_prefix)}] Restored COMPLETED run from HF Private ({run_prefix}), skipping re-train.", flush=True)
+        return rep
+    except Exception:
+        return None
+
+
+def compute_quality_confusion_summary(cm_counts: np.ndarray) -> dict[str, Any]:
+    """Computes row-normalized 12x12 quality confusion matrix and per-class precision/recall/F1."""
+    cm = np.asarray(cm_counts, dtype=np.int64)
+    if cm.shape != (12, 12):
+        raise ValueError(f"Expected (12, 12) confusion matrix, got {cm.shape}")
+    row_sums = cm.sum(axis=1, keepdims=True)
+    col_sums = cm.sum(axis=0)
+    total = int(cm.sum())
+    row_norm = np.where(row_sums > 0, cm.astype(np.float64) / np.maximum(row_sums, 1), 0.0)
+
+    per_class: dict[str, dict[str, float | int]] = {}
+    f1s: list[float] = []
+    weights: list[int] = []
+    for idx, name in enumerate(QUALITY_NAMES_12):
+        tp = int(cm[idx, idx])
+        supp = int(row_sums[idx, 0])
+        pred_tot = int(col_sums[idx])
+        prec = float(tp / pred_tot) if pred_tot > 0 else 0.0
+        rec = float(tp / supp) if supp > 0 else 0.0
+        f1 = (2.0 * prec * rec / (prec + rec)) if (prec + rec) > 0.0 else 0.0
+        per_class[name] = {
+            "precision": round(prec, 6),
+            "recall": round(rec, 6),
+            "f1": round(f1, 6),
+            "support_frames": supp,
+            "pred_frames": pred_tot,
+        }
+        if supp > 0:
+            f1s.append(f1)
+            weights.append(supp)
+
+    macro_f1 = float(np.mean(f1s)) if f1s else 0.0
+    weighted_f1 = float(np.average(f1s, weights=weights)) if weights else 0.0
+    overall_acc = float(np.trace(cm) / total) if total > 0 else 0.0
+    return {
+        "labels": list(QUALITY_NAMES_12),
+        "total_frames": total,
+        "overall_frame_acc": round(overall_acc, 6),
+        "macro_f1": round(macro_f1, 6),
+        "weighted_f1": round(weighted_f1, 6),
+        "raw_counts": cm.tolist(),
+        "row_normalized": [[round(float(v), 6) for v in row] for row in row_norm],
+        "per_class": per_class,
+    }
 
 
 def _labels_to_ref_harte_intervals(
@@ -445,6 +532,20 @@ def decode_live_viterbi_clip(
     return out_states, out_basses
 
 
+def _update_quality_cm(cm: np.ndarray, gt_states: np.ndarray, pred_states: list[int]) -> None:
+    """Accumulates `(12, 12)` quality confusion counts across valid `0..132` frames."""
+    for gt_raw, pr_raw in zip(gt_states, pred_states):
+        gt_s = int(gt_raw)
+        if gt_s == IGNORE_INDEX or gt_s < 0 or gt_s > NO_CHORD_STATE:
+            continue
+        pr_s = int(pr_raw)
+        if pr_s < 0 or pr_s > NO_CHORD_STATE:
+            continue
+        gt_q = 11 if gt_s == NO_CHORD_STATE else (gt_s % 11)
+        pr_q = 11 if pr_s == NO_CHORD_STATE else (pr_s % 11)
+        cm[gt_q, pr_q] += 1
+
+
 @torch.no_grad()
 def evaluate_split_full_decoders(
     model: FretCraftNetTiny,
@@ -456,6 +557,7 @@ def evaluate_split_full_decoders(
     batch_size: int = 512,
     apply_temperature: bool = True,
     is_p3: bool = False,
+    split_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluates Mode A (Raw Argmax), Live Viterbi (`L_v=1,2,4`), and Mode B (HSMM) in a single GPU pass."""
     from audit_gate import aggregate_track_scores
@@ -468,12 +570,17 @@ def evaluate_split_full_decoders(
         style_scores: dict[str, dict[str, list[dict[str, float]]]] = {
             mk: {"comp": [], "solo": []} for mk in mode_keys
         }
+    cm_raw_comp = np.zeros((12, 12), dtype=np.int64)
+    cm_raw_all = np.zeros((12, 12), dtype=np.int64)
+    cm_hsmm_comp = np.zeros((12, 12), dtype=np.int64)
+    cm_hsmm_all = np.zeros((12, 12), dtype=np.int64)
 
     all_root_logits: list[torch.Tensor] = []
     all_qual_logits: list[torch.Tensor] = []
     all_bass_logits: list[torch.Tensor] = []
     all_bnd_logits: list[torch.Tensor] = []
     all_targets: dict[str, list[torch.Tensor]] = {"root": [], "quality": [], "bass": [], "boundary": []}
+    manifest_clips = (split_manifest or {}).get("clips", {})
 
     for rec in dataset.clips:
         off = int(rec["student_frame_offset"])
@@ -513,10 +620,6 @@ def evaluate_split_full_decoders(
         all_qual_logits.append(q_raw)
         all_bass_logits.append(b_raw)
         all_bnd_logits.append(d_raw)
-        all_targets["root"].append(torch.from_numpy(clip_lbl[:, 0]).long())
-        all_targets["quality"].append(torch.from_numpy(clip_lbl[:, 1]).long())
-        all_targets["bass"].append(torch.from_numpy(clip_lbl[:, 2]).long())
-        all_targets["boundary"].append(torch.from_numpy(clip_lbl[:, 4].astype(np.float32)))
 
         r_use = torch.cat(r_cal_c, dim=0) if apply_temperature else r_raw
         q_use = torch.cat(q_cal_c, dim=0) if apply_temperature else q_raw
@@ -527,8 +630,33 @@ def evaluate_split_full_decoders(
         log_bass = F.log_softmax(b_use, dim=-1).numpy().astype(np.float32)
         bnd_prob = torch.sigmoid(d_use).numpy().astype(np.float32)
 
-        ref_iv, ref_lbl = _labels_to_ref_harte_intervals(clip_lbl)
-        tot_dur = float(ref_iv.max())
+        psid = rec.get("parent_source_id", rec["source_id"])
+        raw_p3_chord = None
+        if is_p3:
+            raw_p3_chord = manifest_clips.get(psid, {}).get("chord_label") or rec.get("chord_label")
+
+        if is_p3 and raw_p3_chord:
+            parsed = parse_harte_label(str(raw_p3_chord))
+            tot_dur = float(n_fr) * 1024.0 / 22_050.0
+            ref_iv = np.array([[0.0, tot_dur]], dtype=np.float64)
+            ref_lbl = [str(parsed["raw_harte"])]
+            gt_states = np.full(n_fr, int(parsed["state_133"]), dtype=np.int64)
+            all_targets["root"].append(torch.full((n_fr,), int(parsed["root_idx"]), dtype=torch.long))
+            all_targets["quality"].append(torch.full((n_fr,), int(parsed["quality_idx"]), dtype=torch.long))
+            all_targets["bass"].append(torch.full((n_fr,), int(parsed["bass_idx"]), dtype=torch.long))
+            bnd_arr = np.zeros(n_fr, dtype=np.float32)
+            if not parsed["is_masked"]:
+                bnd_arr[0] = 1.0
+            all_targets["boundary"].append(torch.from_numpy(bnd_arr))
+        else:
+            ref_iv, ref_lbl = _labels_to_ref_harte_intervals(clip_lbl)
+            tot_dur = float(ref_iv.max())
+            gt_states = clip_lbl[:, 3]
+            all_targets["root"].append(torch.from_numpy(clip_lbl[:, 0]).long())
+            all_targets["quality"].append(torch.from_numpy(clip_lbl[:, 1]).long())
+            all_targets["bass"].append(torch.from_numpy(clip_lbl[:, 2]).long())
+            all_targets["boundary"].append(torch.from_numpy(clip_lbl[:, 4].astype(np.float32)))
+
         bkt = "solo" if rec.get("style", "comp") == "solo" else "comp"
 
         argmax_basses = np.argmax(log_bass, axis=-1).tolist()
@@ -536,6 +664,9 @@ def evaluate_split_full_decoders(
         raw_basses = [12 if int(st) == NO_CHORD_STATE else int(b) for st, b in zip(raw_states, argmax_basses)]
         raw_iv, raw_lbl = frames_to_harte_intervals(raw_states, raw_basses, total_duration_sec=tot_dur)
         raw_sc = dict(evaluate_track(ref_iv, ref_lbl, raw_iv, raw_lbl))
+        _update_quality_cm(cm_raw_all, gt_states, raw_states)
+        if not is_p3 and bkt == "comp":
+            _update_quality_cm(cm_raw_comp, gt_states, raw_states)
         if is_p3:
             p3_scores["mode_a_raw"].append(raw_sc)
         else:
@@ -566,6 +697,9 @@ def evaluate_split_full_decoders(
             hsmm_basses = [12 if int(st) == NO_CHORD_STATE else int(b) for st, b in zip(hsmm_states, hsmm_basses)]
             dec_iv, dec_lbl = frames_to_harte_intervals(hsmm_states, hsmm_basses, total_duration_sec=tot_dur)
             dec_sc = dict(evaluate_track(ref_iv, ref_lbl, dec_iv, dec_lbl))
+            _update_quality_cm(cm_hsmm_all, gt_states, hsmm_states)
+            if not is_p3 and bkt == "comp":
+                _update_quality_cm(cm_hsmm_comp, gt_states, hsmm_states)
             if is_p3:
                 p3_scores["mode_b_hsmm"].append(dec_sc)
             else:
@@ -596,8 +730,15 @@ def evaluate_split_full_decoders(
                 raw_argmax_fold_scores=raw_fold if mk != "mode_a_raw" else None,
             )
 
+    cm_bundle = {
+        "mode_b_hsmm_comp": compute_quality_confusion_summary(cm_hsmm_comp),
+        "mode_b_hsmm_all": compute_quality_confusion_summary(cm_hsmm_all),
+        "mode_a_raw_comp": compute_quality_confusion_summary(cm_raw_comp),
+    }
     return {
         "decoders": decoders_out,
+        "per_track_scores": p3_scores if is_p3 else style_scores,
+        "confusion_matrix_12x12": cm_bundle,
         "logits_raw": logits_raw,
         "targets": targets_all,
     }
@@ -629,6 +770,9 @@ def train_single_run(
 
     hf_prefix = cfg.hf_run_prefix or f"runs/{cfg.run_id}"
     if cfg.enable_hf_backup:
+        completed_rep = try_restore_completed_fold_from_hf(work_dir, out_dir, cfg.hf_repo_id, hf_prefix)
+        if completed_rep is not None:
+            return completed_rep
         restore_state_from_hf_private(work_dir, cfg.hf_repo_id, hf_prefix)
 
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -737,8 +881,11 @@ def train_single_run(
     early_stopped = False
     last_eval: dict[str, Any] = {}
 
+    session_t0 = float(os.environ.get("FRETCRAFT_SESSION_START_UNIX") or time.time())
     for epoch in range(start_epoch, cfg.epochs):
-        if (time.monotonic() - t_run_start) / 60.0 >= cfg.safe_stop_minutes:
+        if ((time.monotonic() - t_run_start) / 60.0 >= cfg.safe_stop_minutes) or (
+            (time.time() - session_t0) / 60.0 >= cfg.safe_stop_minutes
+        ):
             safe_stopped = True
             break
 
@@ -915,11 +1062,13 @@ def train_single_run(
             batch_size=cfg.eval_batch_size,
             apply_temperature=True,
             is_p3=False,
+            split_manifest=manifest,
         )
         test_ece_before = evaluate_head_eces(test_res["logits_raw"], test_res["targets"], temps=None)
         test_ece_after = evaluate_head_eces(test_res["logits_raw"], test_res["targets"], temps=fitted_temps)
 
         p3_out: dict[str, Any] = {}
+        p3_tracks: dict[str, Any] = {}
         if manifest.get("protocols", {}).get("P3_ZeroShot", {}).get("isolated_guitar_chords"):
             p3_ds = FretCraftShardDataset(
                 shards_dir=shards_dir,
@@ -951,8 +1100,10 @@ def train_single_run(
                 batch_size=cfg.eval_batch_size,
                 apply_temperature=True,
                 is_p3=True,
+                split_manifest=manifest,
             )
             p3_out = p3_res["decoders"]
+            p3_tracks = p3_res["per_track_scores"]
 
         final_eval_bundle = {
             "calibrated_temperatures": fitted_temps,
@@ -961,11 +1112,16 @@ def train_single_run(
             "test_ece_before": test_ece_before,
             "test_ece_after": test_ece_after,
             "test_decoders": test_res["decoders"],
+            "per_track_scores": test_res["per_track_scores"],
+            "confusion_matrix_12x12": test_res["confusion_matrix_12x12"],
             "p3_isolated_guitar_chords": p3_out,
+            "p3_per_track_scores": p3_tracks,
         }
 
     summary = {
         "run_id": cfg.run_id,
+        "protocol": cfg.protocol,
+        "fold_id": cfg.fold_id,
         "track": cfg.track,
         "synth_loss_weight": cfg.synth_loss_weight,
         "param_count": param_count,
@@ -973,6 +1129,8 @@ def train_single_run(
         "gpu_name": gpu_name,
         "peak_vram_mb": peak_vram_mb,
         "epochs_completed": int(json.loads(state_path.read_text(encoding="utf-8"))["next_epoch"]) if state_path.exists() else 0,
+        "run_completed": bool(not safe_stopped),
+        "p3_chord_label_fixed": True,
         "safe_stopped": safe_stopped,
         "early_stopped": early_stopped,
         "best_score": best_score,
@@ -996,6 +1154,233 @@ def train_single_run(
 
     if cfg.enable_hf_backup:
         summary["hf_backup"] = backup_state_to_hf_private(work_dir, cfg.hf_repo_id, hf_prefix)
+        (out_dir / "audit_report.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
+def reeval_existing_checkpoint(
+    cfg: TrainConfig,
+    shards_dir: Path,
+    labels_dir: Path | None,
+    manifest_path: Path,
+    norm_stats_path: Path,
+    out_dir: Path,
+    source_hf_prefix: str = "phase04a_calibrate/fold_00_sw0.5",
+    local_source_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Re-evaluates an already-trained checkpoint (`fold_00`) with full decoders, 12x12 CM, and fixed P3."""
+    t_eval_start = time.monotonic()
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = out_dir if cfg.keep_local_weights else (Path(tempfile.gettempdir()) / "fretcraft_work" / f"reeval_{cfg.run_id}")
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    target_prefix = cfg.hf_run_prefix or f"phase04b1_trackb/{cfg.run_id}"
+    if cfg.enable_hf_backup:
+        completed = try_restore_completed_fold_from_hf(work_dir, out_dir, cfg.hf_repo_id, target_prefix)
+        if completed is not None:
+            return completed
+
+    if local_source_dir is not None:
+        for fn in ("best_ckpt.safetensors", "last_ckpt.safetensors", "metrics.jsonl", "fretcraft_pipeline_state.json", "audit_report.json"):
+            src_f = Path(local_source_dir) / fn
+            if src_f.exists():
+                (work_dir / fn).write_bytes(src_f.read_bytes())
+    else:
+        token = os.environ.get("HF_TOKEN", "").strip()
+        if not token:
+            raise RuntimeError("HF_TOKEN required to pull Phase 04A fold_00 checkpoint for re-evaluation")
+        from huggingface_hub import HfApi, hf_hub_download
+
+        api = HfApi(token=token)
+        repo_files = set(api.list_repo_files(repo_id=cfg.hf_repo_id, repo_type="model"))
+        for fn in ("best_ckpt.safetensors", "last_ckpt.safetensors", "metrics.jsonl", "fretcraft_pipeline_state.json", "audit_report.json"):
+            rpath = f"{source_hf_prefix}/{fn}"
+            if rpath in repo_files:
+                dl = hf_hub_download(
+                    repo_id=cfg.hf_repo_id,
+                    filename=rpath,
+                    repo_type="model",
+                    token=token,
+                    local_dir=str(work_dir / "_hf_src"),
+                )
+                (work_dir / fn).write_bytes(Path(dl).read_bytes())
+
+    ckpt_path = work_dir / "best_ckpt.safetensors"
+    if not ckpt_path.exists():
+        raise FileNotFoundError(f"Missing best_ckpt.safetensors in {source_hf_prefix} / {local_source_dir}")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_amp = device.type == "cuda"
+    gpu_name = torch.cuda.get_device_name(0) if use_amp else "cpu"
+    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    norm_stats = json.loads(Path(norm_stats_path).read_text(encoding="utf-8"))
+
+    # Load validation first to share buffers without duplicating RAM
+    val_ds = FretCraftShardDataset(
+        shards_dir=shards_dir,
+        labels_dir=labels_dir,
+        split_manifest=manifest,
+        norm_stats=norm_stats,
+        window_name=cfg.window_name,
+        protocol=cfg.protocol,
+        fold_id=cfg.fold_id,
+        split="val",
+        window_len=cfg.window_len,
+        lookahead=cfg.lookahead,
+        include_synth=False,
+        include_guitar_techs_masked=False,
+        augment=False,
+        preload_ram=cfg.preload_ram,
+        synthetic_dry_run=cfg.synthetic_dry_run,
+        seed=cfg.seed,
+    )
+    shared_buf = val_ds.export_shared_buffers()
+    priors = estimate_guitarset_train_priors(
+        shards_index=val_ds.shards_index,
+        labels_array=val_ds.labels,
+        split_manifest=manifest,
+        fold_id=cfg.fold_id,
+        protocol=cfg.protocol,
+    )
+    hsmm = build_hsmm_from_priors(priors)
+    p_stay = float(np.clip(1.0 - (1.0 / max(float(priors.get("p_tail", 0.92)) * 12.0, 2.0)), 0.85, 0.97))
+
+    model = FretCraftNetTiny(lookahead=cfg.lookahead).to(device)
+    load_checkpoint_safetensors(model, ckpt_path, map_location=str(device))
+    param_count = count_parameters(model)
+    criterion = FretCraftMultiTaskLoss(track=cfg.track, kd_temperature=cfg.kd_temperature)
+
+    val_eval = evaluate_split_with_audit_gate(
+        model, val_ds, hsmm=hsmm, device=device, batch_size=cfg.eval_batch_size, criterion=criterion
+    )
+    val_ece_before = evaluate_head_eces(val_eval["val_logits"], val_eval["val_targets"], temps=None)
+    fitted_temps = calibrate_temperatures(model, val_eval["val_logits"], val_eval["val_targets"])
+    val_ece_after = evaluate_head_eces(val_eval["val_logits"], val_eval["val_targets"], temps=fitted_temps)
+
+    test_ds = FretCraftShardDataset(
+        shards_dir=shards_dir,
+        labels_dir=labels_dir,
+        split_manifest=manifest,
+        norm_stats=norm_stats,
+        window_name=cfg.window_name,
+        protocol=cfg.protocol,
+        fold_id=cfg.fold_id,
+        split="test",
+        window_len=cfg.window_len,
+        lookahead=cfg.lookahead,
+        include_synth=False,
+        include_guitar_techs_masked=False,
+        augment=False,
+        preload_ram=cfg.preload_ram,
+        synthetic_dry_run=cfg.synthetic_dry_run,
+        seed=cfg.seed,
+        shared_buffers=shared_buf,
+    )
+    test_res = evaluate_split_full_decoders(
+        model,
+        test_ds,
+        hsmm=hsmm,
+        device=device,
+        live_lags=(1, 2, 4),
+        live_self_max=p_stay,
+        batch_size=cfg.eval_batch_size,
+        apply_temperature=True,
+        is_p3=False,
+        split_manifest=manifest,
+    )
+    test_ece_before = evaluate_head_eces(test_res["logits_raw"], test_res["targets"], temps=None)
+    test_ece_after = evaluate_head_eces(test_res["logits_raw"], test_res["targets"], temps=fitted_temps)
+
+    p3_out: dict[str, Any] = {}
+    p3_tracks: dict[str, Any] = {}
+    if manifest.get("protocols", {}).get("P3_ZeroShot", {}).get("isolated_guitar_chords"):
+        p3_ds = FretCraftShardDataset(
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            split_manifest=manifest,
+            norm_stats=norm_stats,
+            window_name=cfg.window_name,
+            protocol="P3_ZeroShot",
+            fold_id="p3",
+            split="test",
+            window_len=cfg.window_len,
+            lookahead=cfg.lookahead,
+            include_synth=False,
+            include_guitar_techs_masked=False,
+            augment=False,
+            preload_ram=cfg.preload_ram,
+            synthetic_dry_run=cfg.synthetic_dry_run,
+            seed=cfg.seed,
+            norm_override=(val_ds.norm_mean, val_ds.norm_std),
+            shared_buffers=shared_buf,
+        )
+        p3_res = evaluate_split_full_decoders(
+            model,
+            p3_ds,
+            hsmm=hsmm,
+            device=device,
+            live_lags=(1, 2, 4),
+            live_self_max=p_stay,
+            batch_size=cfg.eval_batch_size,
+            apply_temperature=True,
+            is_p3=True,
+            split_manifest=manifest,
+        )
+        p3_out = p3_res["decoders"]
+        p3_tracks = p3_res["per_track_scores"]
+
+    prev_audit = json.loads((work_dir / "audit_report.json").read_text(encoding="utf-8")) if (work_dir / "audit_report.json").exists() else {}
+    state_obj = json.loads((work_dir / "fretcraft_pipeline_state.json").read_text(encoding="utf-8")) if (work_dir / "fretcraft_pipeline_state.json").exists() else {}
+    save_checkpoint_safetensors(model, {**state_obj, "run_id": cfg.run_id, "calibrated_temperatures": fitted_temps, "status": "completed"}, work_dir, ckpt_name="best_ckpt.safetensors")
+
+    summary = {
+        "run_id": cfg.run_id,
+        "protocol": cfg.protocol,
+        "fold_id": cfg.fold_id,
+        "track": cfg.track,
+        "synth_loss_weight": cfg.synth_loss_weight,
+        "reused_from_hf_prefix": source_hf_prefix,
+        "param_count": param_count,
+        "device": str(device),
+        "gpu_name": gpu_name,
+        "peak_vram_mb": prev_audit.get("peak_vram_mb", 0.0),
+        "epochs_completed": int(prev_audit.get("epochs_completed", state_obj.get("next_epoch", 20))),
+        "run_completed": True,
+        "p3_chord_label_fixed": True,
+        "safe_stopped": False,
+        "early_stopped": bool(prev_audit.get("early_stopped", True)),
+        "best_score": float(prev_audit.get("best_score", val_eval["comp_majmin"])),
+        "best_all_majmin": float(val_eval["all_majmin"]),
+        "mean_epoch_sec": float(prev_audit.get("mean_epoch_sec", 0.0)),
+        "mean_step_ms": float(prev_audit.get("mean_step_ms", 0.0)),
+        "steps_measured": int(prev_audit.get("steps_measured", 0)),
+        "eval_p1": val_eval["eval_p1"],
+        "final_full_eval": {
+            "calibrated_temperatures": fitted_temps,
+            "val_ece_before": val_ece_before,
+            "val_ece_after": val_ece_after,
+            "test_ece_before": test_ece_before,
+            "test_ece_after": test_ece_after,
+            "test_decoders": test_res["decoders"],
+            "per_track_scores": test_res["per_track_scores"],
+            "confusion_matrix_12x12": test_res["confusion_matrix_12x12"],
+            "p3_isolated_guitar_chords": p3_out,
+            "p3_per_track_scores": p3_tracks,
+        },
+        "labels_sha256": val_ds.labels_sha256,
+        "hf_prefix": target_prefix,
+        "elapsed_sec": round(time.monotonic() - t_eval_start, 3),
+        "orig_train_elapsed_sec": float(prev_audit.get("elapsed_sec", 0.0)),
+    }
+    (work_dir / "audit_report.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for fn in ("metrics.jsonl", "audit_report.json", "fretcraft_pipeline_state.json"):
+        if (work_dir / fn).exists():
+            (out_dir / fn).write_text((work_dir / fn).read_text(encoding="utf-8"), encoding="utf-8")
+
+    if cfg.enable_hf_backup:
+        summary["hf_backup"] = backup_state_to_hf_private(work_dir, cfg.hf_repo_id, target_prefix)
         (out_dir / "audit_report.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
 

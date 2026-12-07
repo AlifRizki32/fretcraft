@@ -551,6 +551,330 @@ def run_04a_calibrate_fold0(
         shutil.rmtree(Path(tempfile.gettempdir()) / "fretcraft_work", ignore_errors=True)
 
 
+def run_04b1_trackb_6fold_and_p2(
+    bundle_dir: Path,
+    shards_dir: Path,
+    labels_dir: Path,
+    out_dir: Path,
+    hf_guard_info: dict[str, Any],
+    work_root: Path | None = None,
+    config_overrides: dict[str, Any] | None = None,
+    fold0_local_ckpt_dir: Path | None = None,
+    force_parallel_subprocesses: bool = False,
+) -> dict[str, Any]:
+    """Tahap 04B-1: Re-eval `fold_00` + parallel `T4x2` training of `fold_01..fold_05` + `P2_LPO` + P3 fix."""
+    import dataclasses
+    import numpy as np
+    import torch
+    from audit_gate import aggregate_track_scores, evaluate_p1_lopo
+    from train.trainer import (
+        TrainConfig,
+        compute_quality_confusion_summary,
+        reeval_existing_checkpoint,
+        run_parallel_t4x2,
+    )
+
+    os.environ["FRETCRAFT_SESSION_START_UNIX"] = str(time.time())
+    t0 = time.monotonic()
+    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    gpu_names = [torch.cuda.get_device_name(i) for i in range(n_gpus)] if n_gpus > 0 else ["cpu"]
+
+    manifest_p = bundle_dir / "shared" / "split_manifest.json"
+    norm_p = shards_dir / "norm_stats.json"
+    if not norm_p.exists():
+        norm_p = bundle_dir / "shared" / "norm_stats.json"
+
+    active_work = Path(work_root) if work_root is not None else (Path(tempfile.gettempdir()) / "fretcraft_04b1_work")
+    shutil.rmtree(active_work, ignore_errors=True)
+    active_work.mkdir(parents=True, exist_ok=True)
+
+    # Langkah 0: Re-evaluate Phase 04A winning `fold_00_sw0.5` checkpoint without re-training
+    f0_cfg = TrainConfig(
+        run_id="fold_00",
+        track="B",
+        window_name="asym_dual_hann",
+        window_len=32,
+        lookahead=2,
+        protocol="P1_LOPO",
+        fold_id="fold_00",
+        batch_size=256,
+        eval_batch_size=512,
+        synth_loss_weight=0.5,
+        preload_ram=True,
+        hf_repo_id=HF_CHECKPOINT_REPO,
+        hf_run_prefix="phase04b1_trackb/fold_00",
+        enable_hf_backup=True,
+        run_final_full_eval=True,
+        keep_local_weights=False,
+        seed=42,
+    )
+    if config_overrides:
+        allowed_f0 = {k: v for k, v in config_overrides.items() if hasattr(f0_cfg, k)}
+        f0_cfg = dataclasses.replace(f0_cfg, **allowed_f0)
+
+    try:
+        print("=== TAHAP 04B-1 LANGKAH 0: Re-evaluasi fold_00_sw0.5 + Fix P3 ===", flush=True)
+        fold0_summary = reeval_existing_checkpoint(
+            cfg=f0_cfg,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            manifest_path=manifest_p,
+            norm_stats_path=norm_p,
+            out_dir=active_work / "fold_00",
+            source_hf_prefix="phase04a_calibrate/fold_00_sw0.5",
+            local_source_dir=fold0_local_ckpt_dir,
+        )
+
+        # Langkah 1-3: 3 Parallel Pairs on T4x2 (`fold_01||fold_02`, `fold_03||fold_04`, `fold_05||p2_lpo_fold_00`)
+        train_cfgs = build_configs_for_mode("04B1_TRACKB_6FOLD_AND_P2")
+        if config_overrides:
+            train_cfgs = [dataclasses.replace(c, **config_overrides) for c in train_cfgs]
+
+        print("=== TAHAP 04B-1 LANGKAH 1-3: Training Paralel T4x2 (5 Fold P1 + P2 LPO) ===", flush=True)
+        trained_summaries = run_parallel_t4x2(
+            configs=train_cfgs,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            manifest_path=manifest_p,
+            norm_stats_path=norm_p,
+            out_root=active_work,
+            force_parallel_subprocesses=force_parallel_subprocesses,
+        )
+        all_summaries = [fold0_summary, *trained_summaries]
+        wall_sec = float(time.monotonic() - t0)
+
+        # Export combined epoch metrics CSV across all 7 runs
+        out_dir.mkdir(parents=True, exist_ok=True)
+        epoch_rows: list[dict[str, Any]] = []
+        for s in all_summaries:
+            rid = str(s["run_id"])
+            m_path = active_work / rid / "metrics.jsonl"
+            if m_path.exists():
+                for ln in m_path.read_text(encoding="utf-8").splitlines():
+                    if not ln.strip():
+                        continue
+                    row = json.loads(ln)
+                    epoch_rows.append(
+                        {
+                            "run_id": rid,
+                            "protocol": s.get("protocol", "P1_LOPO"),
+                            "fold_id": s.get("fold_id", "fold_00"),
+                            **row,
+                        }
+                    )
+        epoch_csv_path = out_dir / "phase04b1_trackb_epoch_metrics.csv"
+        if epoch_rows:
+            cols = list(epoch_rows[0].keys())
+            with epoch_csv_path.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=cols)
+                w.writeheader()
+                w.writerows(epoch_rows)
+
+        # Langkah 4: Full 6-Fold P1 LOPO + P2 LPO + P3 Zero-Shot Aggregation
+        p1_runs = [s for s in all_summaries if s.get("protocol", "P1_LOPO") == "P1_LOPO"]
+        p2_runs = [s for s in all_summaries if s.get("protocol") == "P2_LPO"]
+
+        decoder_keys = ("mode_a_raw", "live_lv1", "live_lv2", "live_lv4", "mode_b_hsmm")
+        p1_by_decoder: dict[str, Any] = {}
+        raw_p1_tracks = {
+            str(s["fold_id"]): s["final_full_eval"]["per_track_scores"]["mode_a_raw"]
+            for s in p1_runs
+            if s.get("final_full_eval", {}).get("per_track_scores", {}).get("mode_a_raw")
+        }
+        for mk in decoder_keys:
+            fold_tracks = {
+                str(s["fold_id"]): s["final_full_eval"]["per_track_scores"][mk]
+                for s in p1_runs
+                if s.get("final_full_eval", {}).get("per_track_scores", {}).get(mk)
+            }
+            if fold_tracks:
+                p1_by_decoder[mk] = evaluate_p1_lopo(
+                    fold_tracks,
+                    raw_argmax_fold_scores=raw_p1_tracks if mk != "mode_a_raw" else None,
+                )
+
+        # Sum 12x12 confusion matrices across P1 folds
+        cm_12_agg: dict[str, Any] = {}
+        for cm_key in ("mode_b_hsmm_comp", "mode_b_hsmm_all", "mode_a_raw_comp"):
+            acc = np.zeros((12, 12), dtype=np.int64)
+            for s in p1_runs:
+                cm_obj = s.get("final_full_eval", {}).get("confusion_matrix_12x12", {}).get(cm_key)
+                if cm_obj and "raw_counts" in cm_obj:
+                    acc += np.asarray(cm_obj["raw_counts"], dtype=np.int64)
+            cm_12_agg[cm_key] = compute_quality_confusion_summary(acc)
+
+        # P2 LPO Summary
+        p2_summary: dict[str, Any] = {}
+        if p2_runs:
+            p2s = p2_runs[0]
+            fe2 = p2s.get("final_full_eval", {})
+            p2_summary = {
+                "run_id": p2s["run_id"],
+                "epochs_completed": p2s.get("epochs_completed"),
+                "elapsed_sec": p2s.get("elapsed_sec"),
+                "calibrated_temperatures": fe2.get("calibrated_temperatures"),
+                "test_ece_before": fe2.get("test_ece_before"),
+                "test_ece_after": fe2.get("test_ece_after"),
+                "decoders": _compact_decoder_view(fe2.get("test_decoders", {}), is_p3=False),
+            }
+
+        # P3 Zero-Shot (774 isolated_guitar_chords) across 6 P1 models + P2 model
+        p3_per_fold: dict[str, Any] = {}
+        p3_6fold_mean_std: dict[str, Any] = {}
+        p3_metrics_keys = ("root", "majmin", "mirex", "triads", "sevenths", "spurious_changes_per_min", "est_changes_per_min", "spurious_changes_reduction_vs_raw", "eval_duration_sec", "num_tracks")
+        for s in all_summaries:
+            rid = str(s["run_id"])
+            p3_d = s.get("final_full_eval", {}).get("p3_isolated_guitar_chords", {})
+            if p3_d:
+                p3_per_fold[rid] = _compact_decoder_view(p3_d, is_p3=True)
+        for mk in decoder_keys:
+            vals_list = [p3_per_fold[str(s["run_id"])][mk] for s in p1_runs if str(s["run_id"]) in p3_per_fold and mk in p3_per_fold[str(s["run_id"])]]
+            if vals_list:
+                m_d, s_d = {}, {}
+                for k in p3_metrics_keys:
+                    arr = np.array([float(v.get(k, 0.0)) for v in vals_list], dtype=np.float64)
+                    m_d[k] = round(float(np.mean(arr)), 6)
+                    s_d[k] = round(float(np.std(arr, ddof=1 if len(arr) > 1 else 0)), 6)
+                p3_6fold_mean_std[mk] = {"mean": m_d, "std": s_d}
+
+        # Write P1/P2/P3 table CSV
+        table_rows: list[dict[str, Any]] = []
+        t_cols = ("root", "majmin", "mirex", "triads", "sevenths", "tetrads", "spurious_changes_per_min", "est_changes_per_min")
+        for mk, p1_res in p1_by_decoder.items():
+            frag_map = p1_res.get("fragmentation_reduction", {})
+            for st in ("comp", "solo", "all"):
+                for fid, fvals in sorted(p1_res["per_fold"].items()):
+                    row = {"protocol": "P1_LOPO", "decoder": mk, "style": st, "fold": fid}
+                    for k in t_cols:
+                        row[k] = round(float(fvals[st][k]), 6)
+                    raw_f = raw_p1_tracks.get(fid, {}).get(st, []) if mk != "mode_a_raw" else None
+                    if raw_f is not None:
+                        raw_sp = max(float(aggregate_track_scores(raw_f)["spurious_changes_per_min"]), 1e-9)
+                        row["frag_reduction_vs_mode_a"] = round(float(1.0 - fvals[st]["spurious_changes_per_min"] / raw_sp), 6)
+                    else:
+                        row["frag_reduction_vs_mode_a"] = 0.0
+                    table_rows.append(row)
+                for stat_name in ("mean", "std"):
+                    m_row = {"protocol": "P1_LOPO", "decoder": mk, "style": st, "fold": stat_name}
+                    for k in t_cols:
+                        m_row[k] = round(float(p1_res["summary"][st][stat_name][k]), 6)
+                    m_row["frag_reduction_vs_mode_a"] = (
+                        round(float(frag_map[st]["spurious_changes_reduction"]), 6)
+                        if (stat_name == "mean" and st in frag_map)
+                        else (0.0 if stat_name == "mean" else "")
+                    )
+                    table_rows.append(m_row)
+
+        if p2_summary:
+            for mk, p2_dec in p2_summary["decoders"].items():
+                for st in ("comp", "solo", "all"):
+                    if st not in p2_dec:
+                        continue
+                    row = {"protocol": "P2_LPO", "decoder": mk, "style": st, "fold": "p2_fold_00"}
+                    for k in t_cols:
+                        row[k] = round(float(p2_dec[st].get(k, 0.0)), 6)
+                    row["frag_reduction_vs_mode_a"] = p2_dec.get(f"fragmentation_reduction_{st}", 0.0 if mk == "mode_a_raw" else "")
+                    table_rows.append(row)
+
+        for mk, p3_stat in p3_6fold_mean_std.items():
+            for stat_name in ("mean", "std"):
+                row = {"protocol": "P3_ZeroShot", "decoder": mk, "style": "isolated", "fold": stat_name}
+                for k in t_cols:
+                    row[k] = p3_stat[stat_name].get(k, 0.0)
+                row["frag_reduction_vs_mode_a"] = p3_stat[stat_name].get("spurious_changes_reduction_vs_raw", 0.0)
+                table_rows.append(row)
+
+        p1_csv_path = out_dir / "phase04b1_trackb_p1_table.csv"
+        if table_rows:
+            t_fields = ["protocol", "decoder", "style", "fold", *t_cols, "frag_reduction_vs_mode_a"]
+            with p1_csv_path.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=t_fields)
+                w.writeheader()
+                w.writerows(table_rows)
+
+        per_run_tel: dict[str, Any] = {}
+        for s in all_summaries:
+            fe = s.get("final_full_eval", {})
+            per_run_tel[str(s["run_id"])] = {
+                "protocol": s.get("protocol"),
+                "fold_id": s.get("fold_id"),
+                "param_count": s.get("param_count"),
+                "gpu_name": s.get("gpu_name"),
+                "peak_vram_mb": s.get("peak_vram_mb"),
+                "epochs_completed": s.get("epochs_completed"),
+                "run_completed": s.get("run_completed"),
+                "early_stopped": s.get("early_stopped"),
+                "safe_stopped": s.get("safe_stopped"),
+                "mean_epoch_sec": s.get("mean_epoch_sec"),
+                "mean_step_ms": s.get("mean_step_ms"),
+                "elapsed_sec": s.get("elapsed_sec"),
+                "hf_prefix": s.get("hf_prefix"),
+                "hf_backup": s.get("hf_backup"),
+                "calibrated_temperatures": fe.get("calibrated_temperatures"),
+                "val_ece_before": fe.get("val_ece_before"),
+                "val_ece_after": fe.get("val_ece_after"),
+                "test_ece_before": fe.get("test_ece_before"),
+                "test_ece_after": fe.get("test_ece_after"),
+            }
+
+        summary_obj = {
+            "schema_version": "1.2.0",
+            "stage": "04B1_TRACKB_6FOLD_AND_P2",
+            "git_commit": (bundle_dir / "git_commit.txt").read_text(encoding="utf-8").strip(),
+            "hardware": {
+                "cuda_device_count": n_gpus,
+                "gpu_names": gpu_names,
+                "parallel_t4x2_active": n_gpus >= 2,
+                "torch_version": str(torch.__version__),
+                "cuda_version": str(torch.version.cuda),
+            },
+            "hf_guard": hf_guard_info,
+            "locked_config": {
+                "track": "B",
+                "window_name": "asym_dual_hann",
+                "window_len": 32,
+                "lookahead": 2,
+                "synth_loss_weight": 0.5,
+                "batch_size": 256,
+                "lr": 1.5e-3,
+                "frame_stride": 2,
+                "random_stride_phase": True,
+                "gpu_augment": True,
+                "num_workers": 0,
+            },
+            "wall_sec_total": round(wall_sec, 2),
+            "wall_hours_total": round(wall_sec / 3600.0, 4),
+            "per_run_telemetry": per_run_tel,
+            "p1_lopo_6fold": p1_by_decoder,
+            "p1_confusion_matrix_12x12": cm_12_agg,
+            "p2_lpo": p2_summary,
+            "p3_zero_shot": {
+                "p1_6fold_mean_std": p3_6fold_mean_std,
+                "per_run": p3_per_fold,
+            },
+        }
+        (out_dir / "phase04b1_trackb_summary.json").write_text(
+            json.dumps(summary_obj, indent=2) + "\n", encoding="utf-8"
+        )
+        print(
+            json.dumps(
+                {
+                    "stage": "04B1_TRACKB_6FOLD_AND_P2",
+                    "wall_hours": summary_obj["wall_hours_total"],
+                    "p1_hsmm_comp_gate_passed": p1_by_decoder.get("mode_b_hsmm", {}).get("gate_check", {}).get("passed"),
+                    "p1_hsmm_comp_majmin": p1_by_decoder.get("mode_b_hsmm", {}).get("summary", {}).get("comp", {}).get("mean", {}).get("majmin"),
+                    "p3_hsmm_majmin": p3_6fold_mean_std.get("mode_b_hsmm", {}).get("mean", {}).get("majmin"),
+                },
+                indent=2,
+            ),
+            flush=True,
+        )
+        return summary_obj
+    finally:
+        shutil.rmtree(active_work, ignore_errors=True)
+        shutil.rmtree(Path(tempfile.gettempdir()) / "fretcraft_work", ignore_errors=True)
+
+
 def build_configs_for_mode(mode: str) -> list[TrainConfig]:
     from train.trainer import TrainConfig
 
@@ -590,6 +914,50 @@ def build_configs_for_mode(mode: str) -> list[TrainConfig]:
                 seed=42,
             )
             for sw in (1.0, 0.5)
+        ]
+    if m == "04B1_TRACKB_6FOLD_AND_P2":
+        pair_specs = [
+            ("fold_01", "P1_LOPO", "fold_01"),
+            ("fold_02", "P1_LOPO", "fold_02"),
+            ("fold_03", "P1_LOPO", "fold_03"),
+            ("fold_04", "P1_LOPO", "fold_04"),
+            ("fold_05", "P1_LOPO", "fold_05"),
+            ("p2_lpo_fold_00", "P2_LPO", "fold_00"),
+        ]
+        return [
+            TrainConfig(
+                run_id=rid,
+                track="B",
+                window_name="asym_dual_hann",
+                window_len=32,
+                lookahead=2,
+                protocol=proto,
+                fold_id=fid,
+                epochs=30,
+                warmup_epochs=3,
+                early_stopping_patience=7,
+                batch_size=256,
+                lr=1.5e-3,
+                weight_decay=1e-4,
+                synth_loss_weight=0.5,
+                include_synth=True,
+                include_guitar_techs_masked=False,
+                augment_train=True,
+                gpu_augment=True,
+                preload_ram=True,
+                frame_stride=2,
+                random_stride_phase=True,
+                num_workers=0,
+                eval_batch_size=512,
+                safe_stop_minutes=675.0,
+                hf_repo_id=HF_CHECKPOINT_REPO,
+                hf_run_prefix=f"phase04b1_trackb/{rid}",
+                enable_hf_backup=True,
+                run_final_full_eval=True,
+                keep_local_weights=False,
+                seed=42,
+            )
+            for rid, proto, fid in pair_specs
         ]
     if m == "04_TRAIN_TRACK_B":
         return [
@@ -671,6 +1039,15 @@ def main() -> None:
     labels_dir = find_labels_dir()
     if mode_u == "04A_CALIBRATE_FOLD0":
         run_04a_calibrate_fold0(
+            bundle_dir=args.bundle_dir,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            out_dir=args.out_dir,
+            hf_guard_info=hf_guard_info,
+        )
+        return
+    if mode_u == "04B1_TRACKB_6FOLD_AND_P2":
+        run_04b1_trackb_6fold_and_p2(
             bundle_dir=args.bundle_dir,
             shards_dir=shards_dir,
             labels_dir=labels_dir,
