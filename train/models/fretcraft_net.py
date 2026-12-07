@@ -364,3 +364,90 @@ def calibrate_temperatures(
             buf.fill_(val_t)
         fitted[name] = round(val_t, 5)
     return fitted
+
+
+def compute_multiclass_ece(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    n_bins: int = 15,
+    ignore_index: int = -100,
+) -> float:
+    """Computes Expected Calibration Error (ECE) over non-ignored multiclass logits."""
+    valid = targets != ignore_index
+    if not bool(valid.any()):
+        return 0.0
+    probs = F.softmax(logits[valid].detach().float(), dim=-1)
+    confs, preds = probs.max(dim=-1)
+    accs = (preds == targets[valid].long()).float()
+    total = float(accs.numel())
+    ece = 0.0
+    edges = torch.linspace(0.0, 1.0, n_bins + 1, device=probs.device)
+    for b in range(n_bins):
+        lo, hi = edges[b], edges[b + 1]
+        in_bin = (confs >= lo) & (confs <= hi if b == n_bins - 1 else confs < hi)
+        cnt = int(in_bin.sum().item())
+        if cnt > 0:
+            ece += (cnt / total) * float(torch.abs(accs[in_bin].mean() - confs[in_bin].mean()).item())
+    return float(ece)
+
+
+def compute_binary_ece(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    n_bins: int = 15,
+) -> float:
+    """Computes Expected Calibration Error (ECE) for binary boundary head (`targets >= 0`)."""
+    valid = targets >= 0.0
+    if not bool(valid.any()):
+        return 0.0
+    p1 = torch.sigmoid(logits[valid].detach().float())
+    confs = torch.maximum(p1, 1.0 - p1)
+    preds = (p1 >= 0.5).float()
+    accs = (preds == (targets[valid].float() >= 0.5).float()).float()
+    total = float(accs.numel())
+    ece = 0.0
+    edges = torch.linspace(0.0, 1.0, n_bins + 1, device=p1.device)
+    for b in range(n_bins):
+        lo, hi = edges[b], edges[b + 1]
+        in_bin = (confs >= lo) & (confs <= hi if b == n_bins - 1 else confs < hi)
+        cnt = int(in_bin.sum().item())
+        if cnt > 0:
+            ece += (cnt / total) * float(torch.abs(accs[in_bin].mean() - confs[in_bin].mean()).item())
+    return float(ece)
+
+
+def evaluate_head_eces(
+    logits_dict: dict[str, torch.Tensor],
+    targets_dict: dict[str, torch.Tensor],
+    temps: dict[str, float] | None = None,
+    n_bins: int = 15,
+    ignore_index: int = -100,
+) -> dict[str, float]:
+    """Computes ECE per head (`root`, `quality`, `bass`, `boundary`) plus combined 133-state ECE."""
+    t_r = max(float((temps or {}).get("root", 1.0)), 0.05)
+    t_q = max(float((temps or {}).get("quality", 1.0)), 0.05)
+    t_b = max(float((temps or {}).get("bass", 1.0)), 0.05)
+    t_d = max(float((temps or {}).get("boundary", 1.0)), 0.05)
+
+    r_log = logits_dict["root_logits"].detach().float() / t_r
+    q_log = logits_dict["quality_logits"].detach().float() / t_q
+    b_log = logits_dict["bass_logits"].detach().float() / t_b
+    d_log = logits_dict["boundary_logits"].detach().float() / t_d
+
+    r_tgt = targets_dict["root"].long()
+    q_tgt = targets_dict["quality"].long()
+    valid_133 = (r_tgt != ignore_index) & (q_tgt != ignore_index) & (r_tgt >= 0) & (q_tgt >= 0)
+    state_tgt = torch.full_like(r_tgt, ignore_index)
+    is_n = valid_133 & ((r_tgt == 12) | (q_tgt == 11))
+    is_chord = valid_133 & (~is_n)
+    state_tgt[is_n] = 132
+    state_tgt[is_chord] = r_tgt[is_chord] * 11 + q_tgt[is_chord]
+    log_133 = combine_factored_log_probs_133(r_log, q_log)
+
+    return {
+        "root": round(compute_multiclass_ece(r_log, r_tgt, n_bins=n_bins, ignore_index=ignore_index), 6),
+        "quality": round(compute_multiclass_ece(q_log, q_tgt, n_bins=n_bins, ignore_index=ignore_index), 6),
+        "bass": round(compute_multiclass_ece(b_log, targets_dict["bass"], n_bins=n_bins, ignore_index=ignore_index), 6),
+        "boundary": round(compute_binary_ece(d_log, targets_dict["boundary"], n_bins=n_bins), 6),
+        "state_133": round(compute_multiclass_ece(log_133, state_tgt, n_bins=n_bins, ignore_index=ignore_index), 6),
+    }

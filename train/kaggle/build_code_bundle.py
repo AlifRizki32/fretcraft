@@ -141,7 +141,12 @@ def dataset_exists() -> bool:
     )
 
 
-def push_bundle(mode: str | None = None, message: str = "Update FretCraft code bundle", dry_run: bool = False) -> None:
+def push_bundle(
+    mode: str | None = None,
+    message: str = "Update FretCraft code bundle",
+    dry_run: bool = False,
+    skip_finishing_gate: bool = False,
+) -> None:
     try:
         stage_path, total_bytes = stage_bundle(mode=mode)
         active_mode = (stage_path / "kaggle_stage_mode.txt").read_text(encoding="utf-8").strip()
@@ -151,6 +156,17 @@ def push_bundle(mode: str | None = None, message: str = "Update FretCraft code b
         )
         if dry_run:
             return
+
+        if not skip_finishing_gate:
+            gate_script = ROOT / "scripts" / "pre_cloud_finishing_gate.py"
+            print("Running mandatory Pre-Cloud Finishing Gate before Kaggle upload...", flush=True)
+            gate_proc = subprocess.run(
+                [sys.executable, str(gate_script), "--skip-bundle-dry-run"],
+                cwd=ROOT,
+                check=False,
+            )
+            if gate_proc.returncode != 0:
+                raise RuntimeError("Pre-Cloud Finishing Gate FAILED! Aborting Kaggle code bundle upload.")
 
         exists = dataset_exists()
         if exists:
@@ -211,8 +227,14 @@ def main() -> None:
     parser.add_argument("--mode", type=str, default=None, help="Override kaggle_stage_mode.txt")
     parser.add_argument("--message", type=str, default="Sync FretCraft code bundle")
     parser.add_argument("--dry-run", action="store_true", help="Stage and audit locally without uploading")
+    parser.add_argument("--skip-finishing-gate", action="store_true", help="Bypass Pre-Cloud Finishing Gate (emergency only)")
     args = parser.parse_args()
-    push_bundle(mode=args.mode, message=args.message, dry_run=args.dry_run)
+    push_bundle(
+        mode=args.mode,
+        message=args.message,
+        dry_run=args.dry_run,
+        skip_finishing_gate=args.skip_finishing_gate,
+    )
 
 
 if __name__ == "__main__":

@@ -137,3 +137,19 @@ Proyek FretCraft memisahkan secara tegas dua jalur kepatuhan lisensi berdasarkan
 - **Zona 4 — HF Private (`Jamaludinnnnm/fretcraft-checkpoints`)**: *Auto-backup* & *auto-resume* Tahap 04 (`fretcraft_pipeline_state.json`, `best_ckpt.safetensors`, `metrics.jsonl`, `audit_report.json`) dengan **safe-stop `675` menit** menggunakan Kaggle Secret `HF_TOKEN`.
 - **Zona 5 — HF Public CDN**: `Jamaludinnnnm/fretcraft-onnx` untuk bobot produksi Jalur B Cleanroom (`MIT`/`Apache-2.0`) serta repositori terpisah untuk Jalur A (`CC BY-NC-SA 4.0`), dipin menggunakan commit-hash penuh.
 - **Aturan Kurasi & Dedupe (`RFC-0003`)**: `EGFxSet` (monofonik 1-nada tanpa label akor) dieksklusi dari `split_manifest` ACR; `EGSet12` diaudit `.gp`/`.jams` (`p3_note_midi_aux` bila tanpa label akor eksplisit, dengan `severyn-k/isolated-guitar-chords` bersih sebagai P3 zero-shot akor primer); near-duplicate `fpcalc` wajib sadar-hening (`< -45 dBFS` dimasking, `min_overlap >= 32`, `coverage >= 0.50`, `max_ber <= 0.10`) dengan karantina otomatis `train_aux`.
+
+---
+
+## 12. Protokol Wajib *Pre-Cloud Finishing Gate* & Larangan Mutlak `kaggle kernels push` Pasca-Secret
+Untuk mencegah kegagalan setelah antrean panjang GPU Cloud (`T4x2`), aturan berikut bersifat **wajib mutlak** sebelum mengunggah kode apa pun ke Kaggle Cloud:
+1. **LARANGAN MUTLAK `kaggle kernels push` pada `johndoee32/fretcraft-gpu-trainer` Pasca-Pemasangan Secret**:
+   - CLI `kaggle kernels push` secara arsitektural **menghapus ikatan Kaggle Web UI User Secrets (`Add-ons > Secrets > HF_TOKEN`)** karena payload CLI tidak memuat asosiasi secret.
+   - Begitu Thin Runner (`runner_entry.py`), akselerator **`GPU T4 x2`**, dan secret **`HF_TOKEN`** telah terpasang di Kaggle Web UI, **DILARANG KERAS** menjalankan `kaggle kernels push` lagi terhadap `train/kaggle/gpu_trainer/`.
+   - Seluruh pembaruan logika, perbaikan bug, dan pergantian mode (`kaggle_stage_mode.txt`) **WAJIB 100%** disalurkan melalui pembaruan dataset **`johndoee32/fretcraft-code-bundle`** (`build_code_bundle.py`), lalu dijalankan dari **Kaggle Web UI (`Save Version -> Save & Run All`)**.
+2. **Wajib Lolos *Automated Pre-Cloud Finishing Gate* (`scripts/pre_cloud_finishing_gate.py`)**:
+   - Skrip `train/kaggle/build_code_bundle.py` **wajib** menjalankan `scripts/pre_cloud_finishing_gate.py` secara otomatis dan menolak upload jika salah satu pemeriksaan gagal:
+     * **Audit Sintaks & Impor Dinamis**: Kompilasi AST/bytecode bersih pada seluruh modul `python/`, `train/`, `scripts/`, dan `tests/`, serta wajib memanggil `importlib.invalidate_caches()` setelah instalasi wheel runtime (`fretcraft_core`) di proses induk.
+     * **Keamanan `/dev/shm` & Multiprocessing Linux Container**: Pada mode `preload_ram=True` + `gpu_augment=True`, `DataLoader` **wajib** memakai *vectorized batch gathering* (`__getitems__`) dengan **`num_workers = 0`** agar bebas dari *deadlock* `fork()` pasca-inisialisasi CUDA maupun crash kehabisan `/dev/shm` (`Bus error`).
+     * **Ketahanan Balapan Multi-GPU ke Hugging Face Hub (`412 Precondition Failed`)**: Upload paralel dari 2 proses GPU (`cuda:0` & `cuda:1`) ke repo HF Private yang sama **wajib** memakai *staggered jitter* + *exponential backoff retry* (`>= 5` percobaan) dan tidak boleh mematikan proses training bila terjadi gangguan jaringan transien di tengah epoch.
+     * **Simulasi Subproses `T4x2` End-to-End Nyata**: Menjalankan simulasi 2 subproses paralel (`force_parallel_subprocesses=True`) dari `dispatch_gpu.py` hingga menghasilkan seluruh artefak JSON/CSV target dengan `0` berkas `.safetensors`/`.pt` di direktori output publik (`/kaggle/working/`).
+     * **Verifikasi Kontrak & Keamanan**: `scripts/verify_locks.py` (`LOCKS_VERIFIED=True`), ukuran bundle `< 2048 KB`, dan `0` kebocoran token/dataset lokal.

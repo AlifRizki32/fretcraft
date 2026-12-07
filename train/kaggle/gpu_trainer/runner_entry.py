@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
+
+HF_CHECKPOINT_REPO = "Jamaludinnnnm/fretcraft-checkpoints"
+KERNEL_EDITOR_URL = "https://www.kaggle.com/code/johndoee32/fretcraft-gpu-trainer/edit"
 
 
 def find_code_bundle() -> Path:
@@ -37,12 +43,100 @@ def inject_hf_secret_silently() -> str:
     return "missing"
 
 
+def require_hf_token_write_guard(repo_id: str = HF_CHECKPOINT_REPO, out_dir: Path = Path("/kaggle/working")) -> dict[str, object]:
+    """Verifies HF_TOKEN availability & write permission BEFORE starting GPU training (never prints token)."""
+    tok = os.environ.get("HF_TOKEN", "").strip()
+    src = os.environ.get("FRETCRAFT_HF_SECRET_SOURCE", "missing")
+    block_reason: str | None = None
+    hf_user: str | None = None
+    hf_role: str | None = None
+    repo_private: bool | None = None
+
+    if not tok:
+        block_reason = f"HF_TOKEN tidak ditemukan (source={src}, err={os.environ.get('FRETCRAFT_HF_SECRET_ERR', 'unset')})."
+    else:
+        headers = {"Authorization": f"Bearer {tok}"}
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request("https://huggingface.co/api/whoami-v2", headers=headers), timeout=15
+            ) as resp:
+                who = json.loads(resp.read().decode("utf-8"))
+            hf_user = who.get("name")
+            hf_role = (who.get("auth") or {}).get("accessToken", {}).get("role")
+            if hf_role == "read":
+                block_reason = f"HF_TOKEN untuk akun '{hf_user}' hanya berizin 'read', bukan 'write'."
+        except Exception as exc:
+            block_reason = f"Gagal memverifikasi HF_TOKEN via whoami-v2 ({type(exc).__name__})."
+
+        if block_reason is None:
+            try:
+                with urllib.request.urlopen(
+                    urllib.request.Request(f"https://huggingface.co/api/models/{repo_id}", headers=headers), timeout=15
+                ) as resp:
+                    repo = json.loads(resp.read().decode("utf-8"))
+                repo_private = repo.get("private")
+            except urllib.error.HTTPError as exc:
+                block_reason = f"Repo HF Private '{repo_id}' tidak dapat diakses (HTTP {exc.code})."
+            except Exception as exc:
+                block_reason = f"Gagal mengakses repo HF Private '{repo_id}' ({type(exc).__name__})."
+
+        # Verify actual write capability if huggingface_hub is already installed
+        if block_reason is None:
+            try:
+                from huggingface_hub import HfApi  # type: ignore
+
+                HfApi(token=tok).create_repo(repo_id=repo_id, repo_type="model", private=True, exist_ok=True)
+            except ImportError:
+                pass
+            except Exception as exc:
+                block_reason = f"HF_TOKEN tidak memiliki izin write ke '{repo_id}' ({type(exc).__name__})."
+
+    if block_reason is not None:
+        payload = {
+            "blocked": True,
+            "reason": block_reason,
+            "hf_secret_source": src,
+            "hf_repo_id": repo_id,
+            "editor_url": KERNEL_EDITOR_URL,
+            "action_required": "Buka editor Kaggle Web UI -> Add-ons > Secrets -> centang HF_TOKEN (izin write) -> Save & Run All.",
+        }
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "hf_guard_blocked.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        print(
+            "\n" + "=" * 72 + "\n"
+            "HALT GPU GUARD: HF_TOKEN tidak siap / tidak memiliki izin write!\n"
+            f"Alasan : {block_reason}\n"
+            f"Repo HF: {repo_id}\n"
+            f"Editor : {KERNEL_EDITOR_URL}\n"
+            "Tindakan: Centang HF_TOKEN di Add-ons -> Secrets pada Kaggle Web UI, lalu Save & Run All.\n"
+            + "=" * 72,
+            file=sys.stderr,
+            flush=True,
+        )
+        raise SystemExit(2)
+
+    return {
+        "blocked": False,
+        "hf_secret_source": src,
+        "hf_user": hf_user,
+        "hf_role": hf_role or "write",
+        "hf_repo_id": repo_id,
+        "hf_repo_private": repo_private,
+    }
+
+
 def main() -> None:
     secret_src = inject_hf_secret_silently()
     bundle = find_code_bundle()
     mode = (bundle / "kaggle_stage_mode.txt").read_text(encoding="utf-8").strip()
     dispatcher = bundle / "train" / "kaggle" / "dispatch_gpu.py"
     print(f"GPU Thin Runner located bundle={bundle} | stage_mode={mode} | hf_secret_source={secret_src}", flush=True)
+    if mode.strip().upper() != "CHECK_ENV_AND_SECRET":
+        guard_info = require_hf_token_write_guard(HF_CHECKPOINT_REPO, Path("/kaggle/working"))
+        print(
+            f"HF Write Guard PASSED | user={guard_info['hf_user']} | role={guard_info['hf_role']} | repo={guard_info['hf_repo_id']}",
+            flush=True,
+        )
     env = os.environ.copy()
     env["PYTHONPATH"] = str(bundle)
     proc = subprocess.run(

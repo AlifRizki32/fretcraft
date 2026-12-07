@@ -24,7 +24,7 @@ from typing import Any
 
 import numpy as np
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, default_collate
 
 IGNORE_INDEX = -100
 NO_CHORD_PC = 12
@@ -209,6 +209,86 @@ def slice_causal_window(
     return out
 
 
+def augment_and_normalize_batch_gpu(
+    batch: dict[str, torch.Tensor],
+    norm_mean: torch.Tensor,
+    norm_std: torch.Tensor,
+    augment: bool = True,
+    seed_generator: torch.Generator | None = None,
+) -> dict[str, torch.Tensor]:
+    """Vectorized batch-level online augmentation & final fold normalization on CPU or CUDA.
+
+    Preserves the strict 4-step Tahap 03 invariant order on un-normalized `log1p` features:
+      1. Integer semitone shift `k in [-5, +5]` (`2k` bins, zero-padded) + cyclic rotation of
+         `root`, `bass`, `state_133`, and `teacher_root_probs` (`N=12/132` & `-100` invariant).
+      2. Linear-domain sub-semitone micro-detuning (`±40 cents` = `±0.8 bins`).
+      3. Linear-domain amplitude gain jitter (`-20..+6 dB`).
+      4. Active training-fold Z-normalization `(x - norm_mean) / norm_std` strictly LAST.
+    """
+    x = batch["x"].float()
+    root = batch["root"].clone()
+    quality = batch["quality"]
+    bass = batch["bass"].clone()
+    state_133 = batch["state_133"].clone()
+    t_root = batch["teacher_root_probs"].clone()
+    device = x.device
+    bsz, _, n_bins = x.shape
+
+    if augment and bsz > 0:
+        shifts = torch.randint(-5, 6, (bsz,), generator=seed_generator, device=device)
+        cents = (torch.rand((bsz,), generator=seed_generator, device=device) * 80.0) - 40.0
+        gain_db = (torch.rand((bsz,), generator=seed_generator, device=device) * 26.0) - 20.0
+
+        # 1. Integer semitone shift (2k bins) + cyclic pitch rotation
+        shift_bins = shifts * BINS_PER_SEMITONE
+        bin_idx = torch.arange(n_bins, device=device).unsqueeze(0) - shift_bins.unsqueeze(1)
+        valid_b = (bin_idx >= 0) & (bin_idx < n_bins)
+        safe_b = bin_idx.clamp(0, n_bins - 1).unsqueeze(1).expand(bsz, x.shape[1], n_bins)
+        x = torch.gather(x, dim=-1, index=safe_b) * valid_b.unsqueeze(1).to(x.dtype)
+
+        r_valid = (root >= 0) & (root < 12)
+        root = torch.where(r_valid, (root + shifts) % 12, root)
+        b_valid = (bass >= 0) & (bass < 12)
+        bass = torch.where(b_valid, (bass + shifts) % 12, bass)
+        s_valid = (state_133 >= 0) & (state_133 < 132)
+        s_rot = ((state_133 // NUM_QUALITIES_PITCH) + shifts) % 12
+        state_133 = torch.where(s_valid, s_rot * NUM_QUALITIES_PITCH + (state_133 % NUM_QUALITIES_PITCH), state_133)
+
+        # Rotate Teacher root probabilities (first 12 entries; index 12 is N)
+        pc_idx = (torch.arange(12, device=device).unsqueeze(0) - (shifts % 12).unsqueeze(1)) % 12
+        t_root_12 = torch.gather(t_root[:, :12], dim=-1, index=pc_idx)
+        t_root = torch.cat([t_root_12, t_root[:, 12:13]], dim=-1)
+
+        # 2. Vectorized fractional sub-semitone micro-detuning in linear `expm1` domain
+        delta_bins = cents / 50.0
+        lin = torch.expm1(torch.clamp(x, min=0.0))
+        coords = torch.arange(n_bins, dtype=torch.float32, device=device).unsqueeze(0) - delta_bins.unsqueeze(1)
+        i0 = torch.floor(coords).long()
+        frac = (coords - i0.float()).unsqueeze(1)
+        i1 = i0 + 1
+        v0_mask = ((i0 >= 0) & (i0 < n_bins)).unsqueeze(1).to(lin.dtype)
+        v1_mask = ((i1 >= 0) & (i1 < n_bins)).unsqueeze(1).to(lin.dtype)
+        g0 = torch.gather(lin, dim=-1, index=i0.clamp(0, n_bins - 1).unsqueeze(1).expand(bsz, x.shape[1], n_bins)) * v0_mask
+        g1 = torch.gather(lin, dim=-1, index=i1.clamp(0, n_bins - 1).unsqueeze(1).expand(bsz, x.shape[1], n_bins)) * v1_mask
+        lin_det = torch.clamp((1.0 - frac) * g0 + frac * g1, min=0.0)
+
+        # 3. Linear-domain amplitude gain jitter
+        g_scale = torch.pow(torch.tensor(10.0, device=device, dtype=torch.float32), gain_db / 20.0).view(bsz, 1, 1)
+        x = torch.log1p(torch.clamp(lin_det * g_scale, min=0.0))
+
+    # 4. Active training-fold Z-normalization strictly LAST
+    x = (x - norm_mean.view(1, 1, n_bins)) / norm_std.view(1, 1, n_bins)
+
+    out = dict(batch)
+    out["x"] = x
+    out["root"] = root
+    out["quality"] = quality
+    out["bass"] = bass
+    out["state_133"] = state_133
+    out["teacher_root_probs"] = t_root
+    return out
+
+
 class FretCraftShardDataset(Dataset):
     """Memory-mapped or RAM-preloaded Tahap 02B shard dataset with leak-free fold filtering."""
 
@@ -232,6 +312,9 @@ class FretCraftShardDataset(Dataset):
         frame_stride: int = 1,
         synthetic_dry_run: bool = False,
         seed: int = 42,
+        apply_norm: bool = True,
+        norm_override: tuple[np.ndarray, np.ndarray] | None = None,
+        shared_buffers: dict[str, Any] | None = None,
     ) -> None:
         if window_len not in SUPPORTED_WINDOWS:
             raise ValueError(f"window_len must be in {SUPPORTED_WINDOWS}, got {window_len}")
@@ -249,56 +332,104 @@ class FretCraftShardDataset(Dataset):
         self.target_local_idx = self.window_len - 1 - self.lookahead
         self.synth_loss_weight = float(synth_loss_weight)
         self.augment = bool(augment and split == "train")
+        self.apply_norm = bool(apply_norm)
+        self.frame_stride = max(1, int(frame_stride))
         self.rng = random.Random(seed)
 
-        index_path = self.shards_dir / "shards_index.json"
-        if not index_path.exists():
-            raise FileNotFoundError(f"Missing shards_index.json in {self.shards_dir}")
-        self.shards_index = json.loads(index_path.read_text(encoding="utf-8"))
-
-        # Hard SHA-256 verification on authoritative performed labels
-        labels_path = self.labels_dir / self.shards_index["labels_file"]
-        if not labels_path.exists():
-            raise FileNotFoundError(f"Missing labels_i16.bin at {labels_path}")
-        actual_sha = sha256_file(labels_path)
-        if (not synthetic_dry_run) and (actual_sha != LOCKED_LABELS_PERFORMED_SHA256):
-            raise ValueError(
-                f"labels_i16.bin SHA-256 mismatch: expected {LOCKED_LABELS_PERFORMED_SHA256}, "
-                f"got {actual_sha}. Mount johndoee32/fretcraft-02b-labels!"
-            )
-        self.labels_sha256 = actual_sha
-
-        feat_fname = self.shards_index["student_files"][window_name]
-        feat_path = self.shards_dir / feat_fname
-        total_frames = int(self.shards_index["total_student_frames"])
-
-        if preload_ram:
-            self.features = np.frombuffer(feat_path.read_bytes(), dtype="<f2").reshape(total_frames, NUM_CQT_BINS).copy()
-            self.labels = np.frombuffer(labels_path.read_bytes(), dtype="<i2").reshape(total_frames, 5).copy()
+        if shared_buffers is not None:
+            self.shards_index = shared_buffers["shards_index"]
+            self.labels_sha256 = str(shared_buffers["labels_sha256"])
+            self.features = shared_buffers["features"]
+            self.labels = shared_buffers["labels"]
         else:
-            self.features = np.memmap(feat_path, dtype="<f2", mode="r", shape=(total_frames, NUM_CQT_BINS))
-            self.labels = np.memmap(labels_path, dtype="<i2", mode="r", shape=(total_frames, 5))
+            index_path = self.shards_dir / "shards_index.json"
+            if not index_path.exists():
+                raise FileNotFoundError(f"Missing shards_index.json in {self.shards_dir}")
+            self.shards_index = json.loads(index_path.read_text(encoding="utf-8"))
+
+            # Hard SHA-256 verification on authoritative performed labels
+            labels_path = self.labels_dir / self.shards_index["labels_file"]
+            if not labels_path.exists():
+                raise FileNotFoundError(f"Missing labels_i16.bin at {labels_path}")
+            actual_sha = sha256_file(labels_path)
+            if (not synthetic_dry_run) and (actual_sha != LOCKED_LABELS_PERFORMED_SHA256):
+                raise ValueError(
+                    f"labels_i16.bin SHA-256 mismatch: expected {LOCKED_LABELS_PERFORMED_SHA256}, "
+                    f"got {actual_sha}. Mount johndoee32/fretcraft-02b-labels!"
+                )
+            self.labels_sha256 = actual_sha
+
+            feat_fname = self.shards_index["student_files"][window_name]
+            feat_path = self.shards_dir / feat_fname
+            total_frames = int(self.shards_index["total_student_frames"])
+
+            if preload_ram:
+                self.features = np.frombuffer(feat_path.read_bytes(), dtype="<f2").reshape(total_frames, NUM_CQT_BINS).copy()
+                self.labels = np.frombuffer(labels_path.read_bytes(), dtype="<i2").reshape(total_frames, 5).copy()
+                self.features.setflags(write=False)
+                self.labels.setflags(write=False)
+            else:
+                self.features = np.memmap(feat_path, dtype="<f2", mode="r", shape=(total_frames, NUM_CQT_BINS))
+                self.labels = np.memmap(labels_path, dtype="<i2", mode="r", shape=(total_frames, 5))
 
         # Active training-fold normalization statistics (strictly NEVER val/test stats)
-        if protocol in ("P1_LOPO", "P2_LPO"):
-            stat_block = norm_stats[protocol][fold_id]["windows"][window_name]
+        if norm_override is not None:
+            self.norm_mean = np.asarray(norm_override[0], dtype=np.float32)
+            self.norm_std = np.maximum(np.asarray(norm_override[1], dtype=np.float32), np.float32(1e-4))
         else:
-            stat_block = norm_stats["cleanroom_all_train"]["windows"][window_name]
-        self.norm_mean = np.asarray(stat_block["mean"], dtype=np.float32)
-        self.norm_std = np.maximum(np.asarray(stat_block["std"], dtype=np.float32), np.float32(1e-4))
+            if protocol in ("P1_LOPO", "P2_LPO"):
+                stat_block = norm_stats[protocol][fold_id]["windows"][window_name]
+            else:
+                stat_block = norm_stats["cleanroom_all_train"]["windows"][window_name]
+            self.norm_mean = np.asarray(stat_block["mean"], dtype=np.float32)
+            self.norm_std = np.maximum(np.asarray(stat_block["std"], dtype=np.float32), np.float32(1e-4))
 
         # Determine eligible clips with strict anti-leakage verification
         self.clips = self._select_split_clips(
             split_manifest, protocol, fold_id, split, include_synth, include_guitar_techs_masked
         )
         self.samples: list[tuple[int, int]] = []  # (clip_pos, local_frame_idx)
-        for ci, clip in enumerate(self.clips):
-            n_fr = int(clip["student_num_frames"])
-            for f_i in range(0, n_fr, max(1, int(frame_stride))):
-                self.samples.append((ci, f_i))
-
+        self._sample_clip_offsets = np.zeros(0, dtype=np.int64)
+        self._sample_clip_lens = np.zeros(0, dtype=np.int64)
+        self._sample_local_frames = np.zeros(0, dtype=np.int64)
+        self._sample_weights = np.zeros(0, dtype=np.float32)
         # Optional per-clip pre-aligned soft teacher root/qual probs (registered for Track A KD)
         self.teacher_soft_targets: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self.set_epoch_stride_phase(0)
+
+    def export_shared_buffers(self) -> dict[str, Any]:
+        """Exports read-only preloaded buffers for zero-copy reuse across val/test/P3 splits."""
+        return {
+            "shards_index": self.shards_index,
+            "labels_sha256": self.labels_sha256,
+            "features": self.features,
+            "labels": self.labels,
+        }
+
+    def set_epoch_stride_phase(self, epoch: int) -> None:
+        """Rotates strided starting offset `epoch % frame_stride` so all frames are covered across epochs."""
+        phase = int(epoch) % self.frame_stride if self.frame_stride > 1 else 0
+        samples: list[tuple[int, int]] = []
+        c_offs: list[int] = []
+        c_lens: list[int] = []
+        f_locs: list[int] = []
+        s_wgts: list[float] = []
+        for ci, clip in enumerate(self.clips):
+            off = int(clip["student_frame_offset"])
+            n_fr = int(clip["student_num_frames"])
+            wgt = self.synth_loss_weight if clip["corpus"] == "synth_cleanroom" else 1.0
+            start = phase if phase < n_fr else 0
+            for f_i in range(start, n_fr, self.frame_stride):
+                samples.append((ci, f_i))
+                c_offs.append(off)
+                c_lens.append(n_fr)
+                f_locs.append(f_i)
+                s_wgts.append(wgt)
+        self.samples = samples
+        self._sample_clip_offsets = np.asarray(c_offs, dtype=np.int64)
+        self._sample_clip_lens = np.asarray(c_lens, dtype=np.int64)
+        self._sample_local_frames = np.asarray(f_locs, dtype=np.int64)
+        self._sample_weights = np.asarray(s_wgts, dtype=np.float32)
 
     def _select_split_clips(
         self,
@@ -407,12 +538,12 @@ class FretCraftShardDataset(Dataset):
             x_win = micro_detune_log1p(x_win, cents)
             x_win = gain_jitter_log1p(x_win, gain_db)
 
-        x_norm = normalize_fold_last(x_win, self.norm_mean, self.norm_std)
+        x_out = normalize_fold_last(x_win, self.norm_mean, self.norm_std) if self.apply_norm else np.asarray(x_win, dtype=np.float32)
         is_synth = rec["corpus"] == "synth_cleanroom"
         weight = self.synth_loss_weight if is_synth else 1.0
 
         return {
-            "x": torch.from_numpy(x_norm),
+            "x": torch.from_numpy(x_out),
             "root": torch.tensor(root_i, dtype=torch.long),
             "quality": torch.tensor(qual_i, dtype=torch.long),
             "bass": torch.tensor(bass_i, dtype=torch.long),
@@ -424,6 +555,59 @@ class FretCraftShardDataset(Dataset):
             "teacher_qual_probs": torch.from_numpy(t_qual),
             "has_teacher": torch.tensor(1.0 if has_teacher else 0.0, dtype=torch.float32),
         }
+
+    def __getitems__(self, indices: list[int]) -> dict[str, torch.Tensor]:
+        """Vectorized zero-fork batch gather from RAM (`num_workers=0`, `/dev/shm`-free)."""
+        if self.augment or self.teacher_soft_targets or not indices:
+            return default_collate([self[int(i)] for i in indices])
+
+        idx_np = np.asarray(indices, dtype=np.int64)
+        bsz = int(idx_np.shape[0])
+        offs = self._sample_clip_offsets[idx_np]
+        lens = self._sample_clip_lens[idx_np]
+        f_loc = self._sample_local_frames[idx_np]
+
+        w_rel = np.arange(self.window_len, dtype=np.int64) - (self.window_len - 1 - self.lookahead)
+        loc_mat = f_loc[:, None] + w_rel[None, :]  # (B, W)
+        valid_mat = (loc_mat >= 0) & (loc_mat < lens[:, None])
+        max_row = max(int(self.features.shape[0]) - 1, 0)
+        glob_mat = np.clip(offs[:, None] + loc_mat, 0, max_row)
+
+        gathered = np.asarray(self.features[glob_mat], dtype=np.float32)
+        x_batch = np.where(valid_mat[..., None], gathered, np.float32(0.0)).astype(np.float32, copy=True)
+        if self.apply_norm:
+            x_batch = ((x_batch - self.norm_mean) / self.norm_std).astype(np.float32)
+
+        abs_tgt = offs + f_loc
+        lbl_batch = np.asarray(self.labels[abs_tgt], dtype=np.int64)
+        root_b = lbl_batch[:, 0].copy()
+        qual_b = lbl_batch[:, 1].copy()
+        bass_b = lbl_batch[:, 2].copy()
+        state_b = lbl_batch[:, 3].copy()
+        bnd_b = np.maximum(lbl_batch[:, 4], 0).astype(np.float32)
+        bnd_val = (root_b != IGNORE_INDEX).astype(np.float32)
+        wgt_b = self._sample_weights[idx_np].copy()
+
+        return {
+            "x": torch.from_numpy(x_batch),
+            "root": torch.from_numpy(root_b),
+            "quality": torch.from_numpy(qual_b),
+            "bass": torch.from_numpy(bass_b),
+            "boundary": torch.from_numpy(bnd_b),
+            "boundary_valid": torch.from_numpy(bnd_val),
+            "state_133": torch.from_numpy(state_b),
+            "sample_weight": torch.from_numpy(wgt_b),
+            "teacher_root_probs": torch.full((bsz, 13), 1.0 / 13.0, dtype=torch.float32),
+            "teacher_qual_probs": torch.full((bsz, 12), 1.0 / 12.0, dtype=torch.float32),
+            "has_teacher": torch.zeros(bsz, dtype=torch.float32),
+        }
+
+
+def fast_batch_collate(batch: Any) -> dict[str, torch.Tensor]:
+    """Passthrough collate when `Dataset.__getitems__` already returned a stacked batch dict."""
+    if isinstance(batch, dict):
+        return batch
+    return default_collate(batch)
 
 
 def create_synthetic_mini_shard(
