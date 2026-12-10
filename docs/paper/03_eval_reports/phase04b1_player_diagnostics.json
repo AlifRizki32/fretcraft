@@ -1,0 +1,1197 @@
+{
+  "schema_version": "1.2.0",
+  "source_artifacts": [
+    "shared/split_manifest.json",
+    "docs/paper/03_eval_reports/phase04b1_trackb_summary.json",
+    "docs/paper/logs/baseline_pcp_p1.json",
+    "docs/paper/logs/phase02a_corpus_audit.json"
+  ],
+  "hf_per_fold_cm_loaded": true,
+  "corpus_summary": {
+    "guitarset_comp_slash_inversions_pct": 0.0,
+    "guitarset_all_slash_inversions_pct": 0.0,
+    "global_p1_comp_power5_frames": 11699
+  },
+  "per_player": {
+    "fold_00": {
+      "fold_id": "fold_00",
+      "manifest_stats": {
+        "total_clips": 60,
+        "comp_clips": 30,
+        "solo_clips": 30,
+        "comp_duration_sec": 914.01,
+        "solo_duration_sec": 914.01,
+        "comp_chord_segments": 360,
+        "solo_chord_segments": 360,
+        "comp_segments_per_min": 23.63,
+        "solo_segments_per_min": 23.63,
+        "comp_mean_tempo_bpm": 122.17,
+        "progressions_comp": {
+          "BN1": 2,
+          "BN2": 2,
+          "BN3": 2,
+          "Funk1": 2,
+          "Funk2": 2,
+          "Funk3": 2,
+          "Jazz1": 2,
+          "Jazz2": 2,
+          "Jazz3": 2,
+          "Rock1": 2,
+          "Rock2": 2,
+          "Rock3": 2,
+          "SS1": 2,
+          "SS2": 2,
+          "SS3": 2
+        },
+        "keys_comp": {
+          "A": 2,
+          "Ab": 3,
+          "B": 2,
+          "Bb": 3,
+          "C": 4,
+          "C#": 3,
+          "D": 2,
+          "E": 2,
+          "Eb": 3,
+          "F": 2,
+          "F#": 1,
+          "G": 2,
+          "Gb": 1
+        }
+      },
+      "track_b_mode_a_comp": {
+        "root": 88.38,
+        "majmin": 80.4,
+        "mirex": 80.95,
+        "triads": 73.54,
+        "sevenths": 71.8,
+        "spurious_changes_per_min": 107.67,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_comp": {
+        "root": 89.91,
+        "majmin": 86.89,
+        "majmin_inv": 67.6,
+        "mirex": 83.8,
+        "triads": 79.0,
+        "triads_inv": 61.7,
+        "sevenths": 78.69,
+        "sevenths_inv": 61.29,
+        "overseg": 84.19,
+        "underseg": 94.2,
+        "seg": 84.19,
+        "spurious_changes_per_min": 11.43,
+        "est_changes_per_min": 28.77,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_solo": {
+        "root": 23.96,
+        "majmin": 20.11,
+        "mirex": 23.7,
+        "triads": 17.66,
+        "sevenths": 14.24,
+        "spurious_changes_per_min": 23.32
+      },
+      "inversion_sensitivity_comp_pp": {
+        "majmin_vs_majmin_inv_pp": 19.29,
+        "triads_vs_triads_inv_pp": 17.3,
+        "sevenths_vs_sevenths_inv_pp": 17.39
+      },
+      "pcp_hsmm_comp": {
+        "root": 33.56,
+        "majmin": 20.13,
+        "triads": 17.26,
+        "spurious_changes_per_min": 76.61
+      },
+      "quality_diagnostics_comp": {
+        "total_frames": 19667,
+        "overall_frame_acc_pct": 76.87,
+        "macro_f1_pct": 55.35,
+        "weighted_f1_pct": 75.3,
+        "rare_quality_share_pct": 9.22,
+        "power5_frames": 213,
+        "power5_share_of_all_guitarset_5_pct": 1.82,
+        "power5_to_maj_frames": 58,
+        "power5_to_maj_collapse_pct": 27.23,
+        "per_quality": {
+          "maj": {
+            "frames": 8604,
+            "share_pct": 43.75,
+            "precision_pct": 80.73,
+            "recall_pct": 93.27,
+            "f1_pct": 86.55
+          },
+          "min": {
+            "frames": 2195,
+            "share_pct": 11.16,
+            "precision_pct": 75.89,
+            "recall_pct": 79.0,
+            "f1_pct": 77.41
+          },
+          "7": {
+            "frames": 3565,
+            "share_pct": 18.13,
+            "precision_pct": 83.3,
+            "recall_pct": 65.19,
+            "f1_pct": 73.14
+          },
+          "maj7": {
+            "frames": 1405,
+            "share_pct": 7.14,
+            "precision_pct": 67.17,
+            "recall_pct": 78.51,
+            "f1_pct": 72.4
+          },
+          "min7": {
+            "frames": 1871,
+            "share_pct": 9.51,
+            "precision_pct": 70.62,
+            "recall_pct": 66.17,
+            "f1_pct": 68.32
+          },
+          "hdim7": {
+            "frames": 704,
+            "share_pct": 3.58,
+            "precision_pct": 73.17,
+            "recall_pct": 76.7,
+            "f1_pct": 74.9
+          },
+          "dim": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "aug": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "sus2": {
+            "frames": 769,
+            "share_pct": 3.91,
+            "precision_pct": 90.91,
+            "recall_pct": 10.4,
+            "f1_pct": 18.67
+          },
+          "sus4": {
+            "frames": 341,
+            "share_pct": 1.73,
+            "precision_pct": 32.13,
+            "recall_pct": 20.82,
+            "f1_pct": 25.27
+          },
+          "5": {
+            "frames": 213,
+            "share_pct": 1.08,
+            "precision_pct": 1.68,
+            "recall_pct": 1.41,
+            "f1_pct": 1.53
+          },
+          "N": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          }
+        },
+        "per_track_spread": {
+          "num_tracks": 30,
+          "tracks_majmin_under_60pct": 0,
+          "min_track_majmin_pct": 65.52,
+          "max_track_majmin_pct": 98.93,
+          "min_track_root_pct": 66.57,
+          "max_track_root_pct": 98.93
+        }
+      }
+    },
+    "fold_01": {
+      "fold_id": "fold_01",
+      "manifest_stats": {
+        "total_clips": 60,
+        "comp_clips": 30,
+        "solo_clips": 30,
+        "comp_duration_sec": 914.01,
+        "solo_duration_sec": 914.01,
+        "comp_chord_segments": 360,
+        "solo_chord_segments": 360,
+        "comp_segments_per_min": 23.63,
+        "solo_segments_per_min": 23.63,
+        "comp_mean_tempo_bpm": 122.17,
+        "progressions_comp": {
+          "BN1": 2,
+          "BN2": 2,
+          "BN3": 2,
+          "Funk1": 2,
+          "Funk2": 2,
+          "Funk3": 2,
+          "Jazz1": 2,
+          "Jazz2": 2,
+          "Jazz3": 2,
+          "Rock1": 2,
+          "Rock2": 2,
+          "Rock3": 2,
+          "SS1": 2,
+          "SS2": 2,
+          "SS3": 2
+        },
+        "keys_comp": {
+          "A": 2,
+          "Ab": 3,
+          "B": 2,
+          "Bb": 3,
+          "C": 4,
+          "C#": 3,
+          "D": 2,
+          "E": 2,
+          "Eb": 3,
+          "F": 2,
+          "F#": 1,
+          "G": 2,
+          "Gb": 1
+        }
+      },
+      "track_b_mode_a_comp": {
+        "root": 84.65,
+        "majmin": 75.31,
+        "mirex": 78.52,
+        "triads": 68.03,
+        "sevenths": 67.59,
+        "spurious_changes_per_min": 118.71,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_comp": {
+        "root": 85.64,
+        "majmin": 79.5,
+        "majmin_inv": 59.65,
+        "mirex": 81.47,
+        "triads": 71.5,
+        "triads_inv": 54.82,
+        "sevenths": 73.55,
+        "sevenths_inv": 55.54,
+        "overseg": 87.84,
+        "underseg": 91.91,
+        "seg": 87.48,
+        "spurious_changes_per_min": 10.25,
+        "est_changes_per_min": 24.5,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_solo": {
+        "root": 25.19,
+        "majmin": 20.25,
+        "mirex": 20.28,
+        "triads": 16.28,
+        "sevenths": 18.89,
+        "spurious_changes_per_min": 14.26
+      },
+      "inversion_sensitivity_comp_pp": {
+        "majmin_vs_majmin_inv_pp": 19.85,
+        "triads_vs_triads_inv_pp": 16.68,
+        "sevenths_vs_sevenths_inv_pp": 18.01
+      },
+      "pcp_hsmm_comp": {
+        "root": 45.59,
+        "majmin": 21.93,
+        "triads": 22.26,
+        "spurious_changes_per_min": 94.2
+      },
+      "quality_diagnostics_comp": {
+        "total_frames": 19667,
+        "overall_frame_acc_pct": 72.81,
+        "macro_f1_pct": 45.72,
+        "weighted_f1_pct": 72.37,
+        "rare_quality_share_pct": 0.0,
+        "power5_frames": 1855,
+        "power5_share_of_all_guitarset_5_pct": 15.86,
+        "power5_to_maj_frames": 1507,
+        "power5_to_maj_collapse_pct": 81.24,
+        "per_quality": {
+          "maj": {
+            "frames": 12465,
+            "share_pct": 63.38,
+            "precision_pct": 79.62,
+            "recall_pct": 89.92,
+            "f1_pct": 84.46
+          },
+          "min": {
+            "frames": 4309,
+            "share_pct": 21.91,
+            "precision_pct": 95.02,
+            "recall_pct": 53.17,
+            "f1_pct": 68.18
+          },
+          "7": {
+            "frames": 911,
+            "share_pct": 4.63,
+            "precision_pct": 53.82,
+            "recall_pct": 76.62,
+            "f1_pct": 63.22
+          },
+          "maj7": {
+            "frames": 127,
+            "share_pct": 0.65,
+            "precision_pct": 1.44,
+            "recall_pct": 16.54,
+            "f1_pct": 2.64
+          },
+          "min7": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "hdim7": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "dim": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "aug": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "sus2": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "sus4": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "5": {
+            "frames": 1855,
+            "share_pct": 9.43,
+            "precision_pct": 67.79,
+            "recall_pct": 5.44,
+            "f1_pct": 10.08
+          },
+          "N": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          }
+        },
+        "per_track_spread": {
+          "num_tracks": 30,
+          "tracks_majmin_under_60pct": 6,
+          "min_track_majmin_pct": 17.13,
+          "max_track_majmin_pct": 99.03,
+          "min_track_root_pct": 49.32,
+          "max_track_root_pct": 99.79
+        }
+      }
+    },
+    "fold_02": {
+      "fold_id": "fold_02",
+      "manifest_stats": {
+        "total_clips": 60,
+        "comp_clips": 30,
+        "solo_clips": 30,
+        "comp_duration_sec": 914.01,
+        "solo_duration_sec": 914.01,
+        "comp_chord_segments": 360,
+        "solo_chord_segments": 360,
+        "comp_segments_per_min": 23.63,
+        "solo_segments_per_min": 23.63,
+        "comp_mean_tempo_bpm": 122.17,
+        "progressions_comp": {
+          "BN1": 2,
+          "BN2": 2,
+          "BN3": 2,
+          "Funk1": 2,
+          "Funk2": 2,
+          "Funk3": 2,
+          "Jazz1": 2,
+          "Jazz2": 2,
+          "Jazz3": 2,
+          "Rock1": 2,
+          "Rock2": 2,
+          "Rock3": 2,
+          "SS1": 2,
+          "SS2": 2,
+          "SS3": 2
+        },
+        "keys_comp": {
+          "A": 2,
+          "Ab": 3,
+          "B": 2,
+          "Bb": 3,
+          "C": 4,
+          "C#": 3,
+          "D": 2,
+          "E": 2,
+          "Eb": 3,
+          "F": 2,
+          "F#": 1,
+          "G": 2,
+          "Gb": 1
+        }
+      },
+      "track_b_mode_a_comp": {
+        "root": 93.41,
+        "majmin": 73.91,
+        "mirex": 68.62,
+        "triads": 53.36,
+        "sevenths": 69.62,
+        "spurious_changes_per_min": 121.8,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_comp": {
+        "root": 95.0,
+        "majmin": 81.49,
+        "majmin_inv": 68.21,
+        "mirex": 71.96,
+        "triads": 56.74,
+        "triads_inv": 51.17,
+        "sevenths": 77.93,
+        "sevenths_inv": 65.06,
+        "overseg": 86.45,
+        "underseg": 96.81,
+        "seg": 86.44,
+        "spurious_changes_per_min": 8.21,
+        "est_changes_per_min": 28.25,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_solo": {
+        "root": 27.06,
+        "majmin": 20.0,
+        "mirex": 21.89,
+        "triads": 12.38,
+        "sevenths": 11.39,
+        "spurious_changes_per_min": 20.04
+      },
+      "inversion_sensitivity_comp_pp": {
+        "majmin_vs_majmin_inv_pp": 13.28,
+        "triads_vs_triads_inv_pp": 5.57,
+        "sevenths_vs_sevenths_inv_pp": 12.86
+      },
+      "pcp_hsmm_comp": {
+        "root": 80.46,
+        "majmin": 23.88,
+        "triads": 39.59,
+        "spurious_changes_per_min": 40.37
+      },
+      "quality_diagnostics_comp": {
+        "total_frames": 19667,
+        "overall_frame_acc_pct": 62.6,
+        "macro_f1_pct": 36.31,
+        "weighted_f1_pct": 59.4,
+        "rare_quality_share_pct": 6.4,
+        "power5_frames": 7497,
+        "power5_share_of_all_guitarset_5_pct": 64.08,
+        "power5_to_maj_frames": 4147,
+        "power5_to_maj_collapse_pct": 55.32,
+        "per_quality": {
+          "maj": {
+            "frames": 8567,
+            "share_pct": 43.56,
+            "precision_pct": 60.24,
+            "recall_pct": 92.83,
+            "f1_pct": 73.07
+          },
+          "min": {
+            "frames": 1612,
+            "share_pct": 8.2,
+            "precision_pct": 65.19,
+            "recall_pct": 76.43,
+            "f1_pct": 70.36
+          },
+          "7": {
+            "frames": 372,
+            "share_pct": 1.89,
+            "precision_pct": 52.98,
+            "recall_pct": 23.92,
+            "f1_pct": 32.96
+          },
+          "maj7": {
+            "frames": 149,
+            "share_pct": 0.76,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "min7": {
+            "frames": 211,
+            "share_pct": 1.07,
+            "precision_pct": 32.06,
+            "recall_pct": 51.66,
+            "f1_pct": 39.56
+          },
+          "hdim7": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "dim": {
+            "frames": 48,
+            "share_pct": 0.24,
+            "precision_pct": 95.65,
+            "recall_pct": 45.83,
+            "f1_pct": 61.97
+          },
+          "aug": {
+            "frames": 40,
+            "share_pct": 0.2,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "sus2": {
+            "frames": 540,
+            "share_pct": 2.75,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "sus4": {
+            "frames": 631,
+            "share_pct": 3.21,
+            "precision_pct": 43.46,
+            "recall_pct": 27.89,
+            "f1_pct": 33.98
+          },
+          "5": {
+            "frames": 7497,
+            "share_pct": 38.12,
+            "precision_pct": 86.23,
+            "recall_pct": 36.41,
+            "f1_pct": 51.21
+          },
+          "N": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          }
+        },
+        "per_track_spread": {
+          "num_tracks": 30,
+          "tracks_majmin_under_60pct": 5,
+          "min_track_majmin_pct": 0.0,
+          "max_track_majmin_pct": 100.0,
+          "min_track_root_pct": 88.9,
+          "max_track_root_pct": 98.87
+        }
+      }
+    },
+    "fold_03": {
+      "fold_id": "fold_03",
+      "manifest_stats": {
+        "total_clips": 60,
+        "comp_clips": 30,
+        "solo_clips": 30,
+        "comp_duration_sec": 914.01,
+        "solo_duration_sec": 914.01,
+        "comp_chord_segments": 360,
+        "solo_chord_segments": 360,
+        "comp_segments_per_min": 23.63,
+        "solo_segments_per_min": 23.63,
+        "comp_mean_tempo_bpm": 122.17,
+        "progressions_comp": {
+          "BN1": 2,
+          "BN2": 2,
+          "BN3": 2,
+          "Funk1": 2,
+          "Funk2": 2,
+          "Funk3": 2,
+          "Jazz1": 2,
+          "Jazz2": 2,
+          "Jazz3": 2,
+          "Rock1": 2,
+          "Rock2": 2,
+          "Rock3": 2,
+          "SS1": 2,
+          "SS2": 2,
+          "SS3": 2
+        },
+        "keys_comp": {
+          "A": 2,
+          "Ab": 3,
+          "B": 2,
+          "Bb": 3,
+          "C": 4,
+          "C#": 3,
+          "D": 2,
+          "E": 2,
+          "Eb": 3,
+          "F": 2,
+          "F#": 1,
+          "G": 2,
+          "Gb": 1
+        }
+      },
+      "track_b_mode_a_comp": {
+        "root": 78.3,
+        "majmin": 72.68,
+        "mirex": 77.52,
+        "triads": 64.61,
+        "sevenths": 63.78,
+        "spurious_changes_per_min": 145.25,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_comp": {
+        "root": 80.39,
+        "majmin": 78.71,
+        "majmin_inv": 67.58,
+        "mirex": 81.03,
+        "triads": 70.07,
+        "triads_inv": 60.65,
+        "sevenths": 70.27,
+        "sevenths_inv": 61.01,
+        "overseg": 83.92,
+        "underseg": 94.93,
+        "seg": 83.92,
+        "spurious_changes_per_min": 11.63,
+        "est_changes_per_min": 29.23,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_solo": {
+        "root": 39.64,
+        "majmin": 35.44,
+        "mirex": 36.97,
+        "triads": 29.0,
+        "sevenths": 14.34,
+        "spurious_changes_per_min": 22.66
+      },
+      "inversion_sensitivity_comp_pp": {
+        "majmin_vs_majmin_inv_pp": 11.13,
+        "triads_vs_triads_inv_pp": 9.42,
+        "sevenths_vs_sevenths_inv_pp": 9.26
+      },
+      "pcp_hsmm_comp": {
+        "root": 45.62,
+        "majmin": 23.32,
+        "triads": 21.32,
+        "spurious_changes_per_min": 94.85
+      },
+      "quality_diagnostics_comp": {
+        "total_frames": 19667,
+        "overall_frame_acc_pct": 71.16,
+        "macro_f1_pct": 53.85,
+        "weighted_f1_pct": 70.08,
+        "rare_quality_share_pct": 7.81,
+        "power5_frames": 720,
+        "power5_share_of_all_guitarset_5_pct": 6.15,
+        "power5_to_maj_frames": 103,
+        "power5_to_maj_collapse_pct": 14.31,
+        "per_quality": {
+          "maj": {
+            "frames": 5316,
+            "share_pct": 27.03,
+            "precision_pct": 64.4,
+            "recall_pct": 91.91,
+            "f1_pct": 75.73
+          },
+          "min": {
+            "frames": 1882,
+            "share_pct": 9.57,
+            "precision_pct": 67.34,
+            "recall_pct": 81.72,
+            "f1_pct": 73.84
+          },
+          "7": {
+            "frames": 5392,
+            "share_pct": 27.42,
+            "precision_pct": 87.82,
+            "recall_pct": 62.57,
+            "f1_pct": 73.08
+          },
+          "maj7": {
+            "frames": 2568,
+            "share_pct": 13.06,
+            "precision_pct": 83.65,
+            "recall_pct": 79.91,
+            "f1_pct": 81.74
+          },
+          "min7": {
+            "frames": 2252,
+            "share_pct": 11.45,
+            "precision_pct": 79.24,
+            "recall_pct": 52.53,
+            "f1_pct": 63.18
+          },
+          "hdim7": {
+            "frames": 816,
+            "share_pct": 4.15,
+            "precision_pct": 57.82,
+            "recall_pct": 72.06,
+            "f1_pct": 64.16
+          },
+          "dim": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "aug": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "sus2": {
+            "frames": 209,
+            "share_pct": 1.06,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "sus4": {
+            "frames": 512,
+            "share_pct": 2.6,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "5": {
+            "frames": 720,
+            "share_pct": 3.66,
+            "precision_pct": 53.8,
+            "recall_pct": 52.08,
+            "f1_pct": 52.93
+          },
+          "N": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          }
+        },
+        "per_track_spread": {
+          "num_tracks": 30,
+          "tracks_majmin_under_60pct": 7,
+          "min_track_majmin_pct": 25.87,
+          "max_track_majmin_pct": 99.48,
+          "min_track_root_pct": 27.1,
+          "max_track_root_pct": 99.35
+        }
+      }
+    },
+    "fold_04": {
+      "fold_id": "fold_04",
+      "manifest_stats": {
+        "total_clips": 60,
+        "comp_clips": 30,
+        "solo_clips": 30,
+        "comp_duration_sec": 914.01,
+        "solo_duration_sec": 914.01,
+        "comp_chord_segments": 360,
+        "solo_chord_segments": 360,
+        "comp_segments_per_min": 23.63,
+        "solo_segments_per_min": 23.63,
+        "comp_mean_tempo_bpm": 122.17,
+        "progressions_comp": {
+          "BN1": 2,
+          "BN2": 2,
+          "BN3": 2,
+          "Funk1": 2,
+          "Funk2": 2,
+          "Funk3": 2,
+          "Jazz1": 2,
+          "Jazz2": 2,
+          "Jazz3": 2,
+          "Rock1": 2,
+          "Rock2": 2,
+          "Rock3": 2,
+          "SS1": 2,
+          "SS2": 2,
+          "SS3": 2
+        },
+        "keys_comp": {
+          "A": 2,
+          "Ab": 3,
+          "B": 2,
+          "Bb": 3,
+          "C": 4,
+          "C#": 3,
+          "D": 2,
+          "E": 2,
+          "Eb": 3,
+          "F": 2,
+          "F#": 1,
+          "G": 2,
+          "Gb": 1
+        }
+      },
+      "track_b_mode_a_comp": {
+        "root": 83.95,
+        "majmin": 76.59,
+        "mirex": 80.53,
+        "triads": 63.76,
+        "sevenths": 68.2,
+        "spurious_changes_per_min": 106.95,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_comp": {
+        "root": 84.71,
+        "majmin": 81.0,
+        "majmin_inv": 72.93,
+        "mirex": 83.6,
+        "triads": 66.77,
+        "triads_inv": 59.03,
+        "sevenths": 74.26,
+        "sevenths_inv": 67.33,
+        "overseg": 87.41,
+        "underseg": 95.63,
+        "seg": 87.41,
+        "spurious_changes_per_min": 8.41,
+        "est_changes_per_min": 27.85,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_solo": {
+        "root": 29.24,
+        "majmin": 20.6,
+        "mirex": 22.91,
+        "triads": 17.14,
+        "sevenths": 11.7,
+        "spurious_changes_per_min": 14.91
+      },
+      "inversion_sensitivity_comp_pp": {
+        "majmin_vs_majmin_inv_pp": 8.08,
+        "triads_vs_triads_inv_pp": 7.74,
+        "sevenths_vs_sevenths_inv_pp": 6.92
+      },
+      "pcp_hsmm_comp": {
+        "root": 45.86,
+        "majmin": 29.1,
+        "triads": 26.41,
+        "spurious_changes_per_min": 98.07
+      },
+      "quality_diagnostics_comp": {
+        "total_frames": 19667,
+        "overall_frame_acc_pct": 69.29,
+        "macro_f1_pct": 45.89,
+        "weighted_f1_pct": 66.53,
+        "rare_quality_share_pct": 10.92,
+        "power5_frames": 1249,
+        "power5_share_of_all_guitarset_5_pct": 10.68,
+        "power5_to_maj_frames": 1015,
+        "power5_to_maj_collapse_pct": 81.27,
+        "per_quality": {
+          "maj": {
+            "frames": 5110,
+            "share_pct": 25.98,
+            "precision_pct": 61.74,
+            "recall_pct": 94.38,
+            "f1_pct": 74.65
+          },
+          "min": {
+            "frames": 1833,
+            "share_pct": 9.32,
+            "precision_pct": 73.52,
+            "recall_pct": 88.16,
+            "f1_pct": 80.18
+          },
+          "7": {
+            "frames": 2850,
+            "share_pct": 14.49,
+            "precision_pct": 69.04,
+            "recall_pct": 86.14,
+            "f1_pct": 76.65
+          },
+          "maj7": {
+            "frames": 3563,
+            "share_pct": 18.12,
+            "precision_pct": 85.43,
+            "recall_pct": 63.21,
+            "f1_pct": 72.66
+          },
+          "min7": {
+            "frames": 2915,
+            "share_pct": 14.82,
+            "precision_pct": 87.53,
+            "recall_pct": 57.05,
+            "f1_pct": 69.08
+          },
+          "hdim7": {
+            "frames": 778,
+            "share_pct": 3.96,
+            "precision_pct": 91.23,
+            "recall_pct": 69.54,
+            "f1_pct": 78.92
+          },
+          "dim": {
+            "frames": 39,
+            "share_pct": 0.2,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "aug": {
+            "frames": 145,
+            "share_pct": 0.74,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "sus2": {
+            "frames": 787,
+            "share_pct": 4.0,
+            "precision_pct": 100.0,
+            "recall_pct": 9.78,
+            "f1_pct": 17.82
+          },
+          "sus4": {
+            "frames": 398,
+            "share_pct": 2.02,
+            "precision_pct": 28.44,
+            "recall_pct": 16.08,
+            "f1_pct": 20.55
+          },
+          "5": {
+            "frames": 1249,
+            "share_pct": 6.35,
+            "precision_pct": 20.45,
+            "recall_pct": 10.97,
+            "f1_pct": 14.28
+          },
+          "N": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          }
+        },
+        "per_track_spread": {
+          "num_tracks": 30,
+          "tracks_majmin_under_60pct": 5,
+          "min_track_majmin_pct": 0.0,
+          "max_track_majmin_pct": 100.0,
+          "min_track_root_pct": 26.29,
+          "max_track_root_pct": 99.43
+        }
+      }
+    },
+    "fold_05": {
+      "fold_id": "fold_05",
+      "manifest_stats": {
+        "total_clips": 60,
+        "comp_clips": 30,
+        "solo_clips": 30,
+        "comp_duration_sec": 914.01,
+        "solo_duration_sec": 914.01,
+        "comp_chord_segments": 360,
+        "solo_chord_segments": 360,
+        "comp_segments_per_min": 23.63,
+        "solo_segments_per_min": 23.63,
+        "comp_mean_tempo_bpm": 122.17,
+        "progressions_comp": {
+          "BN1": 2,
+          "BN2": 2,
+          "BN3": 2,
+          "Funk1": 2,
+          "Funk2": 2,
+          "Funk3": 2,
+          "Jazz1": 2,
+          "Jazz2": 2,
+          "Jazz3": 2,
+          "Rock1": 2,
+          "Rock2": 2,
+          "Rock3": 2,
+          "SS1": 2,
+          "SS2": 2,
+          "SS3": 2
+        },
+        "keys_comp": {
+          "A": 2,
+          "Ab": 3,
+          "B": 2,
+          "Bb": 3,
+          "C": 4,
+          "C#": 3,
+          "D": 2,
+          "E": 2,
+          "Eb": 3,
+          "F": 2,
+          "F#": 1,
+          "G": 2,
+          "Gb": 1
+        }
+      },
+      "track_b_mode_a_comp": {
+        "root": 73.78,
+        "majmin": 63.81,
+        "mirex": 69.19,
+        "triads": 57.98,
+        "sevenths": 58.54,
+        "spurious_changes_per_min": 137.89,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_comp": {
+        "root": 75.17,
+        "majmin": 70.36,
+        "majmin_inv": 58.88,
+        "mirex": 73.18,
+        "triads": 63.77,
+        "triads_inv": 53.63,
+        "sevenths": 66.03,
+        "sevenths_inv": 56.45,
+        "overseg": 81.19,
+        "underseg": 92.53,
+        "seg": 81.19,
+        "spurious_changes_per_min": 15.18,
+        "est_changes_per_min": 30.48,
+        "ref_changes_per_min": 21.68
+      },
+      "track_b_mode_b_solo": {
+        "root": 29.77,
+        "majmin": 18.11,
+        "mirex": 19.86,
+        "triads": 16.04,
+        "sevenths": 12.23,
+        "spurious_changes_per_min": 22.8
+      },
+      "inversion_sensitivity_comp_pp": {
+        "majmin_vs_majmin_inv_pp": 11.48,
+        "triads_vs_triads_inv_pp": 10.13,
+        "sevenths_vs_sevenths_inv_pp": 9.58
+      },
+      "pcp_hsmm_comp": {
+        "root": 44.56,
+        "majmin": 18.08,
+        "triads": 15.43,
+        "spurious_changes_per_min": 80.08
+      },
+      "quality_diagnostics_comp": {
+        "total_frames": 19667,
+        "overall_frame_acc_pct": 65.14,
+        "macro_f1_pct": 38.0,
+        "weighted_f1_pct": 66.57,
+        "rare_quality_share_pct": 8.63,
+        "power5_frames": 165,
+        "power5_share_of_all_guitarset_5_pct": 1.41,
+        "power5_to_maj_frames": 20,
+        "power5_to_maj_collapse_pct": 12.12,
+        "per_quality": {
+          "maj": {
+            "frames": 9061,
+            "share_pct": 46.07,
+            "precision_pct": 89.27,
+            "recall_pct": 68.67,
+            "f1_pct": 77.62
+          },
+          "min": {
+            "frames": 2357,
+            "share_pct": 11.98,
+            "precision_pct": 66.85,
+            "recall_pct": 61.43,
+            "f1_pct": 64.03
+          },
+          "7": {
+            "frames": 2877,
+            "share_pct": 14.63,
+            "precision_pct": 54.2,
+            "recall_pct": 91.48,
+            "f1_pct": 68.07
+          },
+          "maj7": {
+            "frames": 1756,
+            "share_pct": 8.93,
+            "precision_pct": 81.46,
+            "recall_pct": 61.05,
+            "f1_pct": 69.79
+          },
+          "min7": {
+            "frames": 1754,
+            "share_pct": 8.92,
+            "precision_pct": 39.6,
+            "recall_pct": 55.47,
+            "f1_pct": 46.21
+          },
+          "hdim7": {
+            "frames": 719,
+            "share_pct": 3.66,
+            "precision_pct": 88.14,
+            "recall_pct": 62.03,
+            "f1_pct": 72.82
+          },
+          "dim": {
+            "frames": 87,
+            "share_pct": 0.44,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "aug": {
+            "frames": 163,
+            "share_pct": 0.83,
+            "precision_pct": 100.0,
+            "recall_pct": 10.43,
+            "f1_pct": 18.89
+          },
+          "sus2": {
+            "frames": 274,
+            "share_pct": 1.39,
+            "precision_pct": 1.2,
+            "recall_pct": 0.36,
+            "f1_pct": 0.56
+          },
+          "sus4": {
+            "frames": 454,
+            "share_pct": 2.31,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "5": {
+            "frames": 165,
+            "share_pct": 0.84,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          },
+          "N": {
+            "frames": 0,
+            "share_pct": 0.0,
+            "precision_pct": 0.0,
+            "recall_pct": 0.0,
+            "f1_pct": 0.0
+          }
+        },
+        "per_track_spread": {
+          "num_tracks": 30,
+          "tracks_majmin_under_60pct": 9,
+          "min_track_majmin_pct": 19.87,
+          "max_track_majmin_pct": 99.84,
+          "min_track_root_pct": 19.87,
+          "max_track_root_pct": 100.0
+        }
+      }
+    }
+  },
+  "forensic_conclusions": {
+    "fold_02_low_triads_cause": "Player 02 achieves the highest Root accuracy (95.00%) and strong MajMin (81.49%), yet drops to 56.74% Triads because Player 02's comp repertoire is dominated by power chords ('5' = 38.12% of fold_02 frames, accounting for 64.08% of all real GuitarSet '5' frames!). Holding out fold_02 under LOPO strips ~64% of real '5' training supervision, causing 55.32% of fold_02 '5' frames to collapse to 'maj' (masked from mir_eval.majmin, but fully penalized by triads).",
+    "fold_05_low_majmin_cause": "Player 05 shares identical tempo/segment counts (122.2 BPM, 23.6 chord segs/min) and near-zero '5' (0.8%), yet scores lowest on both neural Track B (Root 75.17%, MajMin 70.36%) and classical PCP (MajMin 18.08%). Player 05 exhibits the highest HSMM residual fragmentation (15.2 vs 8.2-11.6 spur/min), lowest overseg (81.2%), highest rare dim+aug share (1.2%), weak minor/minor-7th F1 (min7 F1 46.2%, min F1 64.0%), and heavy per-track variance (9/30 comp tracks below 60% MajMin, min track Root 19.9%), indicating voicing/timbre articulation mismatch and chromatic root confusion under causal window W=32."
+  }
+}

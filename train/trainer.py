@@ -104,7 +104,11 @@ class TrainConfig:
     synthetic_dry_run: bool = False
     num_workers: int = 0
     max_steps_per_epoch: int | None = None
+    live_lags: tuple[int, ...] = (1, 2, 4)
     seed: int = 42
+
+    def __post_init__(self) -> None:
+        self.live_lags = tuple(int(x) for x in self.live_lags)
 
 
 def save_checkpoint_safetensors(
@@ -1055,7 +1059,7 @@ def train_single_run(
             test_ds,
             hsmm=hsmm,
             device=device,
-            live_lags=(1, 2, 4),
+            live_lags=cfg.live_lags,
             live_self_max=p_stay,
             batch_size=cfg.eval_batch_size,
             apply_temperature=True,
@@ -1093,7 +1097,7 @@ def train_single_run(
                 p3_ds,
                 hsmm=hsmm,
                 device=device,
-                live_lags=(1, 2, 4),
+                live_lags=cfg.live_lags,
                 live_self_max=p_stay,
                 batch_size=cfg.eval_batch_size,
                 apply_temperature=True,
@@ -1121,6 +1125,10 @@ def train_single_run(
         "protocol": cfg.protocol,
         "fold_id": cfg.fold_id,
         "track": cfg.track,
+        "window_name": cfg.window_name,
+        "window_len": int(cfg.window_len),
+        "lookahead": int(cfg.lookahead),
+        "live_lags": list(cfg.live_lags),
         "synth_loss_weight": cfg.synth_loss_weight,
         "param_count": param_count,
         "device": str(device),
@@ -1280,7 +1288,7 @@ def reeval_existing_checkpoint(
         test_ds,
         hsmm=hsmm,
         device=device,
-        live_lags=(1, 2, 4),
+        live_lags=cfg.live_lags,
         live_self_max=p_stay,
         batch_size=cfg.eval_batch_size,
         apply_temperature=True,
@@ -1318,7 +1326,7 @@ def reeval_existing_checkpoint(
             p3_ds,
             hsmm=hsmm,
             device=device,
-            live_lags=(1, 2, 4),
+            live_lags=cfg.live_lags,
             live_self_max=p_stay,
             batch_size=cfg.eval_batch_size,
             apply_temperature=True,
@@ -1337,6 +1345,10 @@ def reeval_existing_checkpoint(
         "protocol": cfg.protocol,
         "fold_id": cfg.fold_id,
         "track": cfg.track,
+        "window_name": cfg.window_name,
+        "window_len": int(cfg.window_len),
+        "lookahead": int(cfg.lookahead),
+        "live_lags": list(cfg.live_lags),
         "synth_loss_weight": cfg.synth_loss_weight,
         "reused_from_hf_prefix": source_hf_prefix,
         "param_count": param_count,

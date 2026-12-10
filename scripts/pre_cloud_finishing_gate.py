@@ -103,7 +103,11 @@ def check_4_cloud_container_hazards() -> None:
     if "invalidate_caches()" not in disp_src:
         raise RuntimeError("dispatch_gpu.ensure_gpu_runtime_deps missing importlib.invalidate_caches()!")
 
-    for mode_chk, exp_n in (("04A_CALIBRATE_FOLD0", 2), ("04B1_TRACKB_6FOLD_AND_P2", 6)):
+    for mode_chk, exp_n in (
+        ("04A_CALIBRATE_FOLD0", 2),
+        ("04B1_TRACKB_6FOLD_AND_P2", 6),
+        ("04B2_WINDOW_AND_PARETO_ABLATION", 12),
+    ):
         cfgs = dispatch_gpu.build_configs_for_mode(mode_chk)
         if len(cfgs) != exp_n:
             raise RuntimeError(f"Expected {exp_n} configs for {mode_chk}, got {len(cfgs)}")
@@ -114,8 +118,10 @@ def check_4_cloud_container_hazards() -> None:
                 raise RuntimeError(f"Config {c.run_id} must set gpu_augment=True and preload_ram=True!")
             if c.keep_local_weights:
                 raise RuntimeError(f"Config {c.run_id} must set keep_local_weights=False!")
-            if mode_chk == "04B1_TRACKB_6FOLD_AND_P2" and abs(c.synth_loss_weight - 0.5) > 1e-6:
+            if mode_chk in ("04B1_TRACKB_6FOLD_AND_P2", "04B2_WINDOW_AND_PARETO_ABLATION") and abs(c.synth_loss_weight - 0.5) > 1e-6:
                 raise RuntimeError(f"Config {c.run_id} must lock winning synth_loss_weight=0.5, got {c.synth_loss_weight}")
+            if mode_chk == "04B2_WINDOW_AND_PARETO_ABLATION" and tuple(c.live_lags) != (0, 1, 2, 4, 8):
+                raise RuntimeError(f"Config {c.run_id} must use live_lags=(0, 1, 2, 4, 8), got {c.live_lags}")
 
     bkp_src = inspect.getsource(trainer.backup_state_to_hf_private)
     if "max_retries" not in bkp_src or "stagger" not in bkp_src:
@@ -271,7 +277,58 @@ def check_5_two_subprocess_e2e_simulation() -> None:
             raise RuntimeError(f"Unexpected 04B1 artifacts: got {act_4b1}, expected {exp_4b1}")
         if any(out_4b1.rglob("*.safetensors")) or any(out_4b1.rglob("*.pt")):
             raise RuntimeError("Found prohibited model weights inside 04B1 /kaggle/working simulation output!")
-    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A & 04B1) completed cleanly (0 weights leaked).")
+
+        # Also validate 04B2_WINDOW_AND_PARETO_ABLATION in a FRESH isolated child subprocess
+        from tests.test_phase04b2_ablation import _build_synthetic_04b2_bundle
+
+        b42 = _build_synthetic_04b2_bundle(tp / "b42_sim", frames_per_clip=48)
+        out_4b2 = tp / "kaggle_working_04b2"
+        work_4b2 = tp / "work_04b2"
+        child_script_4b2 = (
+            "import os, sys; from pathlib import Path\n"
+            "from train.kaggle.dispatch_gpu import run_04b2_window_and_pareto_ablation\n"
+            "assert str(Path(os.environ['PYTHONPATH']) / 'train' / 'eval') not in sys.path\n"
+            "s42 = run_04b2_window_and_pareto_ablation(\n"
+            f"    bundle_dir=Path({str(b42['bundle_dir'])!r}),\n"
+            f"    shards_dir=Path({str(b42['shards_dir'])!r}),\n"
+            f"    labels_dir=Path({str(b42['labels_dir'])!r}),\n"
+            f"    out_dir=Path({str(out_4b2)!r}),\n"
+            "    hf_guard_info={'blocked': False, 'hf_user': 'dryrun_gate', 'hf_role': 'write'},\n"
+            f"    work_root=Path({str(work_4b2)!r}),\n"
+            "    config_overrides={\n"
+            "        'epochs': 1, 'warmup_epochs': 1, 'batch_size': 16, 'eval_batch_size': 32,\n"
+            "        'max_steps_per_epoch': 1, 'enable_hf_backup': False, 'synthetic_dry_run': True,\n"
+            "    },\n"
+            f"    baseline_local_ckpt_dirs={{'fold_00': Path({str(b42['baseline_dirs']['fold_00'])!r}), 'fold_05': Path({str(b42['baseline_dirs']['fold_05'])!r})}},\n"
+            "    force_parallel_subprocesses=True,\n"
+            ")\n"
+            "assert len(s42['window_ablation']) == 4\n"
+            "assert len(s42['pareto_grid']) == 49\n"
+        )
+        proc_4b2 = subprocess.run(
+            [sys.executable, "-c", child_script_4b2],
+            cwd=str(tp),
+            env=clean_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_4b2.returncode != 0:
+            raise RuntimeError(
+                f"Isolated clean-PYTHONPATH 04B2 subprocess failed (rc={proc_4b2.returncode}):\n"
+                f"STDOUT:\n{proc_4b2.stdout}\nSTDERR:\n{proc_4b2.stderr}"
+            )
+        exp_4b2 = {
+            "phase04b2_ablation_summary.json",
+            "phase04b2_window_ablation.csv",
+            "phase04b2_pareto_grid.csv",
+        }
+        act_4b2 = {p.name for p in out_4b2.iterdir() if p.is_file()}
+        if act_4b2 != exp_4b2:
+            raise RuntimeError(f"Unexpected 04B2 artifacts: got {act_4b2}, expected {exp_4b2}")
+        if any(out_4b2.rglob("*.safetensors")) or any(out_4b2.rglob("*.pt")):
+            raise RuntimeError("Found prohibited model weights inside 04B2 /kaggle/working simulation output!")
+    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A, 04B1, & 04B2) completed cleanly (0 weights leaked).")
 
 
 def check_6_bundle_dry_run() -> None:

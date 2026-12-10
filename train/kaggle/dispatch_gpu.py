@@ -24,12 +24,17 @@ import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from train.distill.btc_teacher import CAUSAL_GROUP_DELAY_SAMPLES
+
 if TYPE_CHECKING:
     from train.trainer import TrainConfig
 
 HF_CHECKPOINT_REPO = "Jamaludinnnnm/fretcraft-checkpoints"
 KERNEL_EDITOR_URL = "https://www.kaggle.com/code/johndoee32/fretcraft-gpu-trainer/edit"
 LOCKED_LABELS_PERFORMED_SHA256 = "0cd9fbadb6f16762da59d821953cd017a502faa07d3590664d739dc65f8528d5"
+SAMPLE_RATE_HZ = 22_050.0
+HOP_SIZE_SAMPLES = 1024.0
+HOP_MS = (HOP_SIZE_SAMPLES / SAMPLE_RATE_HZ) * 1000.0
 EXPECTED_SHARD_FILES = (
     "shards_index.json",
     "student_sym_hann_fp16.bin",
@@ -879,6 +884,516 @@ def run_04b1_trackb_6fold_and_p2(
         shutil.rmtree(Path(tempfile.gettempdir()) / "fretcraft_work", ignore_errors=True)
 
 
+def window_group_delay_ms(window_name: str) -> float:
+    """Returns exact theoretical Rust causal group delay in milliseconds at 22,050 Hz."""
+    if window_name not in CAUSAL_GROUP_DELAY_SAMPLES:
+        raise ValueError(f"Unknown causal window {window_name!r}")
+    return round((float(CAUSAL_GROUP_DELAY_SAMPLES[window_name]) / SAMPLE_RATE_HZ) * 1000.0, 2)
+
+
+def algorithmic_latency_ms(window_name: str, lookahead: int, viterbi_lag: int) -> float:
+    """Computes total algorithmic latency: `group_delay_ms(window) + (L_a + L_v) * 46.44 ms`."""
+    gd_ms = float(CAUSAL_GROUP_DELAY_SAMPLES[window_name]) / SAMPLE_RATE_HZ * 1000.0
+    return round(gd_ms + (int(lookahead) + int(viterbi_lag)) * HOP_MS, 2)
+
+
+def _extract_cm_diagnostics(cm_obj: dict[str, Any] | None) -> dict[str, Any]:
+    if not cm_obj:
+        return {
+            "overall_frame_acc": 0.0,
+            "macro_f1": 0.0,
+            "weighted_f1": 0.0,
+            "power5_support_frames": 0,
+            "power5_to_maj_frames": 0,
+            "power5_to_maj_rate": 0.0,
+            "per_class_f1": {},
+        }
+    labels = list(cm_obj.get("labels", []))
+    rc = cm_obj.get("raw_counts", [])
+    per_cls = cm_obj.get("per_class", {})
+    p5_sup = 0
+    p5_to_maj = 0
+    if "5" in labels and "maj" in labels and rc:
+        i5, imaj = labels.index("5"), labels.index("maj")
+        p5_sup = sum(int(x) for x in rc[i5])
+        p5_to_maj = int(rc[i5][imaj])
+    return {
+        "overall_frame_acc": round(float(cm_obj.get("overall_frame_acc", 0.0)), 6),
+        "macro_f1": round(float(cm_obj.get("macro_f1", 0.0)), 6),
+        "weighted_f1": round(float(cm_obj.get("weighted_f1", 0.0)), 6),
+        "power5_support_frames": p5_sup,
+        "power5_to_maj_frames": p5_to_maj,
+        "power5_to_maj_rate": round(float(p5_to_maj / p5_sup) if p5_sup > 0 else 0.0, 6),
+        "per_class_f1": {str(k): round(float(v.get("f1", 0.0)), 6) for k, v in per_cls.items()},
+    }
+
+
+def _avg_metric_dicts(dicts: list[dict[str, Any]], keys: tuple[str, ...]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for k in keys:
+        vals = [float(d[k]) for d in dicts if d.get(k) is not None]
+        if vals:
+            out[k] = round(sum(vals) / len(vals), 6)
+    return out
+
+
+def run_04b2_window_and_pareto_ablation(
+    bundle_dir: Path,
+    shards_dir: Path,
+    labels_dir: Path,
+    out_dir: Path,
+    hf_guard_info: dict[str, Any],
+    work_root: Path | None = None,
+    config_overrides: dict[str, Any] | None = None,
+    baseline_local_ckpt_dirs: dict[str, Path] | None = None,
+    force_parallel_subprocesses: bool = False,
+) -> dict[str, Any]:
+    """Tahap 04B-2: Re-eval 04B-1 baseline `(asym_dual_hann, W=32, L_a=2)` across `L_v in {0,1,2,4,8}`
+    on `fold_00` & `fold_05`, plus 6 parallel `T4x2` pairs for 4 causal windows and `(W, L_a)` Pareto grid.
+    """
+    import dataclasses
+    import torch
+    from train.trainer import TrainConfig, reeval_existing_checkpoint, run_parallel_t4x2
+
+    os.environ["FRETCRAFT_SESSION_START_UNIX"] = str(time.time())
+    t0 = time.monotonic()
+    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    gpu_names = [torch.cuda.get_device_name(i) for i in range(n_gpus)] if n_gpus > 0 else ["cpu"]
+
+    manifest_p = bundle_dir / "shared" / "split_manifest.json"
+    norm_p = shards_dir / "norm_stats.json"
+    if not norm_p.exists():
+        norm_p = bundle_dir / "shared" / "norm_stats.json"
+
+    active_work = Path(work_root) if work_root is not None else (Path(tempfile.gettempdir()) / "fretcraft_04b2_work")
+    shutil.rmtree(active_work, ignore_errors=True)
+    active_work.mkdir(parents=True, exist_ok=True)
+    live_lags_04b2 = (0, 1, 2, 4, 8)
+
+    try:
+        # Langkah 0: Re-evaluate Phase 04B-1 baseline checkpoints (`fold_00`, `fold_05`) across L_v in {0,1,2,4,8}
+        print("=== TAHAP 04B-2 LANGKAH 0: Re-evaluasi Baseline 04B-1 (fold_00 & fold_05) Lintas L_v={0,1,2,4,8} ===", flush=True)
+        baseline_summaries: list[dict[str, Any]] = []
+        for fid in ("fold_00", "fold_05"):
+            b_cfg = TrainConfig(
+                run_id=f"baseline_asym_w32_la2_{fid}",
+                track="B",
+                window_name="asym_dual_hann",
+                window_len=32,
+                lookahead=2,
+                protocol="P1_LOPO",
+                fold_id=fid,
+                batch_size=256,
+                eval_batch_size=512,
+                synth_loss_weight=0.5,
+                preload_ram=True,
+                live_lags=live_lags_04b2,
+                hf_repo_id=HF_CHECKPOINT_REPO,
+                hf_run_prefix=f"phase04b2_ablations/baseline_asym_w32_la2_{fid}",
+                enable_hf_backup=True,
+                run_final_full_eval=True,
+                keep_local_weights=False,
+                seed=42,
+            )
+            if config_overrides:
+                allowed = {k: v for k, v in config_overrides.items() if hasattr(b_cfg, k)}
+                b_cfg = dataclasses.replace(b_cfg, **allowed)
+            local_src = baseline_local_ckpt_dirs.get(fid) if baseline_local_ckpt_dirs else None
+            baseline_summaries.append(
+                reeval_existing_checkpoint(
+                    cfg=b_cfg,
+                    shards_dir=shards_dir,
+                    labels_dir=labels_dir,
+                    manifest_path=manifest_p,
+                    norm_stats_path=norm_p,
+                    out_dir=active_work / b_cfg.run_id,
+                    source_hf_prefix=f"phase04b1_trackb/{fid}",
+                    local_source_dir=local_src,
+                )
+            )
+
+        # Langkah 1-6: 6 Parallel T4x2 Pairs (12 new training runs: 3 windows + 3 Pareto points x {fold_00, fold_05})
+        train_cfgs = build_configs_for_mode("04B2_WINDOW_AND_PARETO_ABLATION")
+        if config_overrides:
+            train_cfgs = [
+                dataclasses.replace(c, **{k: v for k, v in config_overrides.items() if hasattr(c, k)})
+                for c in train_cfgs
+            ]
+        print("=== TAHAP 04B-2 LANGKAH 1-6: Training 6 Pasangan Paralel T4x2 (Ablasi Jendela + Grid Pareto) ===", flush=True)
+        trained_summaries = run_parallel_t4x2(
+            configs=train_cfgs,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            manifest_path=manifest_p,
+            norm_stats_path=norm_p,
+            out_root=active_work,
+            force_parallel_subprocesses=force_parallel_subprocesses,
+        )
+        all_summaries = [*baseline_summaries, *trained_summaries]
+        wall_sec = float(time.monotonic() - t0)
+
+        # Organize per-run structured view keyed by (window_name, window_len, lookahead, fold_id)
+        per_variant: dict[tuple[str, int, int], dict[str, dict[str, Any]]] = {}
+        per_run_tel: dict[str, Any] = {}
+        for s in all_summaries:
+            rid = str(s["run_id"])
+            win = str(s.get("window_name", "asym_dual_hann"))
+            wlen = int(s.get("window_len", 32))
+            la = int(s.get("lookahead", 2))
+            fid = str(s["fold_id"])
+            fe = s.get("final_full_eval", {})
+            cm_comp = _extract_cm_diagnostics(fe.get("confusion_matrix_12x12", {}).get("mode_b_hsmm_comp"))
+            dec_compact = _compact_decoder_view(fe.get("test_decoders", {}), is_p3=False)
+            p3_compact = _compact_decoder_view(fe.get("p3_isolated_guitar_chords", {}), is_p3=True)
+
+            run_record = {
+                "run_id": rid,
+                "fold_id": fid,
+                "window_name": win,
+                "window_len": wlen,
+                "lookahead": la,
+                "group_delay_ms": window_group_delay_ms(win),
+                "reused_from_hf_prefix": s.get("reused_from_hf_prefix"),
+                "epochs_completed": s.get("epochs_completed"),
+                "early_stopped": s.get("early_stopped"),
+                "safe_stopped": s.get("safe_stopped"),
+                "elapsed_sec": s.get("elapsed_sec"),
+                "mean_epoch_sec": s.get("mean_epoch_sec"),
+                "peak_vram_mb": s.get("peak_vram_mb"),
+                "hf_prefix": s.get("hf_prefix"),
+                "val_ece_before": fe.get("val_ece_before"),
+                "val_ece_after": fe.get("val_ece_after"),
+                "test_ece_before": fe.get("test_ece_before"),
+                "test_ece_after": fe.get("test_ece_after"),
+                "decoders": dec_compact,
+                "p3_decoders": p3_compact,
+                "cm_comp_mode_b": cm_comp,
+            }
+            per_variant.setdefault((win, wlen, la), {})[fid] = run_record
+            per_run_tel[rid] = {
+                "fold_id": fid,
+                "window_name": win,
+                "window_len": wlen,
+                "lookahead": la,
+                "reused_from_hf_prefix": s.get("reused_from_hf_prefix"),
+                "epochs_completed": s.get("epochs_completed"),
+                "run_completed": s.get("run_completed"),
+                "early_stopped": s.get("early_stopped"),
+                "safe_stopped": s.get("safe_stopped"),
+                "peak_vram_mb": s.get("peak_vram_mb"),
+                "mean_epoch_sec": s.get("mean_epoch_sec"),
+                "elapsed_sec": s.get("elapsed_sec"),
+                "hf_prefix": s.get("hf_prefix"),
+                "hf_backup": s.get("hf_backup"),
+                "test_ece_before_state133": (fe.get("test_ece_before") or {}).get("state_133"),
+                "test_ece_after_state133": (fe.get("test_ece_after") or {}).get("state_133"),
+                "power5_to_maj_rate": cm_comp["power5_to_maj_rate"],
+            }
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        score_keys = ("root", "majmin", "mirex", "triads", "sevenths", "spurious_changes_per_min")
+
+        # Sub-Experiment A: Causal Window Ablation (W=32, L_a=2 across all 4 causal windows)
+        win_order = ("asym_dual_hann", "sym_hann", "causal_gammatone", "hybrid_asym_vqt")
+        window_rows: list[dict[str, Any]] = []
+        window_summary: dict[str, Any] = {}
+        for win in win_order:
+            folds_d = per_variant.get((win, 32, 2), {})
+            if not folds_d:
+                continue
+            gd_ms = window_group_delay_ms(win)
+            lat_lv2 = algorithmic_latency_ms(win, 2, 2)
+            f00 = folds_d.get("fold_00", {})
+            f05 = folds_d.get("fold_05", {})
+
+            def _pull(r: dict[str, Any], dec_k: str, split_k: str, metric_k: str) -> float | None:
+                d = r.get("decoders", {}).get(dec_k, {})
+                if split_k == "root_top":
+                    val = d.get(metric_k)
+                else:
+                    val = d.get(split_k, {}).get(metric_k)
+                return round(float(val), 6) if val is not None else None
+
+            hsmm_2fold = _avg_metric_dicts(
+                [r.get("decoders", {}).get("mode_b_hsmm", {}).get("comp", {}) for r in (f00, f05) if r],
+                score_keys,
+            )
+            solo_2fold = _avg_metric_dicts(
+                [r.get("decoders", {}).get("mode_b_hsmm", {}).get("solo", {}) for r in (f00, f05) if r],
+                score_keys,
+            )
+            lv2_2fold = _avg_metric_dicts(
+                [r.get("decoders", {}).get("live_lv2", {}).get("comp", {}) for r in (f00, f05) if r],
+                score_keys,
+            )
+            p3_hsmm_2fold = _avg_metric_dicts(
+                [r.get("p3_decoders", {}).get("mode_b_hsmm", {}) for r in (f00, f05) if r],
+                ("root", "majmin", "mirex", "triads", "sevenths", "spurious_changes_reduction_vs_raw"),
+            )
+            p5_sup = sum(int(r.get("cm_comp_mode_b", {}).get("power5_support_frames", 0)) for r in (f00, f05) if r)
+            p5_maj = sum(int(r.get("cm_comp_mode_b", {}).get("power5_to_maj_frames", 0)) for r in (f00, f05) if r)
+            p5_rate = round(float(p5_maj / p5_sup) if p5_sup > 0 else 0.0, 6)
+
+            f1_keys = tuple(f00.get("cm_comp_mode_b", {}).get("per_class_f1", {}).keys())
+            mean_f1 = _avg_metric_dicts(
+                [r.get("cm_comp_mode_b", {}).get("per_class_f1", {}) for r in (f00, f05) if r],
+                f1_keys,
+            )
+            window_summary[win] = {
+                "window_name": win,
+                "window_len": 32,
+                "lookahead": 2,
+                "group_delay_ms": gd_ms,
+                "live_lv2_latency_ms": lat_lv2,
+                "fold_00_hsmm_comp": f00.get("decoders", {}).get("mode_b_hsmm", {}).get("comp"),
+                "fold_05_hsmm_comp": f05.get("decoders", {}).get("mode_b_hsmm", {}).get("comp"),
+                "mean_2fold_hsmm_comp": hsmm_2fold,
+                "mean_2fold_hsmm_solo": solo_2fold,
+                "mean_2fold_live_lv2_comp": lv2_2fold,
+                "mean_2fold_p3_hsmm": p3_hsmm_2fold,
+                "power5_to_maj_rate_pooled": p5_rate,
+                "fold_00_power5_to_maj_rate": f00.get("cm_comp_mode_b", {}).get("power5_to_maj_rate"),
+                "fold_05_power5_to_maj_rate": f05.get("cm_comp_mode_b", {}).get("power5_to_maj_rate"),
+                "mean_2fold_per_class_f1": mean_f1,
+            }
+            window_rows.append(
+                {
+                    "window_name": win,
+                    "window_len": 32,
+                    "lookahead": 2,
+                    "group_delay_ms": gd_ms,
+                    "live_lv2_latency_ms": lat_lv2,
+                    "f00_hsmm_root": _pull(f00, "mode_b_hsmm", "comp", "root"),
+                    "f00_hsmm_majmin": _pull(f00, "mode_b_hsmm", "comp", "majmin"),
+                    "f00_hsmm_mirex": _pull(f00, "mode_b_hsmm", "comp", "mirex"),
+                    "f00_hsmm_triads": _pull(f00, "mode_b_hsmm", "comp", "triads"),
+                    "f00_hsmm_sevenths": _pull(f00, "mode_b_hsmm", "comp", "sevenths"),
+                    "f05_hsmm_root": _pull(f05, "mode_b_hsmm", "comp", "root"),
+                    "f05_hsmm_majmin": _pull(f05, "mode_b_hsmm", "comp", "majmin"),
+                    "f05_hsmm_mirex": _pull(f05, "mode_b_hsmm", "comp", "mirex"),
+                    "f05_hsmm_triads": _pull(f05, "mode_b_hsmm", "comp", "triads"),
+                    "f05_hsmm_sevenths": _pull(f05, "mode_b_hsmm", "comp", "sevenths"),
+                    "mean_hsmm_root": hsmm_2fold.get("root"),
+                    "mean_hsmm_majmin": hsmm_2fold.get("majmin"),
+                    "mean_hsmm_mirex": hsmm_2fold.get("mirex"),
+                    "mean_hsmm_triads": hsmm_2fold.get("triads"),
+                    "mean_hsmm_sevenths": hsmm_2fold.get("sevenths"),
+                    "mean_live_lv2_majmin": lv2_2fold.get("majmin"),
+                    "mean_hsmm_solo_majmin": solo_2fold.get("majmin"),
+                    "mean_p3_hsmm_majmin": p3_hsmm_2fold.get("majmin"),
+                    "power5_to_maj_rate_pooled": p5_rate,
+                }
+            )
+
+        # Sub-Experiment B: Full Pareto Grid across all (window_name, W, L_a) x {mode_a_raw, live_lv0..8, mode_b_hsmm}
+        variant_order = [
+            ("asym_dual_hann", 32, 1),
+            ("asym_dual_hann", 32, 2),
+            ("asym_dual_hann", 44, 2),
+            ("asym_dual_hann", 44, 3),
+            ("sym_hann", 32, 2),
+            ("causal_gammatone", 32, 2),
+            ("hybrid_asym_vqt", 32, 2),
+        ]
+        decoder_specs: list[tuple[str, int | None]] = [
+            ("mode_a_raw", 0),
+            ("live_lv0", 0),
+            ("live_lv1", 1),
+            ("live_lv2", 2),
+            ("live_lv4", 4),
+            ("live_lv8", 8),
+            ("mode_b_hsmm", None),
+        ]
+        pareto_rows: list[dict[str, Any]] = []
+        for win, wlen, la in variant_order:
+            folds_d = per_variant.get((win, wlen, la), {})
+            if not folds_d:
+                continue
+            gd_ms = window_group_delay_ms(win)
+            la_ms = round(la * HOP_MS, 2)
+            f00 = folds_d.get("fold_00", {})
+            f05 = folds_d.get("fold_05", {})
+            p5_sup = sum(int(r.get("cm_comp_mode_b", {}).get("power5_support_frames", 0)) for r in (f00, f05) if r)
+            p5_maj = sum(int(r.get("cm_comp_mode_b", {}).get("power5_to_maj_frames", 0)) for r in (f00, f05) if r)
+            p5_rate = round(float(p5_maj / p5_sup) if p5_sup > 0 else 0.0, 6)
+
+            for dec_k, lv in decoder_specs:
+                comp_list = [r.get("decoders", {}).get(dec_k, {}).get("comp", {}) for r in (f00, f05) if r]
+                if not any(comp_list):
+                    continue
+                mean_comp = _avg_metric_dicts([c for c in comp_list if c], score_keys)
+                frag_vals = [
+                    float(r["decoders"][dec_k]["fragmentation_reduction_comp"])
+                    for r in (f00, f05)
+                    if r and r.get("decoders", {}).get(dec_k, {}).get("fragmentation_reduction_comp") is not None
+                ]
+                mean_frag = round(sum(frag_vals) / len(frag_vals), 6) if frag_vals else (0.0 if dec_k == "mode_a_raw" else None)
+                p3_list = [r.get("p3_decoders", {}).get(dec_k, {}) for r in (f00, f05) if r]
+                mean_p3 = _avg_metric_dicts([p for p in p3_list if p], ("root", "majmin", "mirex", "triads", "sevenths"))
+                lv_ms = round(float(lv) * HOP_MS, 2) if lv is not None else None
+                tot_lat_ms = algorithmic_latency_ms(win, la, lv) if lv is not None else None
+
+                f00_c = f00.get("decoders", {}).get(dec_k, {}).get("comp", {}) if f00 else {}
+                f05_c = f05.get("decoders", {}).get(dec_k, {}).get("comp", {}) if f05 else {}
+                pareto_rows.append(
+                    {
+                        "window_name": win,
+                        "window_len": wlen,
+                        "lookahead": la,
+                        "decoder": dec_k,
+                        "viterbi_lag": lv if lv is not None else "offline",
+                        "group_delay_ms": gd_ms,
+                        "lookahead_ms": la_ms,
+                        "viterbi_lag_ms": lv_ms if lv_ms is not None else "offline",
+                        "algorithmic_latency_ms": tot_lat_ms if tot_lat_ms is not None else "offline",
+                        "f00_comp_majmin": f00_c.get("majmin"),
+                        "f05_comp_majmin": f05_c.get("majmin"),
+                        "mean_comp_root": mean_comp.get("root"),
+                        "mean_comp_majmin": mean_comp.get("majmin"),
+                        "mean_comp_mirex": mean_comp.get("mirex"),
+                        "mean_comp_triads": mean_comp.get("triads"),
+                        "mean_comp_sevenths": mean_comp.get("sevenths"),
+                        "mean_comp_spur_per_min": mean_comp.get("spurious_changes_per_min"),
+                        "mean_comp_frag_reduction": mean_frag,
+                        "mean_p3_majmin": mean_p3.get("majmin"),
+                        "power5_to_maj_rate_pooled": p5_rate,
+                        "is_realtime": lv is not None,
+                    }
+                )
+
+        # Compute non-dominated Pareto front among real-time (latency_ms, mean_comp_majmin) points
+        rt_rows = [r for r in pareto_rows if r["is_realtime"] and r.get("mean_comp_majmin") is not None]
+        for r in pareto_rows:
+            if not r["is_realtime"] or r.get("mean_comp_majmin") is None:
+                r["is_pareto_optimal_majmin"] = False
+                continue
+            lat_i = float(r["algorithmic_latency_ms"])
+            acc_i = float(r["mean_comp_majmin"])
+            dominated = any(
+                (float(o["algorithmic_latency_ms"]) <= lat_i and float(o["mean_comp_majmin"]) >= acc_i)
+                and (float(o["algorithmic_latency_ms"]) < lat_i or float(o["mean_comp_majmin"]) > acc_i)
+                for o in rt_rows
+            )
+            r["is_pareto_optimal_majmin"] = not dominated
+
+        best_win = max(
+            window_summary.values(),
+            key=lambda w: (
+                float(w["mean_2fold_hsmm_comp"].get("majmin", 0.0)),
+                float(w["mean_2fold_hsmm_comp"].get("triads", 0.0)),
+                -float(w["group_delay_ms"]),
+            ),
+        )["window_name"]
+
+        asym_variants = [
+            (wlen, la)
+            for (wname, wlen, la) in per_variant
+            if wname == "asym_dual_hann"
+        ]
+        best_w_la = max(
+            asym_variants,
+            key=lambda wl: (
+                float(
+                    _avg_metric_dicts(
+                        [per_variant[("asym_dual_hann", wl[0], wl[1])][f]["decoders"]["mode_b_hsmm"]["comp"] for f in ("fold_00", "fold_05") if f in per_variant[("asym_dual_hann", wl[0], wl[1])]],
+                        ("majmin", "triads"),
+                    ).get("majmin", 0.0)
+                ),
+                float(
+                    _avg_metric_dicts(
+                        [per_variant[("asym_dual_hann", wl[0], wl[1])][f]["decoders"]["mode_b_hsmm"]["comp"] for f in ("fold_00", "fold_05") if f in per_variant[("asym_dual_hann", wl[0], wl[1])]],
+                        ("majmin", "triads"),
+                    ).get("triads", 0.0)
+                ),
+            ),
+        )
+
+        # Write strictly 3 lightweight report files
+        win_csv = out_dir / "phase04b2_window_ablation.csv"
+        if window_rows:
+            w_cols = list(window_rows[0].keys())
+            with win_csv.open("w", newline="", encoding="utf-8") as fh:
+                wr = csv.DictWriter(fh, fieldnames=w_cols)
+                wr.writeheader()
+                wr.writerows(window_rows)
+
+        pareto_csv = out_dir / "phase04b2_pareto_grid.csv"
+        if pareto_rows:
+            p_cols = list(pareto_rows[0].keys())
+            with pareto_csv.open("w", newline="", encoding="utf-8") as fh:
+                pr = csv.DictWriter(fh, fieldnames=p_cols)
+                pr.writeheader()
+                pr.writerows(pareto_rows)
+
+        summary_obj = {
+            "schema_version": "1.2.0",
+            "stage": "04B2_WINDOW_AND_PARETO_ABLATION",
+            "git_commit": (bundle_dir / "git_commit.txt").read_text(encoding="utf-8").strip(),
+            "hardware": {
+                "cuda_device_count": n_gpus,
+                "gpu_names": gpu_names,
+                "parallel_t4x2_active": n_gpus >= 2,
+                "torch_version": str(torch.__version__),
+                "cuda_version": str(torch.version.cuda),
+            },
+            "hf_guard": hf_guard_info,
+            "locked_config": {
+                "track": "B",
+                "synth_loss_weight": 0.5,
+                "batch_size": 256,
+                "lr": 1.5e-3,
+                "frame_stride": 2,
+                "random_stride_phase": True,
+                "gpu_augment": True,
+                "num_workers": 0,
+                "live_lags": list(live_lags_04b2),
+                "folds": ["fold_00", "fold_05"],
+            },
+            "wall_sec_total": round(wall_sec, 2),
+            "wall_hours_total": round(wall_sec / 3600.0, 4),
+            "per_run_telemetry": per_run_tel,
+            "window_ablation": window_summary,
+            "pareto_grid": pareto_rows,
+            "recommendations": {
+                "winner_window_by_2fold_hsmm": best_win,
+                "winner_asym_w_la_by_2fold_hsmm": {"window_len": best_w_la[0], "lookahead": best_w_la[1]},
+                "pareto_optimal_realtime_points": [
+                    {
+                        "window_name": r["window_name"],
+                        "window_len": r["window_len"],
+                        "lookahead": r["lookahead"],
+                        "viterbi_lag": r["viterbi_lag"],
+                        "algorithmic_latency_ms": r["algorithmic_latency_ms"],
+                        "mean_comp_majmin": r["mean_comp_majmin"],
+                        "mean_comp_triads": r["mean_comp_triads"],
+                    }
+                    for r in pareto_rows
+                    if r.get("is_pareto_optimal_majmin")
+                ],
+            },
+        }
+        (out_dir / "phase04b2_ablation_summary.json").write_text(
+            json.dumps(summary_obj, indent=2) + "\n", encoding="utf-8"
+        )
+        print(
+            json.dumps(
+                {
+                    "stage": "04B2_WINDOW_AND_PARETO_ABLATION",
+                    "wall_hours": summary_obj["wall_hours_total"],
+                    "winner_window": best_win,
+                    "winner_asym_w_la": best_w_la,
+                    "pareto_points": len(pareto_rows),
+                },
+                indent=2,
+            ),
+            flush=True,
+        )
+        return summary_obj
+    finally:
+        shutil.rmtree(active_work, ignore_errors=True)
+        shutil.rmtree(Path(tempfile.gettempdir()) / "fretcraft_work", ignore_errors=True)
+
+
 def build_configs_for_mode(mode: str) -> list[TrainConfig]:
     from train.trainer import TrainConfig
 
@@ -962,6 +1477,59 @@ def build_configs_for_mode(mode: str) -> list[TrainConfig]:
                 seed=42,
             )
             for rid, proto, fid in pair_specs
+        ]
+    if m == "04B2_WINDOW_AND_PARETO_ABLATION":
+        pair_specs = [
+            # Sub-Experiment A: 3 remaining causal windows at W=32, L_a=2 (asym_dual_hann reused from 04B-1)
+            ("win_sym_hann_w32_la2_fold00", "sym_hann", 32, 2, "fold_00"),
+            ("win_sym_hann_w32_la2_fold05", "sym_hann", 32, 2, "fold_05"),
+            ("win_causal_gammatone_w32_la2_fold00", "causal_gammatone", 32, 2, "fold_00"),
+            ("win_causal_gammatone_w32_la2_fold05", "causal_gammatone", 32, 2, "fold_05"),
+            ("win_hybrid_asym_vqt_w32_la2_fold00", "hybrid_asym_vqt", 32, 2, "fold_00"),
+            ("win_hybrid_asym_vqt_w32_la2_fold05", "hybrid_asym_vqt", 32, 2, "fold_05"),
+            # Sub-Experiment B: Context & lookahead Pareto grid on asym_dual_hann
+            ("pareto_asym_w32_la1_fold00", "asym_dual_hann", 32, 1, "fold_00"),
+            ("pareto_asym_w32_la1_fold05", "asym_dual_hann", 32, 1, "fold_05"),
+            ("pareto_asym_w44_la2_fold00", "asym_dual_hann", 44, 2, "fold_00"),
+            ("pareto_asym_w44_la2_fold05", "asym_dual_hann", 44, 2, "fold_05"),
+            ("pareto_asym_w44_la3_fold00", "asym_dual_hann", 44, 3, "fold_00"),
+            ("pareto_asym_w44_la3_fold05", "asym_dual_hann", 44, 3, "fold_05"),
+        ]
+        return [
+            TrainConfig(
+                run_id=rid,
+                track="B",
+                window_name=win,
+                window_len=wlen,
+                lookahead=la,
+                protocol="P1_LOPO",
+                fold_id=fid,
+                epochs=30,
+                warmup_epochs=3,
+                early_stopping_patience=7,
+                batch_size=256,
+                lr=1.5e-3,
+                weight_decay=1e-4,
+                synth_loss_weight=0.5,
+                include_synth=True,
+                include_guitar_techs_masked=False,
+                augment_train=True,
+                gpu_augment=True,
+                preload_ram=True,
+                frame_stride=2,
+                random_stride_phase=True,
+                num_workers=0,
+                eval_batch_size=512,
+                safe_stop_minutes=675.0,
+                live_lags=(0, 1, 2, 4, 8),
+                hf_repo_id=HF_CHECKPOINT_REPO,
+                hf_run_prefix=f"phase04b2_ablations/{rid}",
+                enable_hf_backup=True,
+                run_final_full_eval=True,
+                keep_local_weights=False,
+                seed=42,
+            )
+            for rid, win, wlen, la, fid in pair_specs
         ]
     if m == "04_TRAIN_TRACK_B":
         return [
@@ -1052,6 +1620,15 @@ def main() -> None:
         return
     if mode_u == "04B1_TRACKB_6FOLD_AND_P2":
         run_04b1_trackb_6fold_and_p2(
+            bundle_dir=args.bundle_dir,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            out_dir=args.out_dir,
+            hf_guard_info=hf_guard_info,
+        )
+        return
+    if mode_u == "04B2_WINDOW_AND_PARETO_ABLATION":
+        run_04b2_window_and_pareto_ablation(
             bundle_dir=args.bundle_dir,
             shards_dir=shards_dir,
             labels_dir=labels_dir,
