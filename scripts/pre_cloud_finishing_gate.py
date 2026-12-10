@@ -18,6 +18,7 @@ import argparse
 import ast
 import inspect
 import json
+import os
 import py_compile
 import re
 import shutil
@@ -125,7 +126,41 @@ def check_4_cloud_container_hazards() -> None:
     if re.search(r"kernels['\",\s]+push", bcb_txt):
         raise RuntimeError("build_code_bundle.py must NEVER call `kaggle kernels push` (wipes Web UI HF_TOKEN)!")
 
-    print("[GATE 4/6 PASS] Multi-GPU & Linux container hazard checks passed (0 workers, cache invalidation, HF retry, no CLI kernel push).")
+    # Enforce canonical package imports across active training/evaluation runtime modules
+    # (prevents ModuleNotFoundError when runner_entry.py runs with PYTHONPATH=<bundle_dir> only)
+    bare_stems = {
+        "audit_gate", "decoder_priors", "shard_dataset", "fretcraft_net",
+        "kd_loss", "trainer", "dispatch_gpu", "pcp_baseline",
+        "synth_cleanroom", "btc_teacher", "generate_paper_figures",
+    }
+    runtime_files = [
+        ROOT / "train" / "kaggle" / "dispatch_gpu.py",
+        ROOT / "train" / "trainer.py",
+    ]
+    for sub in ("data", "models", "distill", "eval"):
+        sub_dir = ROOT / "train" / sub
+        if sub_dir.exists():
+            runtime_files.extend(
+                sorted(p for p in sub_dir.rglob("*.py") if "__pycache__" not in p.parts)
+            )
+    bare_hits: list[str] = []
+    for rf in runtime_files:
+        tree = ast.parse(rf.read_text(encoding="utf-8"), filename=str(rf))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.split(".")[0] in bare_stems:
+                        bare_hits.append(f"{rf.relative_to(ROOT)}:{node.lineno}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                if node.module.split(".")[0] in bare_stems:
+                    bare_hits.append(f"{rf.relative_to(ROOT)}:{node.lineno}: from {node.module} import ...")
+    if bare_hits:
+        raise RuntimeError(
+            "Bare local module imports detected in train runtime (must use canonical `train.*` / `python.*`):\n  "
+            + "\n  ".join(bare_hits)
+        )
+
+    print("[GATE 4/6 PASS] Multi-GPU, canonical-import, & Linux container hazard checks passed (0 workers, cache invalidation, HF retry, no CLI kernel push).")
 
 
 def check_5_two_subprocess_e2e_simulation() -> None:
@@ -183,31 +218,49 @@ def check_5_two_subprocess_e2e_simulation() -> None:
         assert set(report["runs"].keys()) == {"fold_00_sw1.0", "fold_00_sw0.5"}
         assert report["winner_run_id"] in {"fold_00_sw1.0", "fold_00_sw0.5"}
 
-        # Also validate 04B1_TRACKB_6FOLD_AND_P2 2-subprocess parallel pairs + fold_00 reeval + P3 chord_label fix
+        # Also validate 04B1_TRACKB_6FOLD_AND_P2 in a FRESH isolated child subprocess
+        # with PYTHONPATH=<ROOT> only (exact mirror of Kaggle runner_entry.py env)
         from tests.test_phase04b1_trackb import _build_synthetic_04b1_bundle
-        from train.kaggle.dispatch_gpu import run_04b1_trackb_6fold_and_p2
 
         b4 = _build_synthetic_04b1_bundle(tp / "b4_sim")
         out_4b1 = tp / "kaggle_working_04b1"
-        sum_4b1 = run_04b1_trackb_6fold_and_p2(
-            bundle_dir=b4["bundle_dir"],
-            shards_dir=b4["shards_dir"],
-            labels_dir=b4["labels_dir"],
-            out_dir=out_4b1,
-            hf_guard_info={"blocked": False, "hf_user": "dryrun_gate", "hf_role": "write"},
-            work_root=tp / "work_04b1",
-            config_overrides={
-                "epochs": 1,
-                "warmup_epochs": 1,
-                "batch_size": 16,
-                "eval_batch_size": 32,
-                "max_steps_per_epoch": 2,
-                "enable_hf_backup": False,
-                "synthetic_dry_run": True,
-            },
-            fold0_local_ckpt_dir=b4["fold0_ckpt_dir"],
-            force_parallel_subprocesses=True,
+        work_4b1 = tp / "work_04b1"
+        child_script = (
+            "import json, os, sys; from pathlib import Path\n"
+            "from train.kaggle.dispatch_gpu import run_04b1_trackb_6fold_and_p2\n"
+            "assert str(Path(os.environ['PYTHONPATH']) / 'train' / 'eval') not in sys.path\n"
+            "sum_4b1 = run_04b1_trackb_6fold_and_p2(\n"
+            f"    bundle_dir=Path({str(b4['bundle_dir'])!r}),\n"
+            f"    shards_dir=Path({str(b4['shards_dir'])!r}),\n"
+            f"    labels_dir=Path({str(b4['labels_dir'])!r}),\n"
+            f"    out_dir=Path({str(out_4b1)!r}),\n"
+            "    hf_guard_info={'blocked': False, 'hf_user': 'dryrun_gate', 'hf_role': 'write'},\n"
+            f"    work_root=Path({str(work_4b1)!r}),\n"
+            "    config_overrides={\n"
+            "        'epochs': 1, 'warmup_epochs': 1, 'batch_size': 16, 'eval_batch_size': 32,\n"
+            "        'max_steps_per_epoch': 2, 'enable_hf_backup': False, 'synthetic_dry_run': True,\n"
+            "    },\n"
+            f"    fold0_local_ckpt_dir=Path({str(b4['fold0_ckpt_dir'])!r}),\n"
+            "    force_parallel_subprocesses=True,\n"
+            ")\n"
+            "assert len(sum_4b1['p1_lopo_6fold']['mode_b_hsmm']['per_fold']) == 6\n"
+            "assert sum_4b1['p3_zero_shot']['p1_6fold_mean_std']['mode_b_hsmm']['mean']['eval_duration_sec'] > 0.0\n"
         )
+        clean_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        clean_env["PYTHONPATH"] = str(ROOT)
+        proc_4b1 = subprocess.run(
+            [sys.executable, "-c", child_script],
+            cwd=str(tp),
+            env=clean_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_4b1.returncode != 0:
+            raise RuntimeError(
+                f"Isolated clean-PYTHONPATH 04B1 subprocess failed (rc={proc_4b1.returncode}):\n"
+                f"STDOUT:\n{proc_4b1.stdout}\nSTDERR:\n{proc_4b1.stderr}"
+            )
         exp_4b1 = {
             "phase04b1_trackb_summary.json",
             "phase04b1_trackb_p1_table.csv",
@@ -218,8 +271,7 @@ def check_5_two_subprocess_e2e_simulation() -> None:
             raise RuntimeError(f"Unexpected 04B1 artifacts: got {act_4b1}, expected {exp_4b1}")
         if any(out_4b1.rglob("*.safetensors")) or any(out_4b1.rglob("*.pt")):
             raise RuntimeError("Found prohibited model weights inside 04B1 /kaggle/working simulation output!")
-        assert len(sum_4b1["p1_lopo_6fold"]["mode_b_hsmm"]["per_fold"]) == 6
-    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 dispatcher simulations (04A & 04B1) completed cleanly (0 weights leaked).")
+    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A & 04B1) completed cleanly (0 weights leaked).")
 
 
 def check_6_bundle_dry_run() -> None:

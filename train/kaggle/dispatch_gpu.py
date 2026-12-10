@@ -566,7 +566,7 @@ def run_04b1_trackb_6fold_and_p2(
     import dataclasses
     import numpy as np
     import torch
-    from audit_gate import aggregate_track_scores, evaluate_p1_lopo
+    from train.eval.audit_gate import aggregate_track_scores, evaluate_p1_lopo
     from train.trainer import (
         TrainConfig,
         compute_quality_confusion_summary,
@@ -664,9 +664,13 @@ def run_04b1_trackb_6fold_and_p2(
                     )
         epoch_csv_path = out_dir / "phase04b1_trackb_epoch_metrics.csv"
         if epoch_rows:
-            cols = list(epoch_rows[0].keys())
+            cols: list[str] = []
+            for r in epoch_rows:
+                for k in r.keys():
+                    if k not in cols:
+                        cols.append(k)
             with epoch_csv_path.open("w", newline="", encoding="utf-8") as fh:
-                w = csv.DictWriter(fh, fieldnames=cols)
+                w = csv.DictWriter(fh, fieldnames=cols, restval="")
                 w.writeheader()
                 w.writerows(epoch_rows)
 

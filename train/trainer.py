@@ -37,10 +37,8 @@ from torch.utils.data import DataLoader
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-if str(ROOT / "train" / "eval") not in sys.path:
-    sys.path.insert(0, str(ROOT / "train" / "eval"))
 
-from audit_gate import (  # noqa: E402
+from train.eval.audit_gate import (  # noqa: E402
     QUALITY_NAMES_12,
     evaluate_p1_lopo,
     evaluate_track,
@@ -560,7 +558,7 @@ def evaluate_split_full_decoders(
     split_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluates Mode A (Raw Argmax), Live Viterbi (`L_v=1,2,4`), and Mode B (HSMM) in a single GPU pass."""
-    from audit_gate import aggregate_track_scores
+    from train.eval.audit_gate import aggregate_track_scores
 
     model.eval()
     mode_keys = ["mode_a_raw"] + [f"live_lv{int(lv)}" for lv in live_lags] + (["mode_b_hsmm"] if hsmm is not None else [])
