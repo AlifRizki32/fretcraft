@@ -300,24 +300,28 @@ def generate_fig2(
     plt.subplots_adjust(wspace=0.26)
 
     max_ep = 1
+    max_loss = 0.0
     for idx, rid in enumerate(run_order):
         rows = by_run[rid]
         eps = [r["epoch"] for r in rows]
         max_ep = max(max_ep, max(eps))
+        max_loss = max(max_loss, max(r["train_loss"] for r in rows), max(r["val_loss"] for r in rows))
         col = palette[idx % len(palette)]
         ls = "--" if rid.startswith("p2_") else "-"
         lw = 1.9 if rid.startswith("p2_") else 1.5
         lbl = "P2 LPO" if rid.startswith("p2_") else rid.replace("_", " ").title()
 
         ax1.plot(eps, [r["train_loss"] for r in rows], color=col, linestyle=ls, linewidth=lw, alpha=0.88, label=f"{lbl} (train)")
-        ax1.plot(eps, [r["val_loss"] for r in rows], color=col, linestyle=":", linewidth=1.1, alpha=0.55)
+        ax1.plot(eps, [r["val_loss"] for r in rows], color=col, linestyle=":", linewidth=1.2, alpha=0.65)
         ax2.plot(eps, [r["val_comp_majmin"] for r in rows], color=col, linestyle=ls, linewidth=lw, marker="o", markersize=2.6, label=lbl)
 
+    ax1.plot([], [], color="#555555", linestyle=":", linewidth=1.3, label="Val loss (dotted)")
     ax1.set_title("(a) Training & Validation Loss Curves (Track B Cleanroom)")
     ax1.set_xlabel("Epoch")
     ax1.set_ylabel("Multi-Task Loss")
+    ax1.set_ylim(bottom=1.0, top=max(max_loss * 1.24, max_loss + 1.1))
     ax1.grid(True, linestyle="--", alpha=0.32)
-    ax1.legend(loc="upper right", fontsize=7.5, ncol=2, frameon=True, facecolor="white")
+    ax1.legend(loc="upper right", fontsize=7.4, ncol=2, frameon=True, facecolor="white", framealpha=0.95)
 
     ax2.axhline(82.0, color="#009E73", linestyle="-.", linewidth=1.4, label="Locked P1 Gate (82.0%)")
     ax2.axhline(pcp_hsmm_pct, color="#D55E00", linestyle="--", linewidth=1.4, label=f"PCP+HSMM P1 ({pcp_hsmm_pct:.1f}%)")
@@ -325,13 +329,13 @@ def generate_fig2(
     if p1_test_mean_pct is not None:
         ax2.axhline(p1_test_mean_pct, color="#000000", linestyle="-", linewidth=1.2, alpha=0.65, label=f"P1 Test Mean ({p1_test_mean_pct:.1f}%)")
 
-    ax2.set_title("(b) Validation `comp` MajMin vs. Classical PCP Baselines")
+    ax2.set_title("(b) Validation comp MajMin vs. Classical PCP Baselines")
     ax2.set_xlabel("Epoch")
     ax2.set_ylabel("MajMin Accuracy (%)")
     ax2.set_xlim(0.5, max_ep + 0.8)
     ax2.set_ylim(0.0, 100.0)
     ax2.grid(True, linestyle="--", alpha=0.32)
-    ax2.legend(loc="lower right", fontsize=7.3, ncol=2, frameon=True, facecolor="white")
+    ax2.legend(loc="center right", bbox_to_anchor=(0.99, 0.44), fontsize=7.3, ncol=2, frameon=True, facecolor="white", framealpha=0.95)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     png_path = out_dir / "fig2_training_convergence.png"
@@ -386,7 +390,7 @@ def generate_fig3(
     ax_hm.set_yticklabels(labels, fontsize=8.5)
     ax_hm.set_xlabel("Predicted Quality (Mode B Factored HSMM)")
     ax_hm.set_ylabel("Reference Quality (GuitarSet P1 comp)")
-    ax_hm.set_title("(a) 12-Quality Normalized Confusion Matrix (P1 6-Fold `comp`)")
+    ax_hm.set_title("(a) 12-Quality Normalized Confusion Matrix (P1 6-Fold comp)")
 
     # Right panel: Per-Class F1 & Support frames
     y_idx = np.arange(n_cls)
@@ -395,13 +399,24 @@ def generate_fig3(
     bar_cols = ["#0072B2" if s > 0 else "#BBBBBB" for s in supps]
     ax_f1.barh(y_idx, f1_vals, color=bar_cols, edgecolor="#222222", linewidth=0.5, height=0.68)
     ax_f1.invert_yaxis()
+    ax_f1.axvline(macro_f1, color="#D55E00", linestyle="--", linewidth=1.3, zorder=1, label=f"Macro F1: {macro_f1:.1f}%")
+    ax_f1.axvline(weighted_f1, color="#009E73", linestyle="-.", linewidth=1.3, zorder=1, label=f"Weighted F1: {weighted_f1:.1f}%")
     for i, (f1v, sp) in enumerate(zip(f1_vals, supps)):
-        ax_f1.text(min(f1v + 1.5, 99.0), i, f"{f1v:.1f}% (n={sp:,})", va="center", ha="left", fontsize=7.3, color="#111111")
-    ax_f1.axvline(macro_f1, color="#D55E00", linestyle="--", linewidth=1.3, label=f"Macro F1: {macro_f1:.1f}%")
-    ax_f1.axvline(weighted_f1, color="#009E73", linestyle="-.", linewidth=1.3, label=f"Weighted F1: {weighted_f1:.1f}%")
+        ax_f1.text(
+            min(f1v + 1.5, 99.0),
+            i,
+            f"{f1v:.1f}% (n={sp:,})",
+            va="center",
+            ha="left",
+            fontsize=7.3,
+            color="#111111",
+            zorder=3,
+            bbox=dict(facecolor="white", alpha=0.85, edgecolor="none", pad=0.6),
+        )
     ax_f1.set_yticks(y_idx)
     ax_f1.set_yticklabels(labels, fontsize=8.5)
     ax_f1.set_xlim(0.0, 128.0)
+    ax_f1.set_xticks([0, 20, 40, 60, 80, 100])
     ax_f1.set_xlabel("Per-Class F1 Score (%)")
     ax_f1.grid(axis="x", linestyle="--", alpha=0.32)
     ax_f1.spines["top"].set_visible(False)
