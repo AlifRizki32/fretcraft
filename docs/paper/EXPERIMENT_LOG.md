@@ -88,3 +88,23 @@
 - **Analisis Matriks Konfusi 12 Kualitas & Visualisasi** ([`fig2_training_convergence.png`](figures/fig2_training_convergence.png), [`fig3_quality_confusion_matrix.png`](figures/fig3_quality_confusion_matrix.png)):
   - Dari `118.002` frame uji P1 `comp`: akurasi frame `69,65%`, `Weighted F1 = 67,61%`, `Macro F1 = 46,29%`. Kelas mayoritas tinggi (`maj` F1 `79,3%`, `min` `71,9%`, `7` `71,3%`, `hdim7` `70,2%`, `maj7` `67,0%`, `min7` `60,3%`), sedangkan kualitas jarang/power-chord cenderung tertarik ke `maj` atau `7` (`5 -> maj` `58,6%` / `6.850` frame; `maj7 -> maj` `19,0%`; `min7 -> maj` `19,0%`; `sus2 -> maj` `32,9%`; `dim -> 7` `62,6%`, `aug -> 7` `82,2%` dengan dukungan nyata kecil `n = 174` dan `348`).
 
+## Tahap 04B-2 — Diagnostik Forensik `fold_02`/`fold_05`, Ablasi 4 Jendela Kausal, & Grid Pareto `(W, L_a, L_v)` (`04B2_WINDOW_AND_PARETO_ABLATION`)
+- **Tanggal**: `2026-12-11`
+- **Artefak & Hardware Aktual** ([`phase04b1_player_diagnostics.json`](03_eval_reports/phase04b1_player_diagnostics.json), [`phase04b2_ablation_summary.json`](04_ablation_and_onnx/phase04b2_ablation_summary.json), [`phase04b2_window_ablation.csv`](04_ablation_and_onnx/phase04b2_window_ablation.csv), [`phase04b2_pareto_grid.csv`](04_ablation_and_onnx/phase04b2_pareto_grid.csv)):
+  - Bundle commit `ba80b53`, **2× Tesla T4 paralel aktif** (`torch 2.11.0+cu130`, `CUDA 13.0`): *re-eval* `baseline_asym_w32_la2_{fold_00,fold_05}` dari `phase04b1_trackb/` + 6 pasang paralel (`12` run baru); total sesi **`22.271,43s` (`6,1865` jam sesi GPU)**, puncak VRAM **`884,06 MB`** (`W=32`) & **`1.238,19 MB`** (`W=44`).
+  - **Backup HF Private (`Jamaludinnnnm/fretcraft-checkpoints/phase04b2_ablations/`)**: **`70/70` berkas** (`14` run × `5` berkas; `safe_stopped=False` seluruhnya); **`0` byte `.safetensors`/`.bin`** lokal.
+  - **Realisasi Kuota GPU Kumulatif Minggu Ini**: `1,1896` (04A) + `0,0202` (error 72,66s) + `3,1834` (04B-1) + `6,1865` (04B-2) = **`10,5797 / 30,0` jam (`35,3%` terpakai; sisa `~19,42` jam)**.
+- **Diagnostik Forensik Variansi Pemain (`fold_02` & `fold_05`)**:
+  - **`fold_02` (`Triads 56,74%`, meski `Root 95,00%` & `MajMin 81,49%`)**: Pemain `02` memusatkan **`38,12%`** frame `5` (`64,08%` dari seluruh frame `5` GuitarSet nyata); *holdout* LOPO menghilangkan ~64% supervisi nyata kelas `5` sehingga `55,32%` frame `5` runtuh ke `maj` (*masked* pada `MajMin`, tetapi menghukum `Triads`).
+  - **`fold_05` (`MajMin 70,36%`, `Root 75,17%`)**: Tempo/progresi identik (`122,17 BPM`, `23,63 seg/m`, `5` hanya `0,84%`), namun terendah di neural maupun PCP (`18,08%`), fragmentasi HSMM tertinggi (`15,18` spur/m), `overseg` terendah (`81,19%`), `dim+aug` tertinggi (`1,2%`), F1 `min7` (`46,2%`) & `min` (`64,0%`) lemah, dan `9/30` trek `comp` `< 60% MajMin`.
+- **Ablasi 4 Jendela Kausal (`W=32, L_a=2`, Mode B HSMM `comp`, rata-rata `{fold_00, fold_05}`)**:
+  - **`hybrid_asym_vqt`** (`gd = 63,82 ms`, **PEMENANG**): `Root 82,35%`, **`MajMin 80,20%`** (`f00 86,64%`, **`f05 73,75%`** +3,39 pp), **`MIREX 79,83%`**, **`Triads 72,44%`**, **`Sevenths 73,49%`**, `Live L_v=2` `76,07%` (`249,58 ms`), P3 `MajMin 61,95%` (`Root 74,07%`), meski `5 -> maj` pada `{f00, f05}` lebih tinggi (`45,2%` vs `20,6%`).
+  - `asym_dual_hann` (`gd = 97,20 ms`): `Root 82,54%`, `MajMin 78,62%` (`f00 86,89%`, `f05 70,36%`), `Triads 71,38%`, `Sevenths 72,36%`, P3 `61,32%`, `5 -> maj 20,6%`.
+  - `causal_gammatone` (`gd = 97,20 ms`): `Root 82,29%`, `MajMin 78,56%` (`f00 84,29%`, `f05 72,83%`), `Triads 71,14%`, `Sevenths 72,53%`, P3 `56,85%`, `5 -> maj 18,3%`.
+  - `sym_hann` (`gd = 235,07 ms`): `Root 81,41%`, `MajMin 76,53%` (`f00 85,68%`, `f05 67,38%`), `Triads 69,07%`, `Sevenths 69,86%`, P3 tertinggi `63,84%`, `5 -> maj 15,1%`.
+- **Grid Pareto `(W, L_a, L_v)` (`asym_dual_hann` vs `hybrid_asym_vqt`)**:
+  - Memperbesar `asym_dual_hann` menjadi `W=44, L_a=2` menaikkan HSMM 2-fold (`78,62% -> 79,55%`, `fold_05 70,36% -> 73,00%`), tetapi VRAM naik +40% (`1.238,19 MB`), P3 turun (`61,32% -> 57,60%`), dan `L_a=3` justru turun (`79,06%`).
+  - **`hybrid_asym_vqt` (`W=32, L_a=2`)** mendominasi **5/8 titik Pareto *real-time*** (`L_v=0`: `156,70 ms -> 74,48%`, `L_v=1`: `203,14 ms -> 75,44%`, `L_v=2`: `249,58 ms -> 76,07%`, `L_v=4`: `342,46 ms -> 76,87%`, `L_v=8`: `528,22 ms -> 77,60%`) dan mengungguli seluruh varian `W=44` pada Mode B HSMM (`80,20%`) dengan VRAM tetap ringan (`884,06 MB`).
+- **Rekomendasi Tahap 04B-3**: Gunakan **`hybrid_asym_vqt` (`W=32, L_a=2`)** untuk pelatihan 6-fold Jalur A Cross-Grid KD (`BTC-ISMIR19`) & upgrade Jalur B Cleanroom (`Live` streaming `L_v=2` @ `249,58 ms` / `L_v=4` @ `342,46 ms`).
+
+
