@@ -107,4 +107,27 @@
   - **`hybrid_asym_vqt` (`W=32, L_a=2`)** mendominasi **5/8 titik Pareto *real-time*** (`L_v=0`: `156,70 ms -> 74,48%`, `L_v=1`: `203,14 ms -> 75,44%`, `L_v=2`: `249,58 ms -> 76,07%`, `L_v=4`: `342,46 ms -> 76,87%`, `L_v=8`: `528,22 ms -> 77,60%`) dan mengungguli seluruh varian `W=44` pada Mode B HSMM (`80,20%`) dengan VRAM tetap ringan (`884,06 MB`).
 - **Rekomendasi Tahap 04B-3**: Gunakan **`hybrid_asym_vqt` (`W=32, L_a=2`)** untuk pelatihan 6-fold Jalur A Cross-Grid KD (`BTC-ISMIR19`) & upgrade Jalur B Cleanroom (`Live` streaming `L_v=2` @ `249,58 ms` / `L_v=4` @ `342,46 ms`).
 
+## Tahap 04B-3 — Jalur B Cleanroom 6-Fold Penuh (`04B3_TRACKB_HYBRID_VQT_6FOLD`: `hybrid_asym_vqt`, `W=32`, `L_a=2`, `quality_weights["5"]=1.35`)
+- **Tanggal**: `2026-12-11`
+- **Konfigurasi & Hardware Aktual** ([`phase04b3_trackb_vqt_summary.json`](03_eval_reports/phase04b3_trackb_vqt_summary.json), [`phase04b3_trackb_vqt_p1_table.csv`](03_eval_reports/phase04b3_trackb_vqt_p1_table.csv), [`phase04b3_trackb_vqt_epoch_metrics.csv`](02_training_logs/phase04b3_trackb_vqt_epoch_metrics.csv)):
+  - Bundle commit `09c6fc9` (`FretCraftNetTiny` `1.169.643` param, Jalur B Cleanroom, **`hybrid_asym_vqt`**, `W=32`, `L_a=2`, `synth_loss_weight=0.5`, **`quality_class_weights={"5": 1.35}`**, `batch_size=256`, `lr=1.5e-3`, `frame_stride=2`, `random_stride_phase=True`, `gpu_augment=True`, AMP FP16).
+  - **2× Tesla T4 paralel aktif** (`torch 2.11.0+cu130`, `CUDA 13.0`): *re-eval* `fold_00` (`91,72s`) & `fold_05` (`75,32s`) dari `phase04b2_ablations/win_hybrid_asym_vqt_w32_la2_fold{00,05}` + 2,5 pasang paralel (`fold_01‖fold_02`, `fold_03‖fold_04`, `p2_lpo_fold_00`); total sesi **`11.949,15s` (`3,3192` jam sesi GPU)**, puncak VRAM **`884,06–885,56 MB`**, `safe_stopped=False` seluruh run.
+  - **Realisasi Kuota GPU Kumulatif Minggu Ini**: `1,1896` (04A) + `0,0202` (error 72,66s) + `3,1834` (04B-1) + `6,1865` (04B-2) + `3,3192` (04B-3) = **`13,8989 / 30,0` jam (`46,3%` terpakai; sisa `~16,10` jam)**.
+  - **Backup HF Private (`Jamaludinnnnm/fretcraft-checkpoints/phase04b3_trackb_vqt/`)**: **`35/35` berkas** (`7` run × `5` berkas); **`0` byte `.safetensors`/`.bin`** lokal.
+- **Hasil Resmi P1 LOPO 6-Fold Jalur B `hybrid_asym_vqt` (`mean ± std`, `fold_00..fold_05`)**:
+  - **Mode A (Raw Argmax)** `comp`: `Root = 83,46 ± 7,71%`, `MajMin = 74,33 ± 5,13%`, `MIREX = 76,00 ± 4,54%`, `Triads = 63,93 ± 7,07%`, `Sevenths = 67,09 ± 4,21%`, `Spur = 118,17/m` (`solo` `MajMin = 18,53%`; `all` `MajMin = 46,43%`).
+  - **Live Fixed-Lag Viterbi (`comp`)**:
+    * `L_v=1`: `Root = 82,84 ± 7,48%`, `MajMin = 75,21 ± 4,57%`, `MIREX = 75,30 ± 4,11%`, `Triads = 64,21 ± 7,20%`, `Sevenths = 67,91 ± 4,26%`, reduksi fragmentasi **`62,00%`**.
+    * `L_v=2`: `Root = 83,47 ± 7,48%`, `MajMin = 75,88 ± 4,49%`, `MIREX = 76,00 ± 4,10%`, `Triads = 64,81 ± 7,23%`, `Sevenths = 68,60 ± 4,17%`, reduksi fragmentasi **`63,60%`**.
+    * `L_v=4`: `Root = 84,13 ± 7,51%`, `MajMin = 76,70 ± 4,46%`, `MIREX = 76,84 ± 4,14%`, `Triads = 65,58 ± 7,29%`, `Sevenths = 69,59 ± 4,04%`, reduksi fragmentasi **`64,82%`**.
+  - **Mode B (FactoredHsmm)** `comp`: **`Root = 85,26 ± 7,12%`**, **`MajMin = 79,98 ± 4,35%`**, **`MIREX = 79,73 ± 4,06%`**, **`Triads = 68,06 ± 7,62%`**, **`Sevenths = 73,86 ± 4,34%`**, `Spur = 10,22/m` (**reduksi fragmentasi `91,36%`**). `solo`: `Root = 28,84 ± 4,15%`, `MajMin = 22,95 ± 5,43%`, `MIREX = 23,27 ± 5,09%`, `Triads = 18,11 ± 4,78%`, `Sevenths = 14,98 ± 4,88%` (reduksi frag `92,76%`). `all`: `Root = 57,05 ± 2,79%`, `MajMin = 51,47 ± 2,45%` (reduksi frag `92,34%`).
+  - **Status `audit_gate.py`**: **`2/6` PASS** (`Sevenths 73,86% >= 68%`, `FragRed 91,36% >= 40%`), sedangkan `Root` (`-0,74 pp`), `MajMin` (`-2,02 pp`), `MIREX` (`-2,27 pp`), dan `Triads` (`-9,94 pp`) semakin dekat menuju ambang sebelum distilasi Jalur A KD `BTC-ISMIR19`.
+  - **Temperature Scaling ECE (Rata-rata 6-Fold P1)**: `val state_133` `0,1010 -> 0,0623`, `test state_133` `0,1038 -> 0,0749` (`root 0,0984 -> 0,0452`, `quality 0,1639 -> 0,0868`, `bass 0,0997 -> 0,0528`).
+- **Perbandingan Head-to-Head vs Jalur B `asym_dual_hann` (04B-1), Dampak Bobot `5`, & P2/P3**:
+  - **`hybrid_asym_vqt` mengungguli `asym_dual_hann` pada seluruh metrik P1 `comp` Mode B** (`Root +0,12 pp`, `MajMin +0,32 pp`, `MIREX +0,56 pp`, `Triads +0,09 pp`, `Sevenths +0,41 pp`, `Spur/min 10,22` vs `10,85`), dengan variansi antar-pemain jauh lebih stabil (`std MajMin 4,35%` vs `5,38%`; `std all MajMin 2,45%` vs `4,25%`) serta `group_delay` **`33,38 ms` lebih cepat** (`63,82 ms` vs `97,20 ms`).
+  - **P2 LPO (`Mode B HSMM`)**: `comp` `Root = 83,31%`, `MajMin = 77,75%`, `MIREX = 77,40%`, `Triads = 70,49%`, `Sevenths = 74,33%` (`+0,98 pp` vs 04B-1), reduksi frag `88,20%`.
+  - **P3 Zero-Shot (`774` klip = `4.347,66s`, `Mode B HSMM`)**: Rata-rata 6 model P1 `Root = 70,95 ± 3,27%`, `MajMin = 61,60 ± 1,88%`, `MIREX = 63,39 ± 2,25%`, `Sevenths = 60,67 ± 1,73%`, reduksi frag `84,02 ± 0,94%` (sedangkan P2 -> P3 memberi `Root = 72,48%`, `MajMin = 63,22%`, `Sevenths = 62,91%`).
+  - **Dampak Transparan `quality_weights["5"] = 1.35`**: Pada `fold_03` (`5->maj = 6,11%`) penekanan kolaps sangat berhasil, namun pada `fold_02` (saat `64,08%` frame `5` GuitarSet nyata berada di test set) laju `5 -> maj` masih `67,99%` (`5.097/7.497`), sehingga laju `5 -> maj` agregat adalah `61,90%` (`7.242/11.699`; F1 `5 = 37,61%`) vs `58,55%` (F1 `5 = 38,41%`) pada `asym_dual_hann` (04B-1).
+
+
 
