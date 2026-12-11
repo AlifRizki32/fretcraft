@@ -395,6 +395,10 @@ class FretCraftShardDataset(Dataset):
         self._sample_weights = np.zeros(0, dtype=np.float32)
         # Optional per-clip pre-aligned soft teacher root/qual probs (registered for Track A KD)
         self.teacher_soft_targets: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._clip_by_sid: dict[str, dict[str, Any]] = {str(c["source_id"]): c for c in self.clips}
+        self._teacher_root_flat: np.ndarray | None = None
+        self._teacher_qual_flat: np.ndarray | None = None
+        self._teacher_valid_flat: np.ndarray | None = None
         self.set_epoch_stride_phase(0)
 
     def export_shared_buffers(self) -> dict[str, Any]:
@@ -480,10 +484,22 @@ class FretCraftShardDataset(Dataset):
 
     def register_teacher_targets(self, source_id: str, root_probs_13: np.ndarray, qual_probs_12: np.ndarray) -> None:
         """Attaches pre-aligned `(T_stu, 13)` & `(T_stu, 12)` Teacher probabilities for Track A."""
-        self.teacher_soft_targets[source_id] = (
-            np.asarray(root_probs_13, dtype=np.float32),
-            np.asarray(qual_probs_12, dtype=np.float32),
-        )
+        pr = np.asarray(root_probs_13, dtype=np.float32)
+        pq = np.asarray(qual_probs_12, dtype=np.float32)
+        self.teacher_soft_targets[source_id] = (pr, pq)
+        rec = self._clip_by_sid.get(str(source_id))
+        if rec is not None:
+            if self._teacher_root_flat is None:
+                tot = max(int(self.features.shape[0]), 1)
+                self._teacher_root_flat = np.full((tot, 13), np.float16(1.0 / 13.0), dtype=np.float16)
+                self._teacher_qual_flat = np.full((tot, 12), np.float16(1.0 / 12.0), dtype=np.float16)
+                self._teacher_valid_flat = np.zeros(tot, dtype=np.bool_)
+            off = int(rec["student_frame_offset"])
+            n_fr = min(int(rec["student_num_frames"]), int(pr.shape[0]), int(pq.shape[0]))
+            if n_fr > 0 and self._teacher_root_flat is not None and self._teacher_qual_flat is not None and self._teacher_valid_flat is not None:
+                self._teacher_root_flat[off : off + n_fr] = pr[:n_fr].astype(np.float16)
+                self._teacher_qual_flat[off : off + n_fr] = pq[:n_fr].astype(np.float16)
+                self._teacher_valid_flat[off : off + n_fr] = True
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -558,7 +574,8 @@ class FretCraftShardDataset(Dataset):
 
     def __getitems__(self, indices: list[int]) -> dict[str, torch.Tensor]:
         """Vectorized zero-fork batch gather from RAM (`num_workers=0`, `/dev/shm`-free)."""
-        if self.augment or self.teacher_soft_targets or not indices:
+        has_missing_flat = bool(self.teacher_soft_targets) and (self._teacher_valid_flat is None)
+        if self.augment or has_missing_flat or not indices:
             return default_collate([self[int(i)] for i in indices])
 
         idx_np = np.asarray(indices, dtype=np.int64)
@@ -588,6 +605,15 @@ class FretCraftShardDataset(Dataset):
         bnd_val = (root_b != IGNORE_INDEX).astype(np.float32)
         wgt_b = self._sample_weights[idx_np].copy()
 
+        if self._teacher_root_flat is not None and self._teacher_qual_flat is not None and self._teacher_valid_flat is not None:
+            t_r_b = np.asarray(self._teacher_root_flat[abs_tgt], dtype=np.float32)
+            t_q_b = np.asarray(self._teacher_qual_flat[abs_tgt], dtype=np.float32)
+            h_t_b = np.asarray(self._teacher_valid_flat[abs_tgt], dtype=np.float32)
+        else:
+            t_r_b = np.full((bsz, 13), 1.0 / 13.0, dtype=np.float32)
+            t_q_b = np.full((bsz, 12), 1.0 / 12.0, dtype=np.float32)
+            h_t_b = np.zeros(bsz, dtype=np.float32)
+
         return {
             "x": torch.from_numpy(x_batch),
             "root": torch.from_numpy(root_b),
@@ -597,9 +623,9 @@ class FretCraftShardDataset(Dataset):
             "boundary_valid": torch.from_numpy(bnd_val),
             "state_133": torch.from_numpy(state_b),
             "sample_weight": torch.from_numpy(wgt_b),
-            "teacher_root_probs": torch.full((bsz, 13), 1.0 / 13.0, dtype=torch.float32),
-            "teacher_qual_probs": torch.full((bsz, 12), 1.0 / 12.0, dtype=torch.float32),
-            "has_teacher": torch.zeros(bsz, dtype=torch.float32),
+            "teacher_root_probs": torch.from_numpy(t_r_b),
+            "teacher_qual_probs": torch.from_numpy(t_q_b),
+            "has_teacher": torch.from_numpy(h_t_b),
         }
 
 

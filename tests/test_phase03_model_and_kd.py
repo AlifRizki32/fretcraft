@@ -163,9 +163,9 @@ def test_gate3_100pct_transposition_parity_all_11_shifts() -> None:
     x[:, [24, 32, 38, 48]] = 2.1
 
     root_chord, bass_chord, state_chord = 2, 6, 2 * 11 + 2  # D:7/F#
-    # Sharp BTC-170 logits centered at root=2, btc_q=8 ("7")
+    # Sharp BTC-170 logits centered at root=2, btc_q=9 ("7" in upstream BTC_QUALITIES_14)
     btc_logits = np.full((1, 170), -12.0, dtype=np.float32)
-    btc_logits[0, 2 * 14 + 8] = 8.0
+    btc_logits[0, 2 * 14 + 9] = 8.0
     p_r0, p_q0 = marginalize_btc170_probs(btc_logits)
 
     for k in range(-5, 6):

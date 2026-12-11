@@ -106,6 +106,8 @@ class TrainConfig:
     max_steps_per_epoch: int | None = None
     live_lags: tuple[int, ...] = (1, 2, 4)
     quality_class_weights: dict[str, float] | None = None
+    teacher_logits_cache_path: str | None = None
+    kd_schedule: str = "cosine"
     seed: int = 42
 
     def __post_init__(self) -> None:
@@ -667,6 +669,7 @@ def evaluate_split_full_decoders(
         raw_basses = [12 if int(st) == NO_CHORD_STATE else int(b) for st, b in zip(raw_states, argmax_basses)]
         raw_iv, raw_lbl = frames_to_harte_intervals(raw_states, raw_basses, total_duration_sec=tot_dur)
         raw_sc = dict(evaluate_track(ref_iv, ref_lbl, raw_iv, raw_lbl))
+        raw_sc["source_id"] = str(rec["source_id"])
         _update_quality_cm(cm_raw_all, gt_states, raw_states)
         if not is_p3 and bkt == "comp":
             _update_quality_cm(cm_raw_comp, gt_states, raw_states)
@@ -681,6 +684,7 @@ def evaluate_split_full_decoders(
             )
             lv_iv, lv_lbl = frames_to_harte_intervals(lv_states, lv_basses, total_duration_sec=tot_dur)
             lv_sc = dict(evaluate_track(ref_iv, ref_lbl, lv_iv, lv_lbl))
+            lv_sc["source_id"] = str(rec["source_id"])
             if is_p3:
                 p3_scores[f"live_lv{int(lv)}"].append(lv_sc)
             else:
@@ -700,6 +704,7 @@ def evaluate_split_full_decoders(
             hsmm_basses = [12 if int(st) == NO_CHORD_STATE else int(b) for st, b in zip(hsmm_states, hsmm_basses)]
             dec_iv, dec_lbl = frames_to_harte_intervals(hsmm_states, hsmm_basses, total_duration_sec=tot_dur)
             dec_sc = dict(evaluate_track(ref_iv, ref_lbl, dec_iv, dec_lbl))
+            dec_sc["source_id"] = str(rec["source_id"])
             _update_quality_cm(cm_hsmm_all, gt_states, hsmm_states)
             if not is_p3 and bkt == "comp":
                 _update_quality_cm(cm_hsmm_comp, gt_states, hsmm_states)
@@ -803,6 +808,21 @@ def train_single_run(
         apply_norm=not cfg.gpu_augment,
     )
     shared_buf = train_ds.export_shared_buffers()
+    teacher_targets_attached = 0
+    if cfg.track == "A" and cfg.teacher_logits_cache_path:
+        tea_cache_p = Path(cfg.teacher_logits_cache_path)
+        if tea_cache_p.exists():
+            from train.distill.btc_teacher import attach_btc170_cache_to_dataset
+
+            tea_mm = np.load(tea_cache_p, mmap_mode="r")
+            teacher_targets_attached = attach_btc170_cache_to_dataset(
+                train_ds,
+                train_ds.shards_index,
+                tea_mm,
+                window_name=cfg.window_name,
+                temperature=cfg.kd_temperature,
+            )
+            del tea_mm
     val_ds = FretCraftShardDataset(
         shards_dir=shards_dir,
         labels_dir=labels_dir,
@@ -909,7 +929,7 @@ def train_single_run(
         t_ep0 = time.monotonic()
         model.train()
         lam_kd = (
-            kd_lambda_schedule(epoch, cfg.epochs, cfg.kd_lambda_start, cfg.kd_lambda_end)
+            kd_lambda_schedule(epoch, cfg.epochs, cfg.kd_lambda_start, cfg.kd_lambda_end, schedule=cfg.kd_schedule)
             if cfg.track == "A"
             else 0.0
         )
@@ -1133,6 +1153,11 @@ def train_single_run(
         "live_lags": list(cfg.live_lags),
         "synth_loss_weight": cfg.synth_loss_weight,
         "quality_class_weights": cfg.quality_class_weights,
+        "kd_temperature": float(cfg.kd_temperature) if cfg.track == "A" else None,
+        "kd_lambda_start": float(cfg.kd_lambda_start) if cfg.track == "A" else 0.0,
+        "kd_lambda_end": float(cfg.kd_lambda_end) if cfg.track == "A" else 0.0,
+        "teacher_targets_attached": int(teacher_targets_attached),
+        "license_track": "CC BY-NC-SA 4.0 (Track A BTC-ISMIR19 KD)" if cfg.track == "A" else "MIT/Apache-2.0 (Track B Cleanroom)",
         "param_count": param_count,
         "device": str(device),
         "gpu_name": gpu_name,

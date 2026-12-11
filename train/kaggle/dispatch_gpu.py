@@ -695,6 +695,9 @@ def _write_trackb_6fold_outputs(
     p1_table_filename: str,
     epoch_csv_filename: str,
     include_power5_diag: bool = False,
+    decoder_keys: tuple[str, ...] = ("mode_a_raw", "live_lv1", "live_lv2", "live_lv4", "mode_b_hsmm"),
+    epoch_summaries: list[dict[str, Any]] | None = None,
+    extra_summary_fields: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Shared 6-fold P1 LOPO + P2 LPO + P3 Zero-Shot + 12x12 CM aggregator writing strictly 3 light files."""
     import numpy as np
@@ -704,7 +707,7 @@ def _write_trackb_6fold_outputs(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     epoch_rows: list[dict[str, Any]] = []
-    for s in all_summaries:
+    for s in (epoch_summaries if epoch_summaries is not None else all_summaries):
         rid = str(s["run_id"])
         m_path = active_work / rid / "metrics.jsonl"
         if m_path.exists():
@@ -735,7 +738,6 @@ def _write_trackb_6fold_outputs(
     p1_runs = [s for s in all_summaries if s.get("protocol", "P1_LOPO") == "P1_LOPO"]
     p2_runs = [s for s in all_summaries if s.get("protocol") == "P2_LPO"]
 
-    decoder_keys = ("mode_a_raw", "live_lv1", "live_lv2", "live_lv4", "mode_b_hsmm")
     p1_by_decoder: dict[str, Any] = {}
     raw_p1_tracks = {
         str(s["fold_id"]): s["final_full_eval"]["per_track_scores"]["mode_a_raw"]
@@ -929,6 +931,8 @@ def _write_trackb_6fold_outputs(
             "power5_f1_overall": cm_global["per_class_f1"].get("5"),
             "fold_02_power5_to_maj_rate": per_run_tel.get("fold_02", {}).get("power5_to_maj_rate"),
         }
+    if extra_summary_fields:
+        summary_obj.update(extra_summary_fields)
 
     (out_dir / summary_filename).write_text(
         json.dumps(summary_obj, indent=2) + "\n", encoding="utf-8"
@@ -1077,6 +1081,330 @@ def run_04b3_trackb_hybrid_vqt_6fold(
             p1_table_filename="phase04b3_trackb_vqt_p1_table.csv",
             epoch_csv_filename="phase04b3_trackb_vqt_epoch_metrics.csv",
             include_power5_diag=True,
+        )
+    finally:
+        shutil.rmtree(active_work, ignore_errors=True)
+        shutil.rmtree(Path(tempfile.gettempdir()) / "fretcraft_work", ignore_errors=True)
+
+
+def run_04b4_tracka_kd_6fold_and_ablation(
+    bundle_dir: Path,
+    shards_dir: Path,
+    labels_dir: Path,
+    out_dir: Path,
+    hf_guard_info: dict[str, Any],
+    work_root: Path | None = None,
+    config_overrides: dict[str, Any] | None = None,
+    bypass_sanity_gate: bool = False,
+    force_parallel_subprocesses: bool = False,
+) -> dict[str, Any]:
+    """Tahap 04B-4 / 04.5: Baseline BTC-ISMIR19 Mentah + Sanity Gate (>=65%) + Jalur A Cross-Grid KD 6-Fold & Suhu Ablasi."""
+    import dataclasses
+    import gc
+    import numpy as np
+    import torch
+    from train.distill.btc_teacher import (
+        evaluate_btc_raw_baseline,
+        extract_btc170_logits_cache_from_shard,
+        load_btc_ismir19_teacher_track_a,
+    )
+    from train.trainer import run_parallel_t4x2
+
+    os.environ["FRETCRAFT_SESSION_START_UNIX"] = str(time.time())
+    t0 = time.monotonic()
+    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    gpu_names = [torch.cuda.get_device_name(i) for i in range(n_gpus)] if n_gpus > 0 else ["cpu"]
+    synth_mode = bool((config_overrides or {}).get("synthetic_dry_run", False))
+
+    manifest_p = bundle_dir / "shared" / "split_manifest.json"
+    norm_p = shards_dir / "norm_stats.json"
+    if not norm_p.exists():
+        norm_p = bundle_dir / "shared" / "norm_stats.json"
+
+    active_work = Path(work_root) if work_root is not None else (Path(tempfile.gettempdir()) / "fretcraft_04b4_work")
+    shutil.rmtree(active_work, ignore_errors=True)
+    active_work.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # Langkah 0: Official BTC-ISMIR19 extraction + Raw Baseline Evaluation + 65% Sanity Gate
+        print("=== TAHAP 04B-4 LANGKAH 0: Ekstraksi BTC-ISMIR19 (170-kelas) & Evaluasi Baseline Mentah ===", flush=True)
+        t_btc0 = time.monotonic()
+        btc_dev = "cuda:0" if n_gpus > 0 else "cpu"
+        teacher_bundle = load_btc_ismir19_teacher_track_a(
+            cache_dir=active_work / "_btc_repo",
+            device=btc_dev,
+            allow_download=not synth_mode,
+            allow_fallback=synth_mode,
+        )
+        cache_res = extract_btc170_logits_cache_from_shard(
+            teacher_bundle=teacher_bundle,
+            shards_dir=shards_dir,
+            device=btc_dev,
+            batch_windows=64,
+            convert_from_log1p=True,
+        )
+        logits_170_fp16 = cache_res["logits_170_fp16"]
+        btc_npy_path = active_work / "btc170_logits_fp16.npy"
+        np.save(btc_npy_path, logits_170_fp16)
+
+        del teacher_bundle
+        gc.collect()
+        if n_gpus > 0:
+            torch.cuda.empty_cache()
+
+        shards_index = json.loads((shards_dir / "shards_index.json").read_text(encoding="utf-8"))
+        manifest_obj = json.loads(manifest_p.read_text(encoding="utf-8"))
+        lbl_path = Path(labels_dir) / "labels_i16.bin"
+        if not lbl_path.exists():
+            lbl_path = shards_dir / "labels_i16.bin"
+        total_s_frames = int(shards_index["total_student_frames"])
+        labels_mm = np.memmap(lbl_path, dtype="<i2", mode="r", shape=(total_s_frames, 5))
+
+        btc_baseline = evaluate_btc_raw_baseline(
+            logits_170_fp16=logits_170_fp16,
+            shards_index=shards_index,
+            labels_array=labels_mm,
+            split_manifest=manifest_obj,
+            sanity_min_majmin=0.65,
+        )
+        del labels_mm, logits_170_fp16
+        gc.collect()
+
+        btc_baseline["teacher_source"] = cache_res["source"]
+        btc_baseline["is_official_btc"] = cache_res["is_official_btc"]
+        btc_baseline["teacher_ram_mb"] = cache_res["ram_mb"]
+        btc_baseline["converted_from_log1p"] = cache_res["converted_from_log1p"]
+        btc_baseline["extract_and_eval_sec"] = round(float(time.monotonic() - t_btc0), 2)
+        btc_baseline["halted_before_kd_training"] = False
+
+        raw_out_p = out_dir / "phase04b4_btc_raw_baseline.json"
+        raw_out_p.write_text(json.dumps(btc_baseline, indent=2) + "\n", encoding="utf-8")
+
+        if (not btc_baseline["sanity_gate_passed"]) and (not synth_mode) and (not bypass_sanity_gate):
+            btc_baseline["halted_before_kd_training"] = True
+            raw_out_p.write_text(json.dumps(btc_baseline, indent=2) + "\n", encoding="utf-8")
+            print(
+                "\n" + "=" * 72 + "\n"
+                f"HALT SANITY GATE: BTC-ISMIR19 Raw P1 comp MajMin = {btc_baseline['p1_comp_direct_majmin']*100:.2f}% < 65.00%!\n"
+                "Pelatihan 6-fold Track A KD dihentikan sebelum membakar GPU. Periksa phase04b4_btc_raw_baseline.json.\n"
+                + "=" * 72,
+                file=sys.stderr,
+                flush=True,
+            )
+            return {"halted_before_kd_training": True, "btc_raw_baseline": btc_baseline}
+
+        # Langkah 1-4: Full Track A 6-Fold + P2 + Mini-Ablation KD Temperature (T in {1.0, 2.0, 4.0})
+        all_cfgs = build_configs_for_mode("04B4_TRACKA_KD_6FOLD_AND_ABLATION")
+        overrides_clean = dict(config_overrides or {})
+        overrides_clean["teacher_logits_cache_path"] = str(btc_npy_path)
+        all_cfgs = [
+            dataclasses.replace(c, **{k: v for k, v in overrides_clean.items() if hasattr(c, k)})
+            for c in all_cfgs
+        ]
+
+        primary_batch = all_cfgs[:8]  # Pairs 1-4: fold_00..05 + p2_lpo_fold_00 + kd_temp_t10_fold05
+        pair5_batch = all_cfgs[8:10]  # kd_temp_t40_fold05 || kd_temp_t10_fold00
+        pair6_batch = all_cfgs[10:11]  # kd_temp_t40_fold00
+
+        print("=== TAHAP 04B-4 LANGKAH 1-4: Training Jalur A Cross-Grid KD 6-Fold (T=2.0) + P2 + Mini-Ablasi T={1,4} ===", flush=True)
+        run_results: list[dict[str, Any]] = run_parallel_t4x2(
+            configs=primary_batch,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            manifest_path=manifest_p,
+            norm_stats_path=norm_p,
+            out_root=active_work,
+            force_parallel_subprocesses=force_parallel_subprocesses,
+        )
+
+        elapsed_min = (time.monotonic() - t0) / 60.0
+        if synth_mode or elapsed_min < 600.0:
+            run_results.extend(
+                run_parallel_t4x2(
+                    configs=pair5_batch,
+                    shards_dir=shards_dir,
+                    labels_dir=labels_dir,
+                    manifest_path=manifest_p,
+                    norm_stats_path=norm_p,
+                    out_root=active_work,
+                    force_parallel_subprocesses=force_parallel_subprocesses,
+                )
+            )
+        elapsed_min = (time.monotonic() - t0) / 60.0
+        if pair6_batch and (synth_mode or elapsed_min < 580.0):
+            run_results.extend(
+                run_parallel_t4x2(
+                    configs=pair6_batch,
+                    shards_dir=shards_dir,
+                    labels_dir=labels_dir,
+                    manifest_path=manifest_p,
+                    norm_stats_path=norm_p,
+                    out_root=active_work,
+                    force_parallel_subprocesses=force_parallel_subprocesses,
+                )
+            )
+
+        by_id = {str(s["run_id"]): s for s in run_results}
+        main_ids = ["fold_00", "fold_01", "fold_02", "fold_03", "fold_04", "fold_05", "p2_lpo_fold_00"]
+        main_summaries = [by_id[rid] for rid in main_ids if rid in by_id]
+
+        # Extract per-track 180 comp scores for Wilcoxon / paired significance tests in Phase 04.5
+        p1_comp_per_track: dict[str, list[dict[str, Any]]] = {"mode_a_raw": [], "mode_b_hsmm": []}
+        for fid in ("fold_00", "fold_01", "fold_02", "fold_03", "fold_04", "fold_05"):
+            s = by_id.get(fid)
+            if not s:
+                continue
+            pts = s.get("final_full_eval", {}).get("per_track_scores", {})
+            for dec_k in ("mode_a_raw", "mode_b_hsmm"):
+                for tr in pts.get(dec_k, {}).get("comp", []):
+                    p1_comp_per_track[dec_k].append(
+                        {
+                            "fold_id": fid,
+                            "source_id": tr.get("source_id", ""),
+                            "root": round(float(tr["root"]), 6),
+                            "majmin": round(float(tr["majmin"]), 6),
+                            "mirex": round(float(tr["mirex"]), 6),
+                            "triads": round(float(tr["triads"]), 6),
+                            "sevenths": round(float(tr["sevenths"]), 6),
+                            "spurious_changes_per_min": round(float(tr["spurious_changes_per_min"]), 6),
+                            "eval_duration_sec": round(float(tr["eval_duration_sec"]), 4),
+                        }
+                    )
+
+        # Build KD Temperature Mini-Ablation table (T in {1.0, 2.0, 4.0} across fold_00 & fold_05)
+        temp_run_map = {
+            ("fold_00", 1.0): by_id.get("kd_temp_t10_fold00"),
+            ("fold_00", 2.0): by_id.get("fold_00"),
+            ("fold_00", 4.0): by_id.get("kd_temp_t40_fold00"),
+            ("fold_05", 1.0): by_id.get("kd_temp_t10_fold05"),
+            ("fold_05", 2.0): by_id.get("fold_05"),
+            ("fold_05", 4.0): by_id.get("kd_temp_t40_fold05"),
+        }
+        temp_rows: list[dict[str, Any]] = []
+        for (fid, t_val), s in sorted(temp_run_map.items(), key=lambda x: (x[0][1], x[0][0])):
+            if not s:
+                continue
+            fe = s.get("final_full_eval", {})
+            dec = _compact_decoder_view(fe.get("test_decoders", {}), is_p3=False)
+            hsmm_c = dec.get("mode_b_hsmm", {}).get("comp", {})
+            lv2_c = dec.get("live_lv2", {}).get("comp", {})
+            p3_c = _compact_decoder_view(fe.get("p3_isolated_guitar_chords", {}), is_p3=True).get("mode_b_hsmm", {})
+            cm_d = _extract_cm_diagnostics(fe.get("confusion_matrix_12x12", {}).get("mode_b_hsmm_comp"))
+            temp_rows.append(
+                {
+                    "kd_temperature": t_val,
+                    "fold_id": fid,
+                    "run_id": s["run_id"],
+                    "epochs_completed": s.get("epochs_completed"),
+                    "elapsed_sec": s.get("elapsed_sec"),
+                    "hsmm_comp_root": hsmm_c.get("root"),
+                    "hsmm_comp_majmin": hsmm_c.get("majmin"),
+                    "hsmm_comp_mirex": hsmm_c.get("mirex"),
+                    "hsmm_comp_triads": hsmm_c.get("triads"),
+                    "hsmm_comp_sevenths": hsmm_c.get("sevenths"),
+                    "hsmm_comp_frag_red": dec.get("mode_b_hsmm", {}).get("fragmentation_reduction_comp"),
+                    "live_lv2_comp_majmin": lv2_c.get("majmin"),
+                    "p3_hsmm_majmin": p3_c.get("majmin"),
+                    "test_ece_after_state133": (fe.get("test_ece_after") or {}).get("state_133"),
+                    "power5_to_maj_rate": cm_d["power5_to_maj_rate"],
+                }
+            )
+        for t_val in (1.0, 2.0, 4.0):
+            sub = [r for r in temp_rows if abs(float(r["kd_temperature"]) - t_val) < 1e-6 and r["fold_id"] in ("fold_00", "fold_05")]
+            if len(sub) >= 2:
+                temp_rows.append(
+                    {
+                        "kd_temperature": t_val,
+                        "fold_id": "mean_2fold",
+                        "run_id": f"mean_T{t_val:g}",
+                        "epochs_completed": round(sum(float(r["epochs_completed"] or 0) for r in sub) / len(sub), 2),
+                        "elapsed_sec": round(sum(float(r["elapsed_sec"] or 0) for r in sub) / len(sub), 2),
+                        "hsmm_comp_root": round(sum(float(r["hsmm_comp_root"] or 0) for r in sub) / len(sub), 6),
+                        "hsmm_comp_majmin": round(sum(float(r["hsmm_comp_majmin"] or 0) for r in sub) / len(sub), 6),
+                        "hsmm_comp_mirex": round(sum(float(r["hsmm_comp_mirex"] or 0) for r in sub) / len(sub), 6),
+                        "hsmm_comp_triads": round(sum(float(r["hsmm_comp_triads"] or 0) for r in sub) / len(sub), 6),
+                        "hsmm_comp_sevenths": round(sum(float(r["hsmm_comp_sevenths"] or 0) for r in sub) / len(sub), 6),
+                        "hsmm_comp_frag_red": round(sum(float(r["hsmm_comp_frag_red"] or 0) for r in sub) / len(sub), 6),
+                        "live_lv2_comp_majmin": round(sum(float(r["live_lv2_comp_majmin"] or 0) for r in sub) / len(sub), 6),
+                        "p3_hsmm_majmin": round(sum(float(r["p3_hsmm_majmin"] or 0) for r in sub) / len(sub), 6),
+                        "test_ece_after_state133": round(sum(float(r["test_ece_after_state133"] or 0) for r in sub) / len(sub), 6),
+                        "power5_to_maj_rate": round(sum(float(r["power5_to_maj_rate"] or 0) for r in sub) / len(sub), 6),
+                    }
+                )
+
+        temp_csv_p = out_dir / "phase04b4_kd_temp_ablation.csv"
+        if temp_rows:
+            t_cols = list(temp_rows[0].keys())
+            with temp_csv_p.open("w", newline="", encoding="utf-8") as fh:
+                wr = csv.DictWriter(fh, fieldnames=t_cols)
+                wr.writeheader()
+                wr.writerows(temp_rows)
+
+        extra_temp_tel = {
+            rid: {
+                "fold_id": by_id[rid].get("fold_id"),
+                "kd_temperature": by_id[rid].get("kd_temperature"),
+                "epochs_completed": by_id[rid].get("epochs_completed"),
+                "elapsed_sec": by_id[rid].get("elapsed_sec"),
+                "peak_vram_mb": by_id[rid].get("peak_vram_mb"),
+                "hf_prefix": by_id[rid].get("hf_prefix"),
+                "hf_backup": by_id[rid].get("hf_backup"),
+            }
+            for rid in ("kd_temp_t10_fold05", "kd_temp_t40_fold05", "kd_temp_t10_fold00", "kd_temp_t40_fold00")
+            if rid in by_id
+        }
+
+        wall_sec = float(time.monotonic() - t0)
+        return _write_trackb_6fold_outputs(
+            all_summaries=main_summaries,
+            active_work=active_work,
+            out_dir=out_dir,
+            bundle_dir=bundle_dir,
+            hf_guard_info=hf_guard_info,
+            stage_name="04B4_TRACKA_KD_6FOLD_AND_ABLATION",
+            locked_config={
+                "track": "A",
+                "license": "CC BY-NC-SA 4.0 (Track A BTC-ISMIR19 Cross-Grid KD)",
+                "window_name": "hybrid_asym_vqt",
+                "window_len": 32,
+                "lookahead": 2,
+                "synth_loss_weight": 0.5,
+                "quality_class_weights": {"5": 1.35},
+                "kd_temperature_primary": 2.0,
+                "kd_lambda_start": 0.5,
+                "kd_lambda_end": 0.1,
+                "kd_schedule": "cosine",
+                "kd_on_unlabeled": False,
+                "batch_size": 256,
+                "lr": 1.5e-3,
+                "frame_stride": 2,
+                "random_stride_phase": True,
+                "gpu_augment": True,
+                "num_workers": 0,
+            },
+            wall_sec=wall_sec,
+            n_gpus=n_gpus,
+            gpu_names=gpu_names,
+            summary_filename="phase04b4_tracka_kd_summary.json",
+            p1_table_filename="phase04b4_tracka_kd_p1_table.csv",
+            epoch_csv_filename="phase04b4_tracka_kd_epoch_metrics.csv",
+            include_power5_diag=True,
+            decoder_keys=("mode_a_raw", "live_lv0", "live_lv1", "live_lv2", "live_lv4", "live_lv8", "mode_b_hsmm"),
+            epoch_summaries=run_results,
+            extra_summary_fields={
+                "license": "CC BY-NC-SA 4.0 (Track A BTC-ISMIR19 Cross-Grid KD)",
+                "btc_raw_baseline_overview": {
+                    "p1_comp_direct_majmin": btc_baseline["p1_comp_direct_majmin"],
+                    "p1_comp_marginalized_majmin": btc_baseline["p1_comp_marginalized_majmin"],
+                    "sanity_gate_passed": btc_baseline["sanity_gate_passed"],
+                    "is_official_btc": btc_baseline["is_official_btc"],
+                    "teacher_ram_mb": btc_baseline["teacher_ram_mb"],
+                },
+                "kd_temp_ablation": temp_rows,
+                "temp_ablation_telemetry": extra_temp_tel,
+                "p1_comp_per_track_scores": p1_comp_per_track,
+            },
         )
     finally:
         shutil.rmtree(active_work, ignore_errors=True)
@@ -1775,6 +2103,62 @@ def build_configs_for_mode(mode: str) -> list[TrainConfig]:
             )
             for rid, proto, fid in pair_specs
         ]
+    if m == "04B4_TRACKA_KD_6FOLD_AND_ABLATION":
+        specs = [
+            ("fold_00", "P1_LOPO", "fold_00", 2.0),
+            ("fold_01", "P1_LOPO", "fold_01", 2.0),
+            ("fold_02", "P1_LOPO", "fold_02", 2.0),
+            ("fold_03", "P1_LOPO", "fold_03", 2.0),
+            ("fold_04", "P1_LOPO", "fold_04", 2.0),
+            ("fold_05", "P1_LOPO", "fold_05", 2.0),
+            ("p2_lpo_fold_00", "P2_LPO", "fold_00", 2.0),
+            ("kd_temp_t10_fold05", "P1_LOPO", "fold_05", 1.0),
+            ("kd_temp_t40_fold05", "P1_LOPO", "fold_05", 4.0),
+            ("kd_temp_t10_fold00", "P1_LOPO", "fold_00", 1.0),
+            ("kd_temp_t40_fold00", "P1_LOPO", "fold_00", 4.0),
+        ]
+        return [
+            TrainConfig(
+                run_id=rid,
+                track="A",
+                window_name="hybrid_asym_vqt",
+                window_len=32,
+                lookahead=2,
+                protocol=proto,
+                fold_id=fid,
+                epochs=30,
+                warmup_epochs=3,
+                early_stopping_patience=7,
+                batch_size=256,
+                lr=1.5e-3,
+                weight_decay=1e-4,
+                synth_loss_weight=0.5,
+                quality_class_weights={"5": 1.35},
+                include_synth=True,
+                include_guitar_techs_masked=False,
+                kd_lambda_start=0.5,
+                kd_lambda_end=0.1,
+                kd_temperature=temp,
+                kd_schedule="cosine",
+                kd_on_unlabeled=False,
+                augment_train=True,
+                gpu_augment=True,
+                preload_ram=True,
+                frame_stride=2,
+                random_stride_phase=True,
+                num_workers=0,
+                eval_batch_size=512,
+                safe_stop_minutes=675.0,
+                live_lags=(0, 1, 2, 4, 8),
+                hf_repo_id=HF_CHECKPOINT_REPO,
+                hf_run_prefix=f"phase04b4_tracka_kd/{rid}",
+                enable_hf_backup=True,
+                run_final_full_eval=True,
+                keep_local_weights=False,
+                seed=42,
+            )
+            for rid, proto, fid, temp in specs
+        ]
     if m == "04_TRAIN_TRACK_B":
         return [
             TrainConfig(
@@ -1882,6 +2266,15 @@ def main() -> None:
         return
     if mode_u == "04B3_TRACKB_HYBRID_VQT_6FOLD":
         run_04b3_trackb_hybrid_vqt_6fold(
+            bundle_dir=args.bundle_dir,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            out_dir=args.out_dir,
+            hf_guard_info=hf_guard_info,
+        )
+        return
+    if mode_u == "04B4_TRACKA_KD_6FOLD_AND_ABLATION":
+        run_04b4_tracka_kd_6fold_and_ablation(
             bundle_dir=args.bundle_dir,
             shards_dir=shards_dir,
             labels_dir=labels_dir,

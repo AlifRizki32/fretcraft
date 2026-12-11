@@ -108,6 +108,7 @@ def check_4_cloud_container_hazards() -> None:
         ("04B1_TRACKB_6FOLD_AND_P2", 6),
         ("04B2_WINDOW_AND_PARETO_ABLATION", 12),
         ("04B3_TRACKB_HYBRID_VQT_6FOLD", 5),
+        ("04B4_TRACKA_KD_6FOLD_AND_ABLATION", 11),
     ):
         cfgs = dispatch_gpu.build_configs_for_mode(mode_chk)
         if len(cfgs) != exp_n:
@@ -119,13 +120,21 @@ def check_4_cloud_container_hazards() -> None:
                 raise RuntimeError(f"Config {c.run_id} must set gpu_augment=True and preload_ram=True!")
             if c.keep_local_weights:
                 raise RuntimeError(f"Config {c.run_id} must set keep_local_weights=False!")
-            if mode_chk in ("04B1_TRACKB_6FOLD_AND_P2", "04B2_WINDOW_AND_PARETO_ABLATION", "04B3_TRACKB_HYBRID_VQT_6FOLD") and abs(c.synth_loss_weight - 0.5) > 1e-6:
+            if mode_chk in (
+                "04B1_TRACKB_6FOLD_AND_P2",
+                "04B2_WINDOW_AND_PARETO_ABLATION",
+                "04B3_TRACKB_HYBRID_VQT_6FOLD",
+                "04B4_TRACKA_KD_6FOLD_AND_ABLATION",
+            ) and abs(c.synth_loss_weight - 0.5) > 1e-6:
                 raise RuntimeError(f"Config {c.run_id} must lock winning synth_loss_weight=0.5, got {c.synth_loss_weight}")
-            if mode_chk == "04B2_WINDOW_AND_PARETO_ABLATION" and tuple(c.live_lags) != (0, 1, 2, 4, 8):
+            if mode_chk in ("04B2_WINDOW_AND_PARETO_ABLATION", "04B4_TRACKA_KD_6FOLD_AND_ABLATION") and tuple(c.live_lags) != (0, 1, 2, 4, 8):
                 raise RuntimeError(f"Config {c.run_id} must use live_lags=(0, 1, 2, 4, 8), got {c.live_lags}")
-            if mode_chk == "04B3_TRACKB_HYBRID_VQT_6FOLD":
+            if mode_chk in ("04B3_TRACKB_HYBRID_VQT_6FOLD", "04B4_TRACKA_KD_6FOLD_AND_ABLATION"):
                 if c.window_name != "hybrid_asym_vqt" or c.quality_class_weights != {"5": 1.35}:
                     raise RuntimeError(f"Config {c.run_id} must use hybrid_asym_vqt + quality_class_weights={{'5': 1.35}}, got {c.window_name}, {c.quality_class_weights}")
+            if mode_chk == "04B4_TRACKA_KD_6FOLD_AND_ABLATION":
+                if c.track != "A" or abs(c.kd_lambda_start - 0.5) > 1e-6 or abs(c.kd_lambda_end - 0.1) > 1e-6 or c.kd_on_unlabeled:
+                    raise RuntimeError(f"Config {c.run_id} invalid 04B4 Track A KD contract: track={c.track}, lambda={c.kd_lambda_start}->{c.kd_lambda_end}, kd_on_unlabeled={c.kd_on_unlabeled}")
 
     bkp_src = inspect.getsource(trainer.backup_state_to_hf_private)
     if "max_retries" not in bkp_src or "stagger" not in bkp_src:
@@ -383,7 +392,61 @@ def check_5_two_subprocess_e2e_simulation() -> None:
             raise RuntimeError(f"Unexpected 04B3 artifacts: got {act_4b3}, expected {exp_4b3}")
         if any(out_4b3.rglob("*.safetensors")) or any(out_4b3.rglob("*.pt")):
             raise RuntimeError("Found prohibited model weights inside 04B3 /kaggle/working simulation output!")
-    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A, 04B1, 04B2, & 04B3) completed cleanly (0 weights leaked).")
+
+        # Also validate 04B4_TRACKA_KD_6FOLD_AND_ABLATION in a FRESH isolated child subprocess
+        from tests.test_phase04b4_tracka_kd import _build_synthetic_04b4_bundle
+
+        b44 = _build_synthetic_04b4_bundle(tp / "b44_sim", frames_per_clip=48)
+        out_4b4 = tp / "kaggle_working_04b4"
+        work_4b4 = tp / "work_04b4"
+        child_script_4b4 = (
+            "import os, sys; from pathlib import Path\n"
+            "from train.kaggle.dispatch_gpu import run_04b4_tracka_kd_6fold_and_ablation\n"
+            "assert str(Path(os.environ['PYTHONPATH']) / 'train' / 'eval') not in sys.path\n"
+            "s44 = run_04b4_tracka_kd_6fold_and_ablation(\n"
+            f"    bundle_dir=Path({str(b44['bundle_dir'])!r}),\n"
+            f"    shards_dir=Path({str(b44['shards_dir'])!r}),\n"
+            f"    labels_dir=Path({str(b44['labels_dir'])!r}),\n"
+            f"    out_dir=Path({str(out_4b4)!r}),\n"
+            "    hf_guard_info={'blocked': False, 'hf_user': 'dryrun_gate', 'hf_role': 'write'},\n"
+            f"    work_root=Path({str(work_4b4)!r}),\n"
+            "    config_overrides={\n"
+            "        'epochs': 1, 'warmup_epochs': 1, 'batch_size': 16, 'eval_batch_size': 32,\n"
+            "        'max_steps_per_epoch': 1, 'enable_hf_backup': False, 'synthetic_dry_run': True,\n"
+            "    },\n"
+            "    bypass_sanity_gate=False,\n"
+            "    force_parallel_subprocesses=True,\n"
+            ")\n"
+            "assert len(s44['p1_lopo_6fold']['mode_b_hsmm']['per_fold']) == 6\n"
+            "assert s44['p3_zero_shot']['p1_6fold_mean_std']['mode_b_hsmm']['mean']['eval_duration_sec'] > 0.0\n"
+            "assert len(s44['p1_comp_per_track_scores']['mode_b_hsmm']) >= 6\n"
+        )
+        proc_4b4 = subprocess.run(
+            [sys.executable, "-c", child_script_4b4],
+            cwd=str(tp),
+            env=clean_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_4b4.returncode != 0:
+            raise RuntimeError(
+                f"Isolated clean-PYTHONPATH 04B4 subprocess failed (rc={proc_4b4.returncode}):\n"
+                f"STDOUT:\n{proc_4b4.stdout}\nSTDERR:\n{proc_4b4.stderr}"
+            )
+        exp_4b4 = {
+            "phase04b4_btc_raw_baseline.json",
+            "phase04b4_tracka_kd_summary.json",
+            "phase04b4_tracka_kd_p1_table.csv",
+            "phase04b4_tracka_kd_epoch_metrics.csv",
+            "phase04b4_kd_temp_ablation.csv",
+        }
+        act_4b4 = {p.name for p in out_4b4.iterdir() if p.is_file()}
+        if act_4b4 != exp_4b4:
+            raise RuntimeError(f"Unexpected 04B4 artifacts: got {act_4b4}, expected {exp_4b4}")
+        if any(out_4b4.rglob("*.safetensors")) or any(out_4b4.rglob("*.pt")) or any(out_4b4.rglob("*.npy")):
+            raise RuntimeError("Found prohibited model weights/npy inside 04B4 /kaggle/working simulation output!")
+    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A, 04B1, 04B2, 04B3, & 04B4) completed cleanly (0 weights leaked).")
 
 
 def check_6_bundle_dry_run() -> None:
