@@ -105,6 +105,7 @@ class TrainConfig:
     num_workers: int = 0
     max_steps_per_epoch: int | None = None
     live_lags: tuple[int, ...] = (1, 2, 4)
+    quality_class_weights: dict[str, float] | None = None
     seed: int = 42
 
     def __post_init__(self) -> None:
@@ -839,6 +840,7 @@ def train_single_run(
         track=cfg.track,
         kd_temperature=cfg.kd_temperature,
         kd_on_unlabeled=cfg.kd_on_unlabeled,
+        quality_class_weights=cfg.quality_class_weights,
     )
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
 
@@ -1130,6 +1132,7 @@ def train_single_run(
         "lookahead": int(cfg.lookahead),
         "live_lags": list(cfg.live_lags),
         "synth_loss_weight": cfg.synth_loss_weight,
+        "quality_class_weights": cfg.quality_class_weights,
         "param_count": param_count,
         "device": str(device),
         "gpu_name": gpu_name,
@@ -1255,7 +1258,11 @@ def reeval_existing_checkpoint(
     model = FretCraftNetTiny(lookahead=cfg.lookahead).to(device)
     load_checkpoint_safetensors(model, ckpt_path, map_location=str(device))
     param_count = count_parameters(model)
-    criterion = FretCraftMultiTaskLoss(track=cfg.track, kd_temperature=cfg.kd_temperature)
+    criterion = FretCraftMultiTaskLoss(
+        track=cfg.track,
+        kd_temperature=cfg.kd_temperature,
+        quality_class_weights=cfg.quality_class_weights,
+    )
 
     val_eval = evaluate_split_with_audit_gate(
         model, val_ds, hsmm=hsmm, device=device, batch_size=cfg.eval_batch_size, criterion=criterion
@@ -1350,6 +1357,7 @@ def reeval_existing_checkpoint(
         "lookahead": int(cfg.lookahead),
         "live_lags": list(cfg.live_lags),
         "synth_loss_weight": cfg.synth_loss_weight,
+        "quality_class_weights": cfg.quality_class_weights,
         "reused_from_hf_prefix": source_hf_prefix,
         "param_count": param_count,
         "device": str(device),

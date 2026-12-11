@@ -6,7 +6,11 @@ Track B Cleanroom (`MIT`/`Apache-2.0`) NEVER loads external BTC weights and sets
 
 from __future__ import annotations
 
+import json
 import math
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -225,3 +229,228 @@ class BtcTeacherWrapper(nn.Module):
         """Loads external BTC checkpoint weights strictly for Track A (`CC BY-NC-SA 4.0`) only."""
         state: dict[str, Any] = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         self.load_state_dict(state, strict=False)
+
+
+BTC_ISMIR19_REPO_URL = "https://github.com/jayg996/BTC-ISMIR19.git"
+BTC_TIMESTEP = 108
+BTC_NUM_CLASSES = 170
+
+
+class _OfficialBtcLogitAdapter(nn.Module):
+    """Wraps upstream `jayg996/BTC-ISMIR19` `BTC_model` to expose raw `(B, T, 170)` logits."""
+
+    def __init__(self, inner: nn.Module) -> None:
+        super().__init__()
+        self.inner = inner
+
+    def forward(self, x_teacher_cqt: torch.Tensor) -> torch.Tensor:
+        bsz, seq_len, _ = x_teacher_cqt.shape
+        # Probe upstream module forward contract safely
+        if hasattr(self.inner, "self_attn_layers") and hasattr(self.inner, "output_layer"):
+            # Upstream BTC-ISMIR19 exposes transformer layers + output projection
+            x = x_teacher_cqt
+            if hasattr(self.inner, "input_embedding"):
+                x = self.inner.input_embedding(x)
+            for layer in self.inner.self_attn_layers:
+                out_l = layer(x)
+                x = out_l[0] if isinstance(out_l, tuple) else out_l
+            logits = self.inner.output_layer(x)
+            if logits.shape[-1] == BTC_NUM_CLASSES:
+                return logits
+        dummy_lbl = torch.zeros((bsz, seq_len), dtype=torch.long, device=x_teacher_cqt.device)
+        out = self.inner(x_teacher_cqt, dummy_lbl)
+        if isinstance(out, torch.Tensor) and out.shape[-1] == BTC_NUM_CLASSES:
+            return out
+        if isinstance(out, (tuple, list)):
+            for item in out:
+                if isinstance(item, torch.Tensor) and item.ndim == 3 and item.shape[-1] == BTC_NUM_CLASSES:
+                    return item
+        raise RuntimeError("Could not extract (B, T, 170) logits from official BTC_model")
+
+
+def load_btc_ismir19_teacher_track_a(
+    cache_dir: Path,
+    device: str | torch.device = "cpu",
+    allow_download: bool = True,
+    allow_fallback: bool = True,
+) -> dict[str, Any]:
+    """Loads official `BTC-ISMIR19` large-vocab (170-class) Teacher for Track A (`CC BY-NC-SA 4.0`).
+
+    On Kaggle GPU (`allow_download=True`), shallow-clones `jayg996/BTC-ISMIR19` if missing and loads
+    `test/btc_model_large_voca.pt` plus checkpoint `(mean, std)` statistics. When offline or in dry-run
+    mode with `allow_fallback=True`, returns a clean `BtcTeacherWrapper` fallback so pipeline tests pass.
+    """
+    cache_dir = Path(cache_dir)
+    repo_dir = cache_dir / "BTC-ISMIR19"
+    dev = torch.device(device)
+    load_err: str | None = None
+
+    if allow_download and not (repo_dir / "test" / "btc_model_large_voca.pt").exists():
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            subprocess.run(
+                ["git", "clone", "--depth", "1", BTC_ISMIR19_REPO_URL, str(repo_dir)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except Exception as exc:
+            load_err = f"git clone failed ({type(exc).__name__})"
+
+    ckpt_p = repo_dir / "test" / "btc_model_large_voca.pt"
+    cfg_p = repo_dir / "run_config.yaml"
+    if ckpt_p.exists():
+        added_path = False
+        try:
+            if str(repo_dir) not in sys.path:
+                sys.path.insert(0, str(repo_dir))
+                added_path = True
+            from btc_model import BTC_model  # type: ignore
+            from utils.hparams import HParams  # type: ignore
+
+            config = HParams.load(str(cfg_p))
+            config.model["num_chords"] = BTC_NUM_CLASSES
+            ckpt = torch.load(str(ckpt_p), map_location="cpu", weights_only=False)
+            raw_model = BTC_model(config=config.model)
+            state_d = ckpt.get("model", ckpt) if isinstance(ckpt, dict) else ckpt
+            raw_model.load_state_dict(state_d, strict=False)
+            adapter = _OfficialBtcLogitAdapter(raw_model).to(dev).eval()
+            with torch.no_grad():
+                probe = adapter(torch.zeros((1, BTC_TIMESTEP, 144), dtype=torch.float32, device=dev))
+            if tuple(probe.shape) != (1, BTC_TIMESTEP, BTC_NUM_CLASSES):
+                raise RuntimeError(f"Unexpected BTC probe output shape {tuple(probe.shape)}")
+            mean_val = ckpt.get("mean", 0.0) if isinstance(ckpt, dict) else 0.0
+            std_val = ckpt.get("std", 1.0) if isinstance(ckpt, dict) else 1.0
+            return {
+                "model": adapter,
+                "mean": float(np.asarray(mean_val).mean()) if np.ndim(mean_val) > 0 else float(mean_val),
+                "std": max(float(np.asarray(std_val).mean()) if np.ndim(std_val) > 0 else float(std_val), 1e-6),
+                "timestep": int(config.model.get("timestep", BTC_TIMESTEP)),
+                "is_official_btc": True,
+                "source": str(ckpt_p),
+                "license": "CC BY-NC-SA 4.0",
+            }
+        except Exception as exc:
+            load_err = f"official BTC load failed ({type(exc).__name__}: {exc})"
+        finally:
+            if added_path and str(repo_dir) in sys.path:
+                sys.path.remove(str(repo_dir))
+
+    if not allow_fallback:
+        raise RuntimeError(load_err or f"Missing BTC-ISMIR19 checkpoint at {ckpt_p}")
+
+    fallback = BtcTeacherWrapper(num_cqt_bins=144).to(dev).eval()
+    return {
+        "model": fallback,
+        "mean": 0.0,
+        "std": 1.0,
+        "timestep": BTC_TIMESTEP,
+        "is_official_btc": False,
+        "source": f"fallback_wrapper ({load_err or 'offline'})",
+        "license": "MIT",
+    }
+
+
+@torch.no_grad()
+def extract_btc170_logits_cache_from_shard(
+    teacher_bundle: dict[str, Any],
+    shards_dir: Path,
+    device: str | torch.device = "cpu",
+    batch_windows: int = 64,
+    clip_source_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Extracts FP16 170-class Teacher logits into RAM (~380 MB for 1.12M frames) from `track_a_teacher_c1_2048_fp16.bin`."""
+    shards_dir = Path(shards_dir)
+    shards_index = json.loads((shards_dir / "shards_index.json").read_text(encoding="utf-8"))
+    total_t_frames = int(shards_index["total_teacher_frames"])
+    t_fname = str(shards_index.get("track_a_isolated_teacher_file", "track_a_teacher_c1_2048_fp16.bin"))
+    tea_mm = np.memmap(shards_dir / t_fname, dtype=np.float16, mode="r", shape=(total_t_frames, 144))
+
+    logits_cache = np.zeros((total_t_frames, BTC_NUM_CLASSES), dtype=np.float16)
+    model = teacher_bundle["model"]
+    mean_v = np.float32(teacher_bundle.get("mean", 0.0))
+    std_v = np.float32(max(float(teacher_bundle.get("std", 1.0)), 1e-6))
+    t_step = max(int(teacher_bundle.get("timestep", BTC_TIMESTEP)), 1)
+    dev = torch.device(device)
+    model.to(dev).eval()
+
+    clips_extracted = 0
+    win_buf: list[np.ndarray] = []
+    meta_buf: list[tuple[int, int, int, int]] = []  # (t_off, orig_len, n_wins, valid_last)
+
+    def _flush_windows() -> None:
+        if not win_buf:
+            return
+        x_np = np.stack(win_buf, axis=0).astype(np.float32)
+        x_t = torch.from_numpy(x_np).to(dev)
+        with torch.amp.autocast("cuda", enabled=(dev.type == "cuda")):
+            out_t = model(x_t)
+        out_np = out_t.detach().cpu().to(torch.float16).numpy()
+        row_cursor = 0
+        for t_off, orig_len, n_wins, _ in meta_buf:
+            seq_chunks = out_np[row_cursor : row_cursor + n_wins].reshape(n_wins * t_step, BTC_NUM_CLASSES)
+            logits_cache[t_off : t_off + orig_len] = seq_chunks[:orig_len]
+            row_cursor += n_wins
+        win_buf.clear()
+        meta_buf.clear()
+
+    for rec in shards_index.get("clips", []):
+        t_fr = int(rec.get("teacher_num_frames", 0))
+        t_off = int(rec.get("teacher_frame_offset", 0))
+        if t_fr <= 0:
+            continue
+        sid = str(rec.get("source_id", ""))
+        psid = str(rec.get("parent_source_id", sid))
+        if clip_source_ids is not None and (sid not in clip_source_ids and psid not in clip_source_ids):
+            continue
+
+        arr = np.asarray(tea_mm[t_off : t_off + t_fr], dtype=np.float32)
+        arr = (arr - mean_v) / std_v
+        n_wins = (t_fr + t_step - 1) // t_step
+        padded = np.zeros((n_wins * t_step, 144), dtype=np.float32)
+        padded[:t_fr] = arr
+        for wi in range(n_wins):
+            win_buf.append(padded[wi * t_step : (wi + 1) * t_step])
+        meta_buf.append((t_off, t_fr, n_wins, t_fr))
+        clips_extracted += 1
+        if len(win_buf) >= int(batch_windows):
+            _flush_windows()
+
+    _flush_windows()
+    del tea_mm
+    return {
+        "logits_170_fp16": logits_cache,
+        "ram_mb": round(logits_cache.nbytes / (1024.0 * 1024.0), 2),
+        "num_frames": total_t_frames,
+        "clips_extracted": clips_extracted,
+        "is_official_btc": bool(teacher_bundle.get("is_official_btc", False)),
+        "source": str(teacher_bundle.get("source", "")),
+    }
+
+
+def attach_btc170_cache_to_dataset(
+    dataset: Any,
+    shards_index: dict[str, Any],
+    logits_170_fp16: np.ndarray,
+    window_name: str = "hybrid_asym_vqt",
+    temperature: float = 2.0,
+) -> int:
+    """Continuously aligns cached Teacher FP16 logits to Student grid and attaches soft `(Root 13, Quality 12)` targets."""
+    _ = shards_index
+    attached = 0
+    for rec in dataset.clips:
+        t_fr = int(rec.get("teacher_num_frames", 0))
+        t_off = int(rec.get("teacher_frame_offset", 0))
+        s_fr = int(rec.get("student_num_frames", 0))
+        if t_fr <= 0 or s_fr <= 0 or (t_off + t_fr) > int(logits_170_fp16.shape[0]):
+            continue
+        t_seq = np.asarray(logits_170_fp16[t_off : t_off + t_fr], dtype=np.float32)
+        aligned = align_teacher_to_student_continuous(
+            t_seq,
+            num_student_frames=s_fr,
+            group_delay_samples=window_name,
+        )
+        p_r, p_q = marginalize_btc170_probs(aligned, temperature=temperature)
+        dataset.register_teacher_targets(str(rec["source_id"]), p_r, p_q)
+        attached += 1
+    return attached

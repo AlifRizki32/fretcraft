@@ -20,6 +20,44 @@ import torch.nn.functional as F
 
 IGNORE_INDEX = -100
 POWER5_QUAL_IDX = 10
+QUALITY_NAMES_12: tuple[str, ...] = (
+    "maj",
+    "min",
+    "7",
+    "maj7",
+    "min7",
+    "hdim7",
+    "dim",
+    "aug",
+    "sus2",
+    "sus4",
+    "5",
+    "N",
+)
+
+
+def build_quality_weight_tensor(
+    quality_class_weights: dict[str, float] | list[float] | tuple[float, ...] | None,
+) -> torch.Tensor | None:
+    """Converts per-quality loss weights into a length-12 float32 tensor matching `QUALITY_NAMES_12`."""
+    if quality_class_weights is None:
+        return None
+    if isinstance(quality_class_weights, dict):
+        w = torch.ones(len(QUALITY_NAMES_12), dtype=torch.float32)
+        for q_name, q_val in quality_class_weights.items():
+            if q_name not in QUALITY_NAMES_12:
+                raise ValueError(f"Unknown quality label {q_name!r}; expected one of {QUALITY_NAMES_12}")
+            val = float(q_val)
+            if val <= 0.0:
+                raise ValueError(f"Quality class weight for {q_name!r} must be > 0, got {val}")
+            w[QUALITY_NAMES_12.index(q_name)] = val
+        return w
+    arr = [float(x) for x in quality_class_weights]
+    if len(arr) != len(QUALITY_NAMES_12):
+        raise ValueError(f"Expected 12 quality weights, got {len(arr)}")
+    if any(x <= 0.0 for x in arr):
+        raise ValueError(f"All quality class weights must be > 0, got {arr}")
+    return torch.tensor(arr, dtype=torch.float32)
 
 
 def kd_lambda_schedule(
@@ -56,6 +94,7 @@ class FretCraftMultiTaskLoss(nn.Module):
         kd_temperature: float = 2.0,
         kd_on_unlabeled: bool = False,
         boundary_pos_weight: float = 4.0,
+        quality_class_weights: dict[str, float] | list[float] | tuple[float, ...] | None = None,
     ) -> None:
         super().__init__()
         if track not in ("A", "B"):
@@ -67,6 +106,7 @@ class FretCraftMultiTaskLoss(nn.Module):
         self.kd_temperature = float(kd_temperature)
         self.kd_on_unlabeled = bool(kd_on_unlabeled)
         self.boundary_pos_weight = float(boundary_pos_weight)
+        self.register_buffer("qual_class_weight", build_quality_weight_tensor(quality_class_weights))
 
     def forward(
         self,
@@ -92,8 +132,18 @@ class FretCraftMultiTaskLoss(nn.Module):
             root_t != IGNORE_INDEX,
             sw,
         )
+        q_weight = (
+            self.qual_class_weight.to(device=qual_logits.device, dtype=qual_logits.dtype)
+            if self.qual_class_weight is not None
+            else None
+        )
         loss_qual = _masked_weighted_mean(
-            F.cross_entropy(qual_logits, torch.where(qual_t == IGNORE_INDEX, 0, qual_t), reduction="none"),
+            F.cross_entropy(
+                qual_logits,
+                torch.where(qual_t == IGNORE_INDEX, 0, qual_t),
+                weight=q_weight,
+                reduction="none",
+            ),
             qual_t != IGNORE_INDEX,
             sw,
         )
