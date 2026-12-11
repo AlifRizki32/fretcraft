@@ -484,18 +484,77 @@ def extract_btc170_logits_cache_from_shard(
     }
 
 
-def _labels_to_ref_intervals_student(labels_clip: np.ndarray, total_dur_sec: float) -> tuple[np.ndarray, list[str]]:
-    from train.eval.audit_gate import frames_to_harte_intervals
+def _sanitize_intervals_to_duration(
+    intervals: np.ndarray,
+    labels: list[str],
+    total_dur_sec: float,
+    eps: float = 1e-6,
+) -> tuple[np.ndarray, list[str]]:
+    """Clamps intervals to `[0.0, total_dur_sec]`, merges adjacent duplicates, and drops non-positive spans."""
+    dur = max(float(total_dur_sec), eps)
+    iv_arr = np.asarray(intervals, dtype=np.float64)
+    if iv_arr.ndim != 2 or iv_arr.shape[0] == 0 or len(labels) == 0:
+        return np.array([[0.0, dur]], dtype=np.float64), ["N"]
 
-    states = [int(x) for x in labels_clip[:, 3]]
-    basses = [int(x) for x in labels_clip[:, 2]]
-    return frames_to_harte_intervals(
-        states,
-        basses,
-        hop_size=1024,
-        sample_rate=22_050,
-        total_duration_sec=total_dur_sec,
-    )
+    merged_iv: list[list[float]] = []
+    merged_lbl: list[str] = []
+    for row, lbl in zip(iv_arr, labels):
+        s = max(0.0, min(float(row[0]), dur))
+        e = max(0.0, min(float(row[1]), dur))
+        if (e - s) <= eps:
+            continue
+        if merged_lbl and merged_lbl[-1] == lbl:
+            merged_iv[-1][1] = e
+        else:
+            merged_iv.append([s, e])
+            merged_lbl.append(str(lbl))
+
+    if not merged_iv:
+        return np.array([[0.0, dur]], dtype=np.float64), ["N"]
+
+    merged_iv[0][0] = 0.0
+    for idx in range(1, len(merged_iv)):
+        merged_iv[idx][0] = merged_iv[idx - 1][1]
+    merged_iv[-1][1] = dur
+    while len(merged_iv) >= 2 and (merged_iv[-1][1] - merged_iv[-1][0]) <= eps:
+        merged_iv.pop()
+        merged_lbl.pop()
+        merged_iv[-1][1] = dur
+    return np.array(merged_iv, dtype=np.float64), merged_lbl
+
+
+def _labels_to_ref_intervals_student(labels_clip: np.ndarray, total_dur_sec: float) -> tuple[np.ndarray, list[str]]:
+    from train.eval.audit_gate import IGNORE_INDEX, NO_CHORD_STATE, state_bass_to_harte
+
+    n_fr = int(labels_clip.shape[0])
+    if n_fr <= 0:
+        return _sanitize_intervals_to_duration(np.zeros((0, 2), dtype=np.float64), [], total_dur_sec)
+
+    frame_sec = 1024.0 / 22_050.0
+    per_frame: list[str] = []
+    for i in range(n_fr):
+        st = int(labels_clip[i, 3])
+        bass = int(labels_clip[i, 2])
+        if st == IGNORE_INDEX or st < 0 or st > NO_CHORD_STATE:
+            per_frame.append("X")
+        elif st == NO_CHORD_STATE:
+            per_frame.append("N")
+        else:
+            per_frame.append(state_bass_to_harte(st, None if (bass == IGNORE_INDEX or bass < 0) else bass))
+
+    ivs: list[list[float]] = []
+    lbls: list[str] = []
+    s0 = 0
+    cur = per_frame[0]
+    for i in range(1, n_fr):
+        if per_frame[i] != cur:
+            ivs.append([s0 * frame_sec, i * frame_sec])
+            lbls.append(cur)
+            s0 = i
+            cur = per_frame[i]
+    ivs.append([s0 * frame_sec, max(float(total_dur_sec), n_fr * frame_sec)])
+    lbls.append(cur)
+    return _sanitize_intervals_to_duration(np.array(ivs, dtype=np.float64), lbls, total_dur_sec)
 
 
 def _teacher_seq_to_harte_intervals(
@@ -508,6 +567,9 @@ def _teacher_seq_to_harte_intervals(
     from train.eval.audit_gate import frames_to_harte_intervals
 
     n_fr = int(logits_seq.shape[0])
+    if n_fr <= 0:
+        return _sanitize_intervals_to_duration(np.zeros((0, 2), dtype=np.float64), [], total_dur_sec)
+
     if mode == "marginalized_133":
         p_r, p_q = marginalize_btc170_probs(logits_seq, temperature=1.0)
         r_pitch = np.log(np.maximum(p_r[:, :12], 1e-8))[:, :, None] + np.log(np.maximum(p_q[:, :11], 1e-8))[:, None, :]
@@ -516,13 +578,14 @@ def _teacher_seq_to_harte_intervals(
         scores_133 = np.concatenate([scores_132, n_score], axis=-1)
         states = np.argmax(scores_133, axis=-1).tolist()
         basses = [12 if int(st) == 132 else int(int(st) // 11) for st in states]
-        return frames_to_harte_intervals(
+        iv_m, lbl_m = frames_to_harte_intervals(
             states,
             basses,
             hop_size=hop_size,
             sample_rate=sample_rate,
             total_duration_sec=total_dur_sec,
         )
+        return _sanitize_intervals_to_duration(iv_m, lbl_m, total_dur_sec)
 
     preds = np.argmax(logits_seq, axis=-1).tolist()
     labels_pf = [btc170_idx_to_harte(int(idx)) for idx in preds]
@@ -540,7 +603,7 @@ def _teacher_seq_to_harte_intervals(
     end_sec = max(float(total_dur_sec), n_fr * frame_sec)
     intervals.append([seg_start * frame_sec, end_sec])
     labels.append(cur)
-    return np.array(intervals, dtype=np.float64), labels
+    return _sanitize_intervals_to_duration(np.array(intervals, dtype=np.float64), labels, total_dur_sec)
 
 
 def evaluate_btc_raw_baseline(

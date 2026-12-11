@@ -383,3 +383,63 @@ def test_04b4_sanity_gate_halts_and_e2e_synthetic_tracka_kd(tmp_path: Path, monk
         temp_rows = list(csv.DictReader(f))
     temps_present = {float(r["kd_temperature"]) for r in temp_rows}
     assert temps_present == {1.0, 2.0, 4.0}
+
+
+def test_btc_raw_baseline_handles_overhanging_teacher_frames_and_masked_ref_labels() -> None:
+    """Regression test: overhanging teacher frames (>= tot_dur) + `-100` ref frames must not raise ValueError."""
+    from train.distill.btc_teacher import evaluate_btc_raw_baseline
+
+    s_fr = 64  # tot_dur = 64 * 1024 / 22050 = 2.97215s
+    t_fr = 34  # frames 32 & 33 start at >= tot_dur (center=True overhang!)
+    logits = np.full((t_fr, 170), -10.0, dtype=np.float16)
+    logits[:32, 1] = 10.0   # C:maj on valid frames
+    logits[32, 0] = 10.0    # C:min starting exactly at tot_dur (32*2048 == 64*1024) -> previously crashed mir_eval!
+    logits[33, 14] = 10.0   # C#:min beyond tot_dur
+
+    labels = np.zeros((s_fr, 5), dtype=np.int16)
+    labels[:, 0] = 0        # C
+    labels[:, 1] = 0        # maj
+    labels[:, 2] = 0        # bass C
+    labels[:, 3] = 0        # C:maj (state 0)
+    labels[0, 4] = 1
+    # Inject IGNORE_INDEX (-100) masked frames in ref
+    labels[10:14, 0] = -100
+    labels[10:14, 1] = -100
+    labels[10:14, 2] = -100
+    labels[10:14, 3] = -100
+
+    sid = "guitarset:00_Overhang_comp"
+    shards_index = {
+        "total_student_frames": s_fr,
+        "clips": [
+            {
+                "source_id": sid,
+                "parent_source_id": sid,
+                "corpus": "guitarset",
+                "style": "comp",
+                "student_frame_offset": 0,
+                "student_num_frames": s_fr,
+                "teacher_frame_offset": 0,
+                "teacher_num_frames": t_fr,
+            }
+        ],
+    }
+    split_manifest = {
+        "protocols": {
+            "P1_LOPO": {"fold_00": {"train": [], "val": [], "test": [sid]}},
+            "P2_LPO": {},
+            "P3_ZeroShot": {},
+        },
+        "clips": {sid: {"source_id": sid, "corpus": "guitarset"}},
+    }
+
+    res = evaluate_btc_raw_baseline(
+        logits_170_fp16=logits,
+        shards_index=shards_index,
+        labels_array=labels,
+        split_manifest=split_manifest,
+        sanity_min_majmin=0.65,
+    )
+    assert res["p1_comp_direct_majmin"] == pytest.approx(1.0)
+    assert res["p1_comp_marginalized_majmin"] == pytest.approx(1.0)
+    assert res["sanity_gate_passed"] is True

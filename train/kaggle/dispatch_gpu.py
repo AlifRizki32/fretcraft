@@ -1145,6 +1145,11 @@ def run_04b4_tracka_kd_6fold_and_ablation(
             convert_from_log1p=True,
         )
         logits_170_fp16 = cache_res["logits_170_fp16"]
+        print(
+            f"[BTC-ISMIR19] extracted shape={tuple(logits_170_fp16.shape)} "
+            f"ram={cache_res['ram_mb']}MB official={cache_res['is_official_btc']} source={cache_res['source']}",
+            flush=True,
+        )
         btc_npy_path = active_work / "btc170_logits_fp16.npy"
         np.save(btc_npy_path, logits_170_fp16)
 
@@ -1177,6 +1182,12 @@ def run_04b4_tracka_kd_6fold_and_ablation(
         btc_baseline["converted_from_log1p"] = cache_res["converted_from_log1p"]
         btc_baseline["extract_and_eval_sec"] = round(float(time.monotonic() - t_btc0), 2)
         btc_baseline["halted_before_kd_training"] = False
+        print(
+            f"[BTC-ISMIR19] raw P1 comp MajMin: direct_170={btc_baseline['p1_comp_direct_majmin']*100:.2f}% "
+            f"| marginalized_133={btc_baseline['p1_comp_marginalized_majmin']*100:.2f}% "
+            f"| sanity_gate={btc_baseline['sanity_gate_passed']} ({btc_baseline['extract_and_eval_sec']}s)",
+            flush=True,
+        )
 
         raw_out_p = out_dir / "phase04b4_btc_raw_baseline.json"
         raw_out_p.write_text(json.dumps(btc_baseline, indent=2) + "\n", encoding="utf-8")
