@@ -7,6 +7,9 @@ Stage 04B-1 generates (`docs/paper/figures/`):
 - `fig2_training_convergence.{png,pdf}` (300 DPI + vector PDF)
 - `fig3_quality_confusion_matrix.{png,pdf}` (300 DPI + vector PDF)
 
+Stage 04B-4 / 04.5 generates (`docs/paper/figures/`):
+- `fig4_ablation_and_pareto.{png,pdf}` (300 DPI + vector PDF)
+
 Reads exclusively from locked JSON/CSV artifacts, obeying the Zero-Local-Dataset policy.
 """
 
@@ -29,6 +32,10 @@ DEFAULT_OUT_DIR = ROOT / "docs" / "paper" / "figs"
 DEFAULT_FIGURES_DIR = ROOT / "docs" / "paper" / "figures"
 DEFAULT_EPOCH_METRICS_CSV = ROOT / "docs" / "paper" / "02_training_logs" / "phase04b1_trackb_epoch_metrics.csv"
 DEFAULT_04B1_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b1_trackb_summary.json"
+DEFAULT_04B3_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b3_trackb_vqt_summary.json"
+DEFAULT_BTC_RAW = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b4_btc_raw_baseline.json"
+DEFAULT_04B4_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b4_tracka_kd_summary.json"
+DEFAULT_04B2_PARETO_CSV = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase04b2_pareto_grid.csv"
 DEFAULT_PCP_CSV = ROOT / "docs" / "paper" / "tables" / "baseline_pcp.csv"
 
 CLASS_ORDER = ["maj", "min", "7", "maj7", "min7", "hdim7", "sus2", "sus4", "5", "aug", "dim", "N"]
@@ -433,13 +440,266 @@ def generate_fig3(
     return png_path, pdf_path
 
 
+def generate_fig4(
+    pcp_csv: Path = DEFAULT_PCP_CSV,
+    btc_raw_json: Path = DEFAULT_BTC_RAW,
+    summary_04b1_json: Path = DEFAULT_04B1_SUMMARY,
+    summary_04b3_json: Path = DEFAULT_04B3_SUMMARY,
+    summary_04b4_json: Path = DEFAULT_04B4_SUMMARY,
+    pareto_csv: Path = DEFAULT_04B2_PARETO_CSV,
+    out_dir: Path = DEFAULT_FIGURES_DIR,
+) -> tuple[Path, Path]:
+    """Renders Figure 4 (`fig4_ablation_and_pareto.{png,pdf}`) at 300 DPI + vector PDF."""
+    pcp_mean: dict[str, float] = {}
+    with pcp_csv.open("r", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            if row["mode"] == "mode_b_rust_hsmm" and row["style"] == "comp" and row["fold"] == "mean":
+                pcp_mean = {m: float(row[m]) * 100.0 for m in ("root", "majmin", "mirex", "triads", "sevenths")}
+                break
+
+    s_btc = json.loads(btc_raw_json.read_text(encoding="utf-8"))
+    s_b1 = json.loads(summary_04b1_json.read_text(encoding="utf-8"))
+    s_b3 = json.loads(summary_04b3_json.read_text(encoding="utf-8"))
+    s_b4 = json.loads(summary_04b4_json.read_text(encoding="utf-8"))
+
+    btc_comp = s_btc["p1_lopo_6fold"]["direct_170"]["summary"]["comp"]["mean"]
+    b1_comp = s_b1["p1_lopo_6fold"]["mode_b_hsmm"]["summary"]["comp"]["mean"]
+    b3_comp = s_b3["p1_lopo_6fold"]["mode_b_hsmm"]["summary"]["comp"]["mean"]
+    b4_comp = s_b4["p1_lopo_6fold"]["mode_b_hsmm"]["summary"]["comp"]["mean"]
+
+    metrics = ("root", "majmin", "mirex", "triads", "sevenths")
+    gates = {"root": 86.0, "majmin": 82.0, "mirex": 82.0, "triads": 78.0, "sevenths": 68.0}
+    tick_labels = [
+        f"Root\n(Gate ≥{gates['root']:.0f}%)",
+        f"MajMin\n(Gate ≥{gates['majmin']:.0f}%)",
+        f"MIREX\n(Gate ≥{gates['mirex']:.0f}%)",
+        f"Triads\n(Gate ≥{gates['triads']:.0f}%)",
+        f"Sevenths\n(Gate ≥{gates['sevenths']:.0f}%)",
+    ]
+
+    systems = [
+        ("PCP Baseline (HSMM)", "#999999", [pcp_mean[m] for m in metrics]),
+        ("BTC-ISMIR19 Raw (170-cls)", "#E69F00", [float(btc_comp[m]) * 100.0 for m in metrics]),
+        ("Track B: asym_dual_hann (04B-1)", "#56B4E9", [float(b1_comp[m]) * 100.0 for m in metrics]),
+        ("Track B: hybrid_asym_vqt (04B-3)", "#0072B2", [float(b3_comp[m]) * 100.0 for m in metrics]),
+        ("Track A KD: hybrid_asym_vqt (04B-4)", "#D55E00", [float(b4_comp[m]) * 100.0 for m in metrics]),
+    ]
+
+    plt.rcParams.update(
+        {
+            "font.family": "DejaVu Sans",
+            "font.size": 9.0,
+            "axes.titlesize": 10.2,
+            "axes.titleweight": "bold",
+            "axes.labelsize": 9.2,
+            "xtick.labelsize": 8.3,
+            "ytick.labelsize": 8.4,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+        }
+    )
+
+    fig = plt.figure(figsize=(15.4, 6.2), dpi=300)
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.12, 1.0], wspace=0.24)
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax2 = fig.add_subplot(gs[0, 1])
+
+    # Panel (a): Grouped Bar Comparison vs Locked Audit Gate Thresholds
+    x = np.arange(len(metrics))
+    w = 0.155
+    offsets = np.array([-2.0, -1.0, 0.0, 1.0, 2.0]) * w
+    for idx, (label, color, vals) in enumerate(systems):
+        bars = ax1.bar(
+            x + offsets[idx],
+            vals,
+            width=w * 0.94,
+            color=color,
+            edgecolor="#222222",
+            linewidth=0.55,
+            label=label,
+            zorder=3,
+        )
+        for b, v in zip(bars, vals):
+            ax1.text(
+                b.get_x() + b.get_width() / 2.0,
+                v + 1.0,
+                f"{v:.1f}",
+                ha="center",
+                va="bottom",
+                rotation=90,
+                fontsize=6.8,
+                color="#111111",
+                fontweight="bold" if idx == 4 else "normal",
+                bbox=dict(facecolor="white", alpha=0.88, edgecolor="none", pad=0.35),
+                zorder=6,
+            )
+
+    for xi, m in enumerate(metrics):
+        ax1.plot(
+            [xi - 2.65 * w, xi + 2.65 * w],
+            [gates[m], gates[m]],
+            color="#B00020",
+            linestyle="--",
+            linewidth=1.55,
+            zorder=4,
+            label="Locked audit_gate.py threshold" if xi == 0 else None,
+        )
+
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(tick_labels)
+    ax1.set_ylabel("GuitarSet P1 6-Fold comp Accuracy (%)")
+    ax1.set_ylim(0.0, 114.0)
+    ax1.set_yticks([0, 20, 40, 60, 80, 100])
+    ax1.grid(axis="y", linestyle="--", alpha=0.35, zorder=0)
+    ax1.legend(loc="upper right", ncol=2, fontsize=7.1, frameon=True, facecolor="white", framealpha=0.92)
+    ax1.set_title("(a) Model Progression vs. Locked P1 comp Gate Thresholds (Mode B HSMM)")
+
+    # Panel (b): Real-Time Accuracy vs Algorithmic Latency Pareto Curve
+    series_map: dict[tuple[str, int, int], list[tuple[float, float, int, bool]]] = {}
+    pareto_pts: list[tuple[float, float]] = []
+    hsmm_2fold_vqt = 80.20
+    with pareto_csv.open("r", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            wn = str(row["window_name"])
+            wl = int(row["window_len"])
+            la = int(row["lookahead"])
+            dec = str(row["decoder"])
+            maj = float(row["mean_comp_majmin"]) * 100.0
+            if dec == "mode_b_hsmm" and wn == "hybrid_asym_vqt":
+                hsmm_2fold_vqt = maj
+            if row["is_realtime"] != "True" or dec == "mode_a_raw":
+                continue
+            lat = float(row["algorithmic_latency_ms"])
+            lv = int(row["viterbi_lag"])
+            is_par = row["is_pareto_optimal_majmin"] == "True"
+            series_map.setdefault((wn, wl, la), []).append((lat, maj, lv, is_par))
+            if is_par:
+                pareto_pts.append((lat, maj))
+
+    curve_specs = [
+        (("sym_hann", 32, 2), "sym_hann (W=32, L_a=2, 2-fold)", "#888888", ":", "v", 1.3),
+        (("causal_gammatone", 32, 2), "causal_gammatone (W=32, L_a=2, 2-fold)", "#009E73", "-.", "^", 1.4),
+        (("asym_dual_hann", 32, 2), "asym_dual_hann (W=32, L_a=2, 2-fold)", "#56B4E9", "--", "s", 1.4),
+        (("asym_dual_hann", 44, 2), "asym_dual_hann (W=44, L_a=2, 2-fold)", "#CC79A7", "--", "D", 1.5),
+        (("hybrid_asym_vqt", 32, 2), "Track B hybrid_asym_vqt (W=32, L_a=2, 2-fold)", "#0072B2", "-", "o", 2.0),
+    ]
+    for key, lbl, col, ls, mk, lw in curve_specs:
+        pts = sorted(series_map.get(key, []), key=lambda t: t[0])
+        if pts:
+            ax2.plot(
+                [p[0] for p in pts],
+                [p[1] for p in pts],
+                color=col,
+                linestyle=ls,
+                marker=mk,
+                markersize=4.8,
+                linewidth=lw,
+                label=lbl,
+                zorder=3,
+            )
+
+    if pareto_pts:
+        pareto_sorted = sorted(pareto_pts, key=lambda t: t[0])
+        ax2.plot(
+            [p[0] for p in pareto_sorted],
+            [p[1] for p in pareto_sorted],
+            color="#111111",
+            linestyle="--",
+            linewidth=1.35,
+            alpha=0.8,
+            zorder=4,
+            label="2-Fold Real-Time Pareto Frontier",
+        )
+
+    # Overlay Track A KD 6-fold real-time curve (hybrid_asym_vqt, W=32, L_a=2)
+    kd_pts: list[tuple[float, float, int]] = []
+    for lv in (0, 1, 2, 4, 8):
+        dk = f"live_lv{lv}"
+        if dk in s_b4["p1_lopo_6fold"]:
+            lat_ms = 63.82 + (2 + lv) * 46.44
+            maj_pct = float(s_b4["p1_lopo_6fold"][dk]["summary"]["comp"]["mean"]["majmin"]) * 100.0
+            kd_pts.append((lat_ms, maj_pct, lv))
+    if kd_pts:
+        ax2.plot(
+            [p[0] for p in kd_pts],
+            [p[1] for p in kd_pts],
+            color="#D55E00",
+            linestyle="-",
+            marker="*",
+            markersize=8.5,
+            linewidth=2.3,
+            zorder=5,
+            label="Track A KD hybrid_asym_vqt (6-Fold P1)",
+        )
+        ann_offsets = {
+            0: (14, 13),
+            2: (-18, 12),
+            4: (10, -23),
+            8: (-18, -24),
+        }
+        for lat_ms, maj_pct, lv in kd_pts:
+            if lv in ann_offsets:
+                dx, dy = ann_offsets[lv]
+                ax2.annotate(
+                    f"L_v={lv}\n({lat_ms:.0f}ms, {maj_pct:.1f}%)",
+                    xy=(lat_ms, maj_pct),
+                    xytext=(dx, dy),
+                    textcoords="offset points",
+                    ha="center",
+                    fontsize=6.9,
+                    color="#9E3B00",
+                    fontweight="bold",
+                    arrowprops=dict(arrowstyle="-", color="#D55E00", lw=0.7),
+                    bbox=dict(facecolor="white", alpha=0.82, edgecolor="none", pad=0.6),
+                    zorder=6,
+                )
+
+    kd_hsmm_pct = float(b4_comp["majmin"]) * 100.0
+    ax2.axhline(
+        kd_hsmm_pct,
+        color="#D55E00",
+        linestyle=":",
+        linewidth=1.4,
+        zorder=2,
+        label=f"Offline Mode B HSMM (Track A KD 6-fold: {kd_hsmm_pct:.2f}%)",
+    )
+    ax2.axhline(
+        hsmm_2fold_vqt,
+        color="#0072B2",
+        linestyle=":",
+        linewidth=1.25,
+        zorder=2,
+        label=f"Offline Mode B HSMM (Track B VQT 2-fold: {hsmm_2fold_vqt:.2f}%)",
+    )
+
+    ax2.set_xlabel("Theoretical Algorithmic Latency: group_delay + (L_a + L_v) × 46.44 ms")
+    ax2.set_ylabel("GuitarSet comp MajMin Accuracy (%)")
+    ax2.set_xlim(115.0, 735.0)
+    ax2.set_ylim(68.2, 83.2)
+    ax2.grid(True, linestyle="--", alpha=0.32, zorder=0)
+    ax2.legend(loc="lower right", fontsize=6.6, frameon=True, facecolor="white", framealpha=0.92)
+    ax2.set_title("(b) Real-Time Streaming Accuracy vs. Latency Pareto Curves")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png_path = out_dir / "fig4_ablation_and_pareto.png"
+    pdf_path = out_dir / "fig4_ablation_and_pareto.pdf"
+    fig.savefig(png_path, dpi=300, bbox_inches="tight")
+    fig.savefig(pdf_path, bbox_inches="tight")
+    plt.close(fig)
+    return png_path, pdf_path
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate FretCraft publication figures (fig1, fig2, fig3)")
-    parser.add_argument("--fig", choices=["fig1", "fig2", "fig3", "04b1", "all"], default="fig1")
+    parser = argparse.ArgumentParser(description="Generate FretCraft publication figures (fig1..fig4)")
+    parser.add_argument("--fig", choices=["fig1", "fig2", "fig3", "fig4", "04b1", "04b4", "all"], default="fig1")
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     parser.add_argument("--audit", type=Path, default=DEFAULT_AUDIT)
     parser.add_argument("--epoch-csv", type=Path, default=DEFAULT_EPOCH_METRICS_CSV)
     parser.add_argument("--summary-04b1", type=Path, default=DEFAULT_04B1_SUMMARY)
+    parser.add_argument("--summary-04b3", type=Path, default=DEFAULT_04B3_SUMMARY)
+    parser.add_argument("--btc-raw", type=Path, default=DEFAULT_BTC_RAW)
+    parser.add_argument("--summary-04b4", type=Path, default=DEFAULT_04B4_SUMMARY)
+    parser.add_argument("--pareto-csv", type=Path, default=DEFAULT_04B2_PARETO_CSV)
     parser.add_argument("--pcp-csv", type=Path, default=DEFAULT_PCP_CSV)
     parser.add_argument("--out-dir", type=Path, default=None)
     args = parser.parse_args()
@@ -456,6 +716,18 @@ def main() -> None:
         out3 = args.out_dir or DEFAULT_FIGURES_DIR
         p3_png, p3_pdf = generate_fig3(args.summary_04b1, out3)
         print(f"Generated Fig 3: {p3_png} ({p3_png.stat().st_size} B) & {p3_pdf} ({p3_pdf.stat().st_size} B)")
+    if args.fig in ("fig4", "04b4", "all"):
+        out4 = args.out_dir or DEFAULT_FIGURES_DIR
+        p4_png, p4_pdf = generate_fig4(
+            args.pcp_csv,
+            args.btc_raw,
+            args.summary_04b1,
+            args.summary_04b3,
+            args.summary_04b4,
+            args.pareto_csv,
+            out4,
+        )
+        print(f"Generated Fig 4: {p4_png} ({p4_png.stat().st_size} B) & {p4_pdf} ({p4_pdf.stat().st_size} B)")
 
 
 if __name__ == "__main__":

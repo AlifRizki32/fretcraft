@@ -443,3 +443,37 @@ def test_btc_raw_baseline_handles_overhanging_teacher_frames_and_masked_ref_labe
     assert res["p1_comp_direct_majmin"] == pytest.approx(1.0)
     assert res["p1_comp_marginalized_majmin"] == pytest.approx(1.0)
     assert res["sanity_gate_passed"] is True
+
+
+def test_stat_tests_phase045_and_fig4_generation(tmp_path: Path) -> None:
+    """Verifies Holm-Bonferroni / Wilcoxon math, `phase045_stat_tests.json`, and `fig4` rendering."""
+    from train.eval.generate_paper_figures import generate_fig4
+    from train.eval.stat_tests_phase045 import holm_bonferroni_adjust, paired_wilcoxon_summary
+
+    adj = holm_bonferroni_adjust([0.04, 0.005, 0.02])
+    assert adj == [0.04, 0.015, 0.04]
+
+    x = np.array([0.70, 0.72, 0.75, 0.78, 0.80, 0.74, 0.76, 0.79], dtype=np.float64)
+    y = x + 0.04
+    w_res = paired_wilcoxon_summary(x, y)
+    assert w_res["wins_cand"] == 8
+    assert w_res["losses_cand"] == 0
+    assert w_res["delta_mean"] == pytest.approx(0.04)
+    assert w_res["p_wilcoxon"] < 0.02
+    assert w_res["rank_biserial_r"] == pytest.approx(1.0)
+
+    stat_json = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase045_stat_tests.json"
+    assert stat_json.is_file()
+    rep = json.loads(stat_json.read_text(encoding="utf-8"))
+    for key in (
+        "mode_a_raw_vs_mode_b_hsmm_tracka_per_track",
+        "trackb_asym_vs_trackb_vqt_per_fold",
+        "trackb_vqt_vs_tracka_kd_per_fold",
+        "btc_raw_direct_vs_tracka_kd_hsmm_per_track",
+    ):
+        assert key in rep["comparisons"]
+        assert "majmin" in rep["comparisons"][key]["metrics"]
+
+    png_p, pdf_p = generate_fig4(out_dir=tmp_path / "figs")
+    assert png_p.is_file() and png_p.stat().st_size > 20_000
+    assert pdf_p.is_file() and pdf_p.stat().st_size > 5_000
