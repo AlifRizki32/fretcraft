@@ -26,6 +26,7 @@ __pycache__/
 crates/fretcraft-wasm/pkg/
 crates/fretcraft-wasm/pkg-node/
 crates/fretcraft-wasm/pkg-web/
+web/.wasm-pkg/
 
 # Audio, SoundFonts & ML binary artifacts
 *.wav

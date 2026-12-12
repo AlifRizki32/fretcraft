@@ -1,0 +1,409 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { CreditsView } from './components/CreditsView';
+import { FileStudioView } from './components/FileStudioView';
+import { LiveMicView } from './components/LiveMicView';
+import { ModelManagerBar } from './components/ModelManagerBar';
+import { Navbar } from './components/Navbar';
+import { I18nProvider } from './i18n/I18nContext';
+import {
+  DEFAULT_MODEL_PRECISION,
+  DEFAULT_PRODUCTION_TRACK,
+  DSP_CONTRACT,
+  getPinnedModelSpec,
+} from './lib/cdnPins';
+import { clearFretCraftCaches } from './lib/modelCache';
+import {
+  initTelemetryHook,
+  recordLiveTelemetry,
+  syncTelemetryModelStatus,
+} from './lib/telemetry';
+import type {
+  AppMode,
+  LiveChordUpdate,
+  LoadedModelStatus,
+  ModelPrecision,
+  OptimizationProfileId,
+  StudioAnalysisResult,
+  TrackId,
+  TuningId,
+  ViterbiLag,
+  WorkerRequest,
+  WorkerResponse,
+} from './types/fretcraft';
+
+function resolveModeFromPath(pathname: string): AppMode {
+  if (pathname === '/credits' || pathname.startsWith('/credits/')) return 'credits';
+  if (pathname === '/studio' || pathname.startsWith('/studio/')) return 'studio';
+  return 'live';
+}
+
+function buildInitialModelStatus(track: TrackId, precision: ModelPrecision): LoadedModelStatus {
+  const pin = getPinnedModelSpec(track, precision);
+  return {
+    ready: false,
+    loading: true,
+    track,
+    precision,
+    commitSha: pin.track.commitSha,
+    repoId: pin.track.repoId,
+    license: pin.track.license,
+    btcFree: pin.track.btcFree,
+    source: null,
+    sha256Verified: false,
+    modelSha256: pin.modelFile.sha256,
+    modelSizeBytes: pin.modelFile.size_bytes,
+    progress: {
+      stage: 'wasm',
+      loadedBytes: 0,
+      totalBytes: pin.modelFile.size_bytes,
+      percent: 0,
+    },
+    error: null,
+    ortConfig: {
+      numThreads: 1,
+      proxy: false,
+      crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
+    },
+  };
+}
+
+const FretCraftShell: React.FC = () => {
+  const [mode, setMode] = useState<AppMode>(() => resolveModeFromPath(window.location.pathname));
+  const [viterbiLag, setViterbiLag] = useState<ViterbiLag>(DSP_CONTRACT.liveViterbiLagDefault);
+  const [modelStatus, setModelStatus] = useState<LoadedModelStatus>(() =>
+    buildInitialModelStatus(DEFAULT_PRODUCTION_TRACK, DEFAULT_MODEL_PRECISION)
+  );
+  const [latestLive, setLatestLive] = useState<LiveChordUpdate | null>(null);
+  const [studioResult, setStudioResult] = useState<StudioAnalysisResult | null>(null);
+  const [studioProgress, setStudioProgress] = useState<{
+    stage: 'dsp' | 'inference' | 'hsmm' | 'voicing';
+    percent: number;
+  } | null>(null);
+  const [studioError, setStudioError] = useState<string | null>(null);
+
+  const workerRef = useRef<Worker | null>(null);
+  const activeReqIdRef = useRef<string>('');
+
+  const postToWorker = useCallback((msg: WorkerRequest, transfer?: Transferable[]) => {
+    const w = workerRef.current;
+    if (!w) return;
+    if (transfer && transfer.length > 0) {
+      w.postMessage(msg, transfer);
+    } else {
+      w.postMessage(msg);
+    }
+  }, []);
+
+  const loadModel = useCallback(
+    (track: TrackId, precision: ModelPrecision, forceRefresh = false) => {
+      setModelStatus(buildInitialModelStatus(track, precision));
+      postToWorker({ type: 'init_model', track, precision, forceRefresh });
+    },
+    [postToWorker]
+  );
+
+  // Sync URL navigation cleanly (/live, /studio, /credits)
+  const navigateTo = useCallback((nextMode: AppMode) => {
+    setMode(nextMode);
+    const targetPath = nextMode === 'credits' ? '/credits' : nextMode === 'studio' ? '/studio' : '/';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ mode: nextMode }, '', targetPath);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setMode(resolveModeFromPath(window.location.pathname));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // Initialize Dedicated Module Worker once and load default Track B INT8 model
+  useEffect(() => {
+    initTelemetryHook();
+    const worker = new Worker(new URL('./workers/fretcraft.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    workerRef.current = worker;
+
+    worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      const msg = event.data;
+      switch (msg.type) {
+        case 'model_progress':
+          setModelStatus((prev) => ({
+            ...prev,
+            loading: true,
+            progress: msg.progress,
+            source: msg.progress.source ?? prev.source,
+          }));
+          break;
+        case 'model_ready':
+          setModelStatus({
+            ready: true,
+            loading: false,
+            track: msg.track,
+            precision: msg.precision,
+            commitSha: msg.commitSha,
+            repoId: msg.repoId,
+            license: msg.license,
+            btcFree: msg.btcFree,
+            source: msg.source,
+            sha256Verified: msg.sha256Verified,
+            modelSha256: msg.modelSha256,
+            modelSizeBytes: msg.modelSizeBytes,
+            progress: {
+              stage: 'ready',
+              loadedBytes: msg.modelSizeBytes,
+              totalBytes: msg.modelSizeBytes,
+              percent: 100,
+              source: msg.source,
+              sha256Verified: true,
+            },
+            error: null,
+            ortConfig: msg.ortConfig,
+          });
+          break;
+        case 'live_update':
+          setLatestLive(msg.update);
+          recordLiveTelemetry(msg.update);
+          break;
+        case 'studio_progress':
+          if (msg.requestId === activeReqIdRef.current) {
+            setStudioProgress({ stage: msg.stage, percent: msg.percent });
+          }
+          break;
+        case 'studio_result':
+          if (msg.requestId === activeReqIdRef.current) {
+            setStudioProgress(null);
+            setStudioResult(msg.result);
+          }
+          break;
+        case 'studio_revoiced':
+          if (msg.requestId === activeReqIdRef.current) {
+            setStudioResult((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                tuning: msg.tuning,
+                profile: msg.profile,
+                activeCapo: msg.activeCapo,
+                totalVoicingCost: msg.totalVoicingCost,
+                autoCapo: msg.autoCapo,
+                segments: prev.segments.map((seg, idx) => ({
+                  ...seg,
+                  voicing: seg.symbol === 'N' ? null : (msg.voicings[idx] ?? seg.voicing),
+                })),
+              };
+            });
+          }
+          break;
+        case 'error':
+          if (msg.requestId && msg.requestId === activeReqIdRef.current) {
+            setStudioProgress(null);
+            setStudioError(msg.message);
+          } else {
+            setModelStatus((prev) => ({
+              ...prev,
+              loading: false,
+              ready: prev.ready && msg.code === 'LIVE_RUNTIME_ERROR',
+              error: msg.message,
+              progress: { ...prev.progress, stage: 'error', message: msg.message },
+            }));
+          }
+          break;
+      }
+    };
+
+    worker.onerror = (ev) => {
+      setModelStatus((prev) => ({
+        ...prev,
+        loading: false,
+        ready: false,
+        error: ev.message || 'Dedicated Module Worker failed to initialize.',
+        progress: { ...prev.progress, stage: 'error' },
+      }));
+    };
+
+    worker.postMessage({
+      type: 'init_model',
+      track: DEFAULT_PRODUCTION_TRACK,
+      precision: DEFAULT_MODEL_PRECISION,
+    } satisfies WorkerRequest);
+
+    return () => {
+      worker.terminate();
+      workerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    syncTelemetryModelStatus(modelStatus, viterbiLag);
+  }, [modelStatus, viterbiLag]);
+
+  const handleStartLive = useCallback(
+    (params: {
+      inputSampleRate: number;
+      viterbiLag: ViterbiLag;
+      tuning: TuningId;
+      capo: number;
+      profile: OptimizationProfileId;
+    }) => {
+      window.__FRETCRAFT_TELEMETRY__?.reset();
+      postToWorker({
+        type: 'live_start',
+        inputSampleRate: params.inputSampleRate,
+        viterbiLag: params.viterbiLag,
+        tuning: params.tuning,
+        capo: params.capo,
+        profile: params.profile,
+        enableTuningCompensation: true,
+      });
+    },
+    [postToWorker]
+  );
+
+  const handleUpdateLiveConfig = useCallback(
+    (params: {
+      viterbiLag: ViterbiLag;
+      tuning: TuningId;
+      capo: number;
+      profile: OptimizationProfileId;
+    }) => {
+      postToWorker({
+        type: 'live_config',
+        viterbiLag: params.viterbiLag,
+        tuning: params.tuning,
+        capo: params.capo,
+        profile: params.profile,
+      });
+    },
+    [postToWorker]
+  );
+
+  const handlePushPcm = useCallback(
+    (samples: Float32Array) => {
+      postToWorker(
+        {
+          type: 'live_pcm',
+          samples,
+          sentAtPerfMs: performance.now(),
+        },
+        [samples.buffer]
+      );
+    },
+    [postToWorker]
+  );
+
+  const handleStopLive = useCallback(() => {
+    postToWorker({ type: 'live_stop' });
+  }, [postToWorker]);
+
+  const handleAnalyzeAudio = useCallback(
+    (params: {
+      fileName: string;
+      samples: Float32Array;
+      sampleRate: number;
+      tuning: TuningId;
+      profile: OptimizationProfileId;
+      capo: number | 'auto';
+    }) => {
+      const reqId = `studio-${Date.now()}`;
+      activeReqIdRef.current = reqId;
+      setStudioError(null);
+      setStudioProgress({ stage: 'dsp', percent: 1 });
+      const copy = new Float32Array(params.samples);
+      postToWorker(
+        {
+          type: 'studio_analyze',
+          requestId: reqId,
+          fileName: params.fileName,
+          samples: copy,
+          sampleRate: params.sampleRate,
+          tuning: params.tuning,
+          profile: params.profile,
+          capo: params.capo,
+        },
+        [copy.buffer]
+      );
+    },
+    [postToWorker]
+  );
+
+  const handleRevoice = useCallback(
+    (params: {
+      segments: Array<{ state: number; bass: number | null }>;
+      tuning: TuningId;
+      profile: OptimizationProfileId;
+      capo: number | 'auto';
+    }) => {
+      const reqId = `revoice-${Date.now()}`;
+      activeReqIdRef.current = reqId;
+      postToWorker({
+        type: 'studio_revoice',
+        requestId: reqId,
+        segments: params.segments,
+        tuning: params.tuning,
+        profile: params.profile,
+        capo: params.capo,
+      });
+    },
+    [postToWorker]
+  );
+
+  const handleClearCache = useCallback(async () => {
+    await clearFretCraftCaches();
+    loadModel(modelStatus.track, modelStatus.precision, true);
+  }, [loadModel, modelStatus.precision, modelStatus.track]);
+
+  return (
+    <div className="app-shell">
+      <Navbar mode={mode} onNavigate={navigateTo} modelStatus={modelStatus} />
+
+      {mode !== 'credits' && (
+        <ModelManagerBar
+          status={modelStatus}
+          onSelectTrack={(tr) => loadModel(tr, modelStatus.precision)}
+          onSelectPrecision={(pr) => loadModel(modelStatus.track, pr)}
+          onRetry={() => loadModel(modelStatus.track, modelStatus.precision, true)}
+          onClearCache={() => void handleClearCache()}
+        />
+      )}
+
+      <main>
+        {mode === 'live' && (
+          <LiveMicView
+            modelReady={modelStatus.ready}
+            viterbiLag={viterbiLag}
+            onChangeViterbiLag={setViterbiLag}
+            latestUpdate={latestLive}
+            onStartLive={handleStartLive}
+            onUpdateLiveConfig={handleUpdateLiveConfig}
+            onPushPcm={handlePushPcm}
+            onStopLive={handleStopLive}
+          />
+        )}
+
+        {mode === 'studio' && (
+          <FileStudioView
+            modelStatus={modelStatus}
+            studioResult={studioResult}
+            studioProgress={studioProgress}
+            studioError={studioError}
+            onAnalyzeAudio={handleAnalyzeAudio}
+            onRevoice={handleRevoice}
+            onDismissError={() => setStudioError(null)}
+          />
+        )}
+
+        {mode === 'credits' && <CreditsView onBack={() => navigateTo('studio')} />}
+      </main>
+    </div>
+  );
+};
+
+export const App: React.FC = () => (
+  <I18nProvider>
+    <FretCraftShell />
+  </I18nProvider>
+);
+
+export default App;

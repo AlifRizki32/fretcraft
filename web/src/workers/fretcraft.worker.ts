@@ -1,0 +1,871 @@
+/**
+ * FretCraft v1.2 Dedicated Module Worker
+ *
+ * Runs 100% of DSP (`crates/fretcraft-wasm`), ONNX inference (`onnxruntime-web/wasm`),
+ * temporal decoding (`WasmLiveDecoder` / `WasmFactoredHsmm`), and biomechanical voicing
+ * optimization (`WasmVoicingSolver` / `WasmLiveVoicingTracker`) off the main thread.
+ *
+ * Locked runtime invariants:
+ * - `ort.env.wasm.numThreads = 1`
+ * - `ort.env.wasm.proxy = false`
+ * - Zero `SharedArrayBuffer` / COOP / COEP requirement.
+ * - Mandatory WebCrypto SHA-256 verification before `ort.InferenceSession.create()`.
+ */
+
+import * as ort from 'onnxruntime-web/wasm';
+import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
+import initWasm, {
+  WasmFactoredHsmm,
+  WasmLiveDecoder,
+  WasmLiveVoicingTracker,
+  WasmStreamProcessor,
+  WasmVoicingSolver,
+} from '@wasm/fretcraft_wasm.js';
+import { DSP_CONTRACT, getPinnedModelSpec } from '../lib/cdnPins';
+import {
+  buildNormalizedCausalWindow,
+  combineFactoredLogProbs133,
+  isLowConfidenceOrSolo,
+  logSoftmaxInto,
+  NO_CHORD_STATE,
+  NUM_BASS_CLASSES,
+  NUM_CHORD_STATES,
+  NUM_CQT_BINS,
+  stateBassToHarte,
+  stateBassToSymbol,
+} from '../lib/chordMath';
+import { fetchVerifiedPinnedAsset } from '../lib/modelCache';
+import type {
+  AutoCapoSummary,
+  CacheSource,
+  LiveChordUpdate,
+  ModelManifestJson,
+  ModelPrecision,
+  OptimizationProfileId,
+  StudioAnalysisResult,
+  StudioSegment,
+  TrackId,
+  TuningId,
+  ViterbiLag,
+  VoicingData,
+  WorkerRequest,
+  WorkerResponse,
+} from '../types/fretcraft';
+
+interface WasmStreamFrameJs {
+  frame_index: number;
+  timestamp_sec: number;
+  raw_log_cqt: number[];
+  tuned_log_cqt: number[];
+  tuning_cents: number;
+  tuning_confidence: number;
+}
+
+interface WasmLiveDecisionJs {
+  frame_index: number;
+  tentative_state: number;
+  tentative_bass: number | null;
+  tentative_symbol: string;
+  tentative_confidence: number;
+  top2_state: number;
+  top2_bass: number | null;
+  top2_symbol: string;
+  top2_confidence: number;
+  committed: {
+    frame_index: number;
+    state: number;
+    bass: number | null;
+    symbol: string;
+  } | null;
+}
+
+interface WasmHsmmResultJs {
+  total_score: number;
+  frame_states: number[];
+  segments: Array<{
+    state: number;
+    start_frame: number;
+    duration: number;
+    bass: number | null;
+  }>;
+}
+
+interface WasmAutoCapoJs {
+  best_capo: number;
+  best_objective: number;
+  capo_objectives: Array<[number, number]>;
+  best_voicings: VoicingData[];
+}
+
+interface WasmProgressionJs {
+  total_cost: number;
+  voicings: VoicingData[];
+}
+
+// Lock ONNX Runtime Web single-threaded non-proxy execution (COOP/COEP OFF)
+// Resolves single Vite-hashed ort-wasm-simd-threaded.wasm (< 15 MiB) without duplicating assets.
+const resolvedOrtWasmUrl =
+  typeof self !== 'undefined' && self.location?.origin
+    ? new URL(ortWasmUrl, self.location.origin).href
+    : ortWasmUrl;
+ort.env.wasm.numThreads = 1;
+ort.env.wasm.proxy = false;
+ort.env.wasm.wasmPaths = { wasm: resolvedOrtWasmUrl };
+
+let wasmInitialized = false;
+let session: ort.InferenceSession | null = null;
+let activeManifest: ModelManifestJson | null = null;
+let normMean = new Float32Array(NUM_CQT_BINS);
+let normStd = new Float32Array(NUM_CQT_BINS).fill(1.0);
+let hsmmDecoder: WasmFactoredHsmm | null = null;
+let voicingSolver: WasmVoicingSolver | null = null;
+
+// Live streaming runtime state
+let liveActive = false;
+let streamProc: WasmStreamProcessor | null = null;
+let liveDecoder: WasmLiveDecoder | null = null;
+let liveVoicingTracker: WasmLiveVoicingTracker | null = null;
+let liveRingBuffer: Float32Array[] = [];
+let liveLastVoicingKey = '';
+let liveLastVoicing: VoicingData | null = null;
+let liveConfig = {
+  viterbiLag: DSP_CONTRACT.liveViterbiLagDefault as ViterbiLag,
+  tuning: 'eadgbe' as TuningId,
+  capo: 0,
+  profile: 'beginner' as OptimizationProfileId,
+};
+
+const livePcmQueue: Array<{ samples: Float32Array; sentAtPerfMs: number }> = [];
+let drainingLiveQueue = false;
+
+function post(msg: WorkerResponse): void {
+  self.postMessage(msg);
+}
+
+async function ensureWasmReady(): Promise<void> {
+  if (wasmInitialized) return;
+  post({
+    type: 'model_progress',
+    progress: { stage: 'wasm', loadedBytes: 0, totalBytes: 1, percent: 5 },
+  });
+  await initWasm();
+  voicingSolver = new WasmVoicingSolver(null);
+  wasmInitialized = true;
+}
+
+function getDspParams() {
+  const m = activeManifest?.dsp_contract;
+  return {
+    windowName: m?.window_name ?? DSP_CONTRACT.windowName,
+    gamma: m?.vqt_gamma ?? DSP_CONTRACT.vqtGamma,
+    rho: m?.asymmetry_rho ?? DSP_CONTRACT.asymmetryRho,
+    hopSize: m?.hop_size_samples ?? DSP_CONTRACT.hopSizeSamples,
+    hopMs: m?.hop_ms ?? DSP_CONTRACT.hopMs,
+    windowLen: m?.window_len ?? DSP_CONTRACT.windowLen,
+    lookahead: m?.lookahead ?? DSP_CONTRACT.lookahead,
+    sampleRate: m?.sample_rate_hz ?? DSP_CONTRACT.sampleRateHz,
+  };
+}
+
+function buildLiveDecoderForLag(lag: ViterbiLag): WasmLiveDecoder {
+  const pStay = activeManifest?.decoder_priors?.p_tail ?? 0.92;
+  const clampedMax = Math.min(0.985, Math.max(0.5, pStay));
+  return new WasmLiveDecoder(lag, 0.2, clampedMax);
+}
+
+function rebuildHsmmFromManifest(manifest: ModelManifestJson): void {
+  if (hsmmDecoder) {
+    hsmmDecoder.free();
+    hsmmDecoder = null;
+  }
+  const p = manifest.decoder_priors;
+  if (
+    p &&
+    p.num_states === NUM_CHORD_STATES &&
+    p.log_init?.length === NUM_CHORD_STATES &&
+    p.log_trans?.length === NUM_CHORD_STATES * NUM_CHORD_STATES &&
+    p.log_dur?.length === NUM_CHORD_STATES * p.d_max
+  ) {
+    hsmmDecoder = WasmFactoredHsmm.custom(
+      p.num_states,
+      p.d_max,
+      p.p_tail,
+      Float64Array.from(p.log_init),
+      Float64Array.from(p.log_trans),
+      Float64Array.from(p.log_dur)
+    );
+  } else {
+    hsmmDecoder = WasmFactoredHsmm.default_guitar();
+  }
+}
+
+async function handleInitModel(
+  track: TrackId,
+  precision: ModelPrecision,
+  forceRefresh = false
+): Promise<void> {
+  await ensureWasmReady();
+
+  const resolved = getPinnedModelSpec(track, precision);
+
+  // 1. Fetch + WebCrypto SHA-256 verify `model-manifest.json`
+  post({
+    type: 'model_progress',
+    progress: {
+      stage: 'manifest',
+      loadedBytes: 0,
+      totalBytes: resolved.manifestFile.size_bytes,
+      percent: 12,
+    },
+  });
+
+  const manifestAsset = await fetchVerifiedPinnedAsset({
+    cacheName: resolved.cacheName,
+    url: resolved.manifestFile.url,
+    expectedSha256: resolved.manifestFile.sha256,
+    expectedSizeBytes: resolved.manifestFile.size_bytes,
+    forceRefresh,
+    onProgress: (loaded, total, source) => {
+      post({
+        type: 'model_progress',
+        progress: {
+          stage: 'manifest',
+          loadedBytes: loaded,
+          totalBytes: total,
+          percent: Math.round(12 + 18 * (total > 0 ? loaded / total : 1)),
+          source,
+        },
+      });
+    },
+  });
+
+  const manifestText = new TextDecoder('utf-8').decode(manifestAsset.buffer);
+  const manifest = JSON.parse(manifestText) as ModelManifestJson;
+
+  // 2. Fetch + WebCrypto SHA-256 verify pinned `.onnx` file
+  const modelAsset = await fetchVerifiedPinnedAsset({
+    cacheName: resolved.cacheName,
+    url: resolved.modelFile.url,
+    expectedSha256: resolved.modelFile.sha256,
+    expectedSizeBytes: resolved.modelFile.size_bytes,
+    forceRefresh,
+    onProgress: (loaded, total, source) => {
+      post({
+        type: 'model_progress',
+        progress: {
+          stage: 'onnx',
+          loadedBytes: loaded,
+          totalBytes: total,
+          percent: Math.round(30 + 55 * (total > 0 ? loaded / total : 1)),
+          source,
+        },
+      });
+    },
+  });
+
+  // 3. Instantiate ONNX Runtime Web WASM session (strictly single-threaded, no proxy)
+  post({
+    type: 'model_progress',
+    progress: {
+      stage: 'session',
+      loadedBytes: modelAsset.sizeBytes,
+      totalBytes: modelAsset.sizeBytes,
+      percent: 90,
+      source: modelAsset.source,
+      sha256Verified: true,
+    },
+  });
+
+  if (session) {
+    await session.release();
+    session = null;
+  }
+
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.proxy = false;
+  ort.env.wasm.wasmPaths = { wasm: resolvedOrtWasmUrl };
+
+  session = await ort.InferenceSession.create(new Uint8Array(modelAsset.buffer), {
+    executionProviders: ['wasm'],
+    graphOptimizationLevel: 'all',
+  });
+
+  activeManifest = manifest;
+  normMean = Float32Array.from(manifest.norm_stats.mean);
+  normStd = Float32Array.from(manifest.norm_stats.std);
+  rebuildHsmmFromManifest(manifest);
+
+  const combinedSource: CacheSource =
+    manifestAsset.source === 'cache' && modelAsset.source === 'cache' ? 'cache' : 'network';
+
+  post({
+    type: 'model_ready',
+    track: resolved.track.id,
+    precision: resolved.precision,
+    commitSha: resolved.track.commitSha,
+    repoId: resolved.track.repoId,
+    license: resolved.track.license,
+    btcFree: resolved.track.btcFree,
+    source: combinedSource,
+    sha256Verified: true,
+    modelSha256: modelAsset.sha256,
+    modelSizeBytes: modelAsset.sizeBytes,
+    ortConfig: {
+      numThreads: Number(ort.env.wasm.numThreads ?? 1),
+      proxy: Boolean(ort.env.wasm.proxy),
+      crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
+    },
+  });
+}
+
+function resetLiveObjects(): void {
+  if (streamProc) {
+    streamProc.free();
+    streamProc = null;
+  }
+  if (liveDecoder) {
+    liveDecoder.free();
+    liveDecoder = null;
+  }
+  if (liveVoicingTracker) {
+    liveVoicingTracker.free();
+    liveVoicingTracker = null;
+  }
+  liveRingBuffer = [];
+  liveLastVoicingKey = '';
+  liveLastVoicing = null;
+  livePcmQueue.length = 0;
+}
+
+function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): void {
+  if (!session || !wasmInitialized) {
+    post({ type: 'error', code: 'MODEL_NOT_READY', message: 'Model is not loaded yet.' });
+    return;
+  }
+  resetLiveObjects();
+  const dsp = getDspParams();
+  streamProc = new WasmStreamProcessor(
+    req.inputSampleRate,
+    dsp.windowName,
+    dsp.rho,
+    null,
+    null,
+    dsp.gamma,
+    dsp.hopSize,
+    req.enableTuningCompensation
+  );
+  liveConfig = {
+    viterbiLag: req.viterbiLag,
+    tuning: req.tuning,
+    capo: req.capo,
+    profile: req.profile,
+  };
+  liveDecoder = buildLiveDecoderForLag(req.viterbiLag);
+  liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
+
+  // Initialize rolling ring buffer of W zero raw log1p frames
+  liveRingBuffer = Array.from({ length: dsp.windowLen }, () => new Float32Array(NUM_CQT_BINS));
+  liveActive = true;
+}
+
+function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>): void {
+  const lagChanged = liveConfig.viterbiLag !== req.viterbiLag;
+  const voicingChanged =
+    liveConfig.tuning !== req.tuning ||
+    liveConfig.capo !== req.capo ||
+    liveConfig.profile !== req.profile;
+
+  liveConfig = {
+    viterbiLag: req.viterbiLag,
+    tuning: req.tuning,
+    capo: req.capo,
+    profile: req.profile,
+  };
+
+  if (liveActive && lagChanged) {
+    if (liveDecoder) liveDecoder.free();
+    liveDecoder = buildLiveDecoderForLag(req.viterbiLag);
+  }
+  if (liveActive && voicingChanged) {
+    if (liveVoicingTracker) liveVoicingTracker.free();
+    liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
+    liveLastVoicingKey = '';
+    liveLastVoicing = null;
+  }
+}
+
+function handleLiveStop(): void {
+  liveActive = false;
+  resetLiveObjects();
+}
+
+async function drainLiveQueue(): Promise<void> {
+  if (drainingLiveQueue) return;
+  drainingLiveQueue = true;
+
+  try {
+    const dsp = getDspParams();
+    const inputName = session?.inputNames[0] ?? 'cqt_window';
+    const windowBuf = new Float32Array(dsp.windowLen * NUM_CQT_BINS);
+    const chordLp = new Float32Array(NUM_CHORD_STATES);
+    const bassLp = new Float32Array(NUM_BASS_CLASSES);
+
+    while (liveActive && livePcmQueue.length > 0 && session && streamProc && liveDecoder && liveVoicingTracker) {
+      const item = livePcmQueue.shift()!;
+      const qDepth = livePcmQueue.length;
+
+      const t0 = performance.now();
+      const frames = streamProc.push(item.samples) as WasmStreamFrameJs[];
+      const t1 = performance.now();
+      const dspMsTotal = t1 - t0;
+
+      if (!frames || frames.length === 0) {
+        continue;
+      }
+
+      const dspPerFrame = dspMsTotal / frames.length;
+
+      for (const fr of frames) {
+        if (!liveActive || !session || !liveDecoder || !liveVoicingTracker) break;
+
+        // Shift rolling causal ring buffer (length W = 32)
+        liveRingBuffer.shift();
+        liveRingBuffer.push(Float32Array.from(fr.tuned_log_cqt));
+
+        // Normalize W x 144 window in-place
+        for (let w = 0; w < dsp.windowLen; w++) {
+          const row = liveRingBuffer[w];
+          const base = w * NUM_CQT_BINS;
+          for (let b = 0; b < NUM_CQT_BINS; b++) {
+            const sd = normStd[b] > 1e-8 ? normStd[b] : 1.0;
+            windowBuf[base + b] = (row[b] - normMean[b]) / sd;
+          }
+        }
+
+        const tInf0 = performance.now();
+        const tensor = new ort.Tensor('float32', windowBuf, [1, dsp.windowLen, NUM_CQT_BINS]);
+        const outputs = await session.run({ [inputName]: tensor });
+        const rootData = outputs.root_logits.data as Float32Array;
+        const qualData = outputs.quality_logits.data as Float32Array;
+        const bassData = outputs.bass_logits.data as Float32Array;
+        const bndData = outputs.boundary_prob.data as Float32Array;
+
+        combineFactoredLogProbs133(rootData, qualData, 0, 0, chordLp, 0);
+        logSoftmaxInto(bassData, 0, NUM_BASS_CLASSES, bassLp, 0);
+        const bndProb = Math.min(1, Math.max(0, Number(bndData[0] ?? 0)));
+
+        const dec = liveDecoder.step(chordLp, bassLp, bndProb) as WasmLiveDecisionJs;
+        const tInf1 = performance.now();
+        const inferMs = tInf1 - tInf0;
+
+        // Track ergonomic voicing using committed chord (or tentative during initial lag warmup)
+        const targetState = dec.committed ? dec.committed.state : dec.tentative_state;
+        const targetBass = dec.committed ? dec.committed.bass : dec.tentative_bass;
+        let voicing: VoicingData | null = liveLastVoicing;
+
+        if (targetState === NO_CHORD_STATE) {
+          voicing = null;
+          liveLastVoicing = null;
+          liveLastVoicingKey = 'N';
+        } else {
+          const vKey = `${targetState}:${targetBass ?? -1}`;
+          if (vKey !== liveLastVoicingKey) {
+            try {
+              voicing = liveVoicingTracker.step(targetState, targetBass) as VoicingData;
+              liveLastVoicing = voicing;
+              liveLastVoicingKey = vKey;
+            } catch {
+              voicing = liveLastVoicing;
+            }
+          }
+        }
+
+        const totalFrameMs = dspPerFrame + inferMs;
+        const rtf = totalFrameMs / dsp.hopMs;
+        const update: LiveChordUpdate = {
+          frameIndex: fr.frame_index,
+          timestampSec: fr.timestamp_sec,
+          tentativeState: dec.tentative_state,
+          tentativeBass: dec.tentative_bass,
+          tentativeSymbol: dec.tentative_symbol,
+          tentativeHarte: stateBassToHarte(dec.tentative_state, dec.tentative_bass),
+          tentativeConfidence: dec.tentative_confidence,
+          top2State: dec.top2_state,
+          top2Bass: dec.top2_bass,
+          top2Symbol: dec.top2_symbol,
+          top2Confidence: dec.top2_confidence,
+          committed: dec.committed
+            ? {
+                frameIndex: dec.committed.frame_index,
+                state: dec.committed.state,
+                bass: dec.committed.bass,
+                symbol: dec.committed.symbol,
+                harte: stateBassToHarte(dec.committed.state, dec.committed.bass),
+              }
+            : null,
+          voicing,
+          tuningCents: fr.tuning_cents,
+          tuningConfidence: fr.tuning_confidence,
+          tuningActive: fr.tuning_confidence > 0.55,
+          soloLikely: isLowConfidenceOrSolo(
+            dec.tentative_confidence,
+            dec.top2_confidence,
+            dec.tentative_state
+          ),
+          dspMs: Number(dspPerFrame.toFixed(3)),
+          inferMs: Number(inferMs.toFixed(3)),
+          rtf: Number(rtf.toFixed(4)),
+          queueDepth: qDepth,
+          emittedAtPerfMs: performance.now(),
+        };
+
+        post({ type: 'live_update', update });
+      }
+    }
+  } catch (err) {
+    post({
+      type: 'error',
+      code: 'LIVE_RUNTIME_ERROR',
+      message: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    drainingLiveQueue = false;
+  }
+}
+
+function solveStudioVoicings(
+  segSpecs: Array<{ state: number; bass: number | null }>,
+  tuning: TuningId,
+  profile: OptimizationProfileId,
+  capoChoice: number | 'auto'
+): {
+  activeCapo: number;
+  totalCost: number;
+  voicings: Array<VoicingData | null>;
+  autoCapo: AutoCapoSummary;
+} {
+  if (!voicingSolver) {
+    throw new Error('WASM VoicingSolver is not initialized');
+  }
+
+  // Filter non-N chord indices so DP solves smooth trajectories across actual playable chords
+  const chordIndices: number[] = [];
+  const chordInputs: Array<{ state: number; bass: number | null }> = [];
+  for (let i = 0; i < segSpecs.length; i++) {
+    if (segSpecs[i].state >= 0 && segSpecs[i].state < NO_CHORD_STATE) {
+      chordIndices.push(i);
+      chordInputs.push({ state: segSpecs[i].state, bass: segSpecs[i].bass });
+    }
+  }
+
+  if (chordInputs.length === 0) {
+    return {
+      activeCapo: typeof capoChoice === 'number' ? capoChoice : 0,
+      totalCost: 0,
+      voicings: segSpecs.map(() => null),
+      autoCapo: {
+        bestCapo: 0,
+        bestObjective: 0,
+        capoObjectives: Array.from({ length: 8 }, (_, c) => ({ capo: c, objective: 0 })),
+        bestVoicings: [],
+      },
+    };
+  }
+
+  const autoRaw = voicingSolver.optimize_auto_capo(chordInputs, tuning, profile) as WasmAutoCapoJs;
+  const autoCapo: AutoCapoSummary = {
+    bestCapo: autoRaw.best_capo,
+    bestObjective: autoRaw.best_objective,
+    capoObjectives: autoRaw.capo_objectives.map(([capo, objective]) => ({ capo, objective })),
+    bestVoicings: autoRaw.best_voicings,
+  };
+
+  let activeCapo: number;
+  let totalCost: number;
+  let solvedChordVoicings: VoicingData[];
+
+  if (capoChoice === 'auto' || capoChoice === autoCapo.bestCapo) {
+    activeCapo = autoCapo.bestCapo;
+    totalCost = autoCapo.bestObjective;
+    solvedChordVoicings = autoCapo.bestVoicings;
+  } else {
+    activeCapo = Math.max(0, Math.min(7, Math.round(capoChoice)));
+    const prog = voicingSolver.optimize_progression(
+      chordInputs,
+      tuning,
+      activeCapo,
+      profile
+    ) as WasmProgressionJs;
+    totalCost = prog.total_cost;
+    solvedChordVoicings = prog.voicings;
+  }
+
+  const voicings: Array<VoicingData | null> = segSpecs.map(() => null);
+  for (let k = 0; k < chordIndices.length; k++) {
+    voicings[chordIndices[k]] = solvedChordVoicings[k] ?? null;
+  }
+
+  return { activeCapo, totalCost, voicings, autoCapo };
+}
+
+async function handleStudioAnalyze(
+  req: Extract<WorkerRequest, { type: 'studio_analyze' }>
+): Promise<void> {
+  if (!session || !wasmInitialized || !hsmmDecoder || !voicingSolver) {
+    post({
+      type: 'error',
+      requestId: req.requestId,
+      code: 'MODEL_NOT_READY',
+      message: 'Model is not loaded yet.',
+    });
+    return;
+  }
+
+  const tStart = performance.now();
+  const dsp = getDspParams();
+
+  // Stage 1: Streaming-parity WASM DSP (rubato -> Hybrid Asym-VQT -> tuning Lanczos-3)
+  post({ type: 'studio_progress', requestId: req.requestId, stage: 'dsp', percent: 2 });
+  const tDsp0 = performance.now();
+  const proc = new WasmStreamProcessor(
+    req.sampleRate,
+    dsp.windowName,
+    dsp.rho,
+    null,
+    null,
+    dsp.gamma,
+    dsp.hopSize,
+    true
+  );
+
+  const rawFrames: Float32Array[] = [];
+  let centsWeightedSum = 0;
+  let centsWeightTotal = 0;
+
+  try {
+    const chunkLen = Math.max(4096, req.sampleRate); // ~1 second per progress update
+    for (let off = 0; off < req.samples.length; off += chunkLen) {
+      const slice = req.samples.subarray(off, Math.min(req.samples.length, off + chunkLen));
+      const chunkFrames = proc.push(slice) as WasmStreamFrameJs[];
+      for (const fr of chunkFrames) {
+        rawFrames.push(Float32Array.from(fr.tuned_log_cqt));
+        const w = Math.max(0.05, fr.tuning_confidence);
+        centsWeightedSum += fr.tuning_cents * w;
+        centsWeightTotal += w;
+      }
+      const frac = Math.min(1, (off + slice.length) / Math.max(1, req.samples.length));
+      post({
+        type: 'studio_progress',
+        requestId: req.requestId,
+        stage: 'dsp',
+        percent: Math.round(2 + frac * 26),
+      });
+    }
+    const tailFrames = proc.flush() as WasmStreamFrameJs[];
+    for (const fr of tailFrames) {
+      rawFrames.push(Float32Array.from(fr.tuned_log_cqt));
+    }
+  } finally {
+    proc.free();
+  }
+  const tDsp1 = performance.now();
+
+  const numFrames = rawFrames.length;
+  const durationSec = req.samples.length / req.sampleRate;
+  const meanTuningCents = centsWeightTotal > 0 ? centsWeightedSum / centsWeightTotal : 0;
+
+  // Stage 2: Batched ONNX Runtime Web WASM Inference
+  const tInf0 = performance.now();
+  const chordLpFlat = new Float32Array(numFrames * NUM_CHORD_STATES);
+  const bassLpFlat = new Float32Array(numFrames * NUM_BASS_CLASSES);
+  const batchSize = 32;
+  const inputName = session.inputNames[0] ?? 'cqt_window';
+
+  for (let s0 = 0; s0 < numFrames; s0 += batchSize) {
+    const bLen = Math.min(batchSize, numFrames - s0);
+    const batchData = new Float32Array(bLen * dsp.windowLen * NUM_CQT_BINS);
+    for (let i = 0; i < bLen; i++) {
+      buildNormalizedCausalWindow(
+        rawFrames,
+        s0 + i,
+        normMean,
+        normStd,
+        dsp.windowLen,
+        dsp.lookahead,
+        batchData,
+        i * dsp.windowLen * NUM_CQT_BINS
+      );
+    }
+
+    const inputTensor = new ort.Tensor('float32', batchData, [bLen, dsp.windowLen, NUM_CQT_BINS]);
+    const outputs = await session.run({ [inputName]: inputTensor });
+    const rData = outputs.root_logits.data as Float32Array;
+    const qData = outputs.quality_logits.data as Float32Array;
+    const bData = outputs.bass_logits.data as Float32Array;
+
+    for (let i = 0; i < bLen; i++) {
+      const frameIdx = s0 + i;
+      combineFactoredLogProbs133(
+        rData,
+        qData,
+        i * 13,
+        i * 12,
+        chordLpFlat,
+        frameIdx * NUM_CHORD_STATES
+      );
+      logSoftmaxInto(bData, i * NUM_BASS_CLASSES, NUM_BASS_CLASSES, bassLpFlat, frameIdx * NUM_BASS_CLASSES);
+    }
+
+    const frac = Math.min(1, (s0 + bLen) / Math.max(1, numFrames));
+    post({
+      type: 'studio_progress',
+      requestId: req.requestId,
+      stage: 'inference',
+      percent: Math.round(28 + frac * 54),
+    });
+  }
+  const tInf1 = performance.now();
+
+  // Stage 3: Factored HSMM Offline Decoding
+  post({ type: 'studio_progress', requestId: req.requestId, stage: 'hsmm', percent: 85 });
+  const tHsmm0 = performance.now();
+  const hsmmOut =
+    numFrames > 0
+      ? (hsmmDecoder.decode(chordLpFlat, numFrames, bassLpFlat) as WasmHsmmResultJs)
+      : { total_score: 0, frame_states: [], segments: [] };
+  const tHsmm1 = performance.now();
+
+  // Stage 4: Ergonomic DP Voicing + Smart Auto-Capo (0..7)
+  post({ type: 'studio_progress', requestId: req.requestId, stage: 'voicing', percent: 93 });
+  const tVoic0 = performance.now();
+  const hopSec = dsp.hopSize / dsp.sampleRate;
+  const segSpecs = hsmmOut.segments.map((seg) => ({
+    state: seg.state,
+    bass: seg.bass ?? null,
+  }));
+  const solved = solveStudioVoicings(segSpecs, req.tuning, req.profile, req.capo);
+  const tVoic1 = performance.now();
+
+  const segments: StudioSegment[] = hsmmOut.segments.map((seg, idx) => {
+    const startSec = seg.start_frame * hopSec;
+    const endSec = Math.min(durationSec, (seg.start_frame + seg.duration) * hopSec);
+    return {
+      index: idx,
+      startFrame: seg.start_frame,
+      durationFrames: seg.duration,
+      startSec,
+      endSec: Math.max(startSec, endSec),
+      state: seg.state,
+      bass: seg.bass ?? null,
+      symbol: stateBassToSymbol(seg.state, seg.bass),
+      harte: stateBassToHarte(seg.state, seg.bass),
+      voicing: solved.voicings[idx],
+    };
+  });
+
+  const totalMs = performance.now() - tStart;
+  const rtf = durationSec > 0 ? totalMs / 1000 / durationSec : 0;
+
+  const result: StudioAnalysisResult = {
+    fileName: req.fileName,
+    durationSec,
+    sampleRateHz: req.sampleRate,
+    numFrames,
+    meanTuningCents,
+    tuning: req.tuning,
+    profile: req.profile,
+    activeCapo: solved.activeCapo,
+    totalVoicingCost: solved.totalCost,
+    segments,
+    autoCapo: solved.autoCapo,
+    timings: {
+      dspMs: Number((tDsp1 - tDsp0).toFixed(1)),
+      inferMs: Number((tInf1 - tInf0).toFixed(1)),
+      hsmmMs: Number((tHsmm1 - tHsmm0).toFixed(1)),
+      voicingMs: Number((tVoic1 - tVoic0).toFixed(1)),
+      totalMs: Number(totalMs.toFixed(1)),
+      rtf: Number(rtf.toFixed(4)),
+    },
+  };
+
+  post({ type: 'studio_result', requestId: req.requestId, result });
+}
+
+function handleStudioRevoice(req: Extract<WorkerRequest, { type: 'studio_revoice' }>): void {
+  if (!wasmInitialized || !voicingSolver) {
+    post({
+      type: 'error',
+      requestId: req.requestId,
+      code: 'WASM_NOT_READY',
+      message: 'WASM voicing solver is not ready.',
+    });
+    return;
+  }
+  const solved = solveStudioVoicings(req.segments, req.tuning, req.profile, req.capo);
+  const nonNullVoicings = solved.voicings.map(
+    (v, idx) =>
+      v ?? {
+        state: req.segments[idx]?.state ?? NO_CHORD_STATE,
+        tuning: req.tuning,
+        capo: solved.activeCapo,
+        frets: [-1, -1, -1, -1, -1, -1] as [number, number, number, number, number, number],
+        fingers: [0, 0, 0, 0, 0, 0] as [number, number, number, number, number, number],
+        barre: 'none',
+        is_open_anchor: false,
+        span_mm: 0,
+        cost_total: 0,
+      }
+  );
+  post({
+    type: 'studio_revoiced',
+    requestId: req.requestId,
+    tuning: req.tuning,
+    profile: req.profile,
+    activeCapo: solved.activeCapo,
+    totalVoicingCost: solved.totalCost,
+    voicings: nonNullVoicings,
+    autoCapo: solved.autoCapo,
+  });
+}
+
+self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
+  const req = event.data;
+  try {
+    switch (req.type) {
+      case 'init_model':
+        await handleInitModel(req.track, req.precision, req.forceRefresh);
+        break;
+      case 'live_start':
+        handleLiveStart(req);
+        break;
+      case 'live_config':
+        handleLiveConfig(req);
+        break;
+      case 'live_pcm':
+        if (liveActive) {
+          // Bound queue depth gracefully under severe CPU throttling without losing continuity
+          if (livePcmQueue.length > 24) {
+            livePcmQueue.shift();
+          }
+          livePcmQueue.push({ samples: req.samples, sentAtPerfMs: req.sentAtPerfMs });
+          void drainLiveQueue();
+        }
+        break;
+      case 'live_stop':
+        handleLiveStop();
+        break;
+      case 'studio_analyze':
+        await handleStudioAnalyze(req);
+        break;
+      case 'studio_revoice':
+        handleStudioRevoice(req);
+        break;
+    }
+  } catch (err) {
+    post({
+      type: 'error',
+      requestId: 'requestId' in req ? req.requestId : undefined,
+      message: err instanceof Error ? err.message : String(err),
+    });
+  }
+};

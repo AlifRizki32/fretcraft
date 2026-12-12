@@ -213,6 +213,28 @@
   - Jalur B: `FP32` `p50 = 3,730 ms` / `p95 = 6,057 ms` (`RTF_p50 = 0,0803`); `FP16` `p50 = 2,892 ms` / `p95 = 4,127 ms` (`RTF_p50 = 0,0623`); `INT8` `p50 = 3,609 ms` / `p95 = 5,652 ms` (`RTF_p50 = 0,0777`).
   - Jalur A: `FP32` `p50 = 2,844 ms` / `p95 = 3,526 ms` (`RTF_p50 = 0,0612`); `FP16` `p50 = 2,914 ms` / `p95 = 3,732 ms` (`RTF_p50 = 0,0628`); `INT8` **`p50 = 2,596 ms` / `p95 = 3,647 ms`** (**`RTF_p50 = 0,0559`**, **17,9× lebih cepat dari real-time**).
 
+## Tahap 06A — Pembangunan Aplikasi Web Studio FretCraft (`web/`), Dedicated Module Worker, WASM/ORT-Web, Cache API SHA-256, & Audit Cloudflare Pages
+- **Tanggal**: `2026-12-13`
+- **Arsitektur & Stack Web (`web/`)**:
+  - Dibangun menggunakan **pnpm (`12.23.0`) + Vite 6 + React 19 + TypeScript 5** dengan gaya antarmuka **Glass-Clay terang (`#F4F6FB`)**, responsif desktop & mobile, serta dukungan **dwibahasa penuh ID / EN** (`web/src/i18n/`).
+  - **Zero-Binary-Commit & Build Deterministik**: `web/scripts/build-wasm.mjs` (`pnpm run build:wasm`) membangun `crates/fretcraft-wasm` (`wasm-pack build --target web --release`, menghasilkan `fretcraft_wasm_bg.wasm = 616,6 KiB`) ke direktori gitignored `web/.wasm-pkg/`, dipanggil otomatis saat `pnpm run build`. Seluruh `.wasm`, `.onnx`, `web/dist/`, dan `node_modules/` tetap terabaikan di `.gitignore`.
+  - **Dedicated Module Worker & Bebas COOP/COEP**: Seluruh DSP (`WasmStreamProcessor`, `WasmLiveDecoder`, `WasmFactoredHsmm`, `WasmVoicingSolver`, `WasmLiveVoicingTracker`) dan inferensi ONNX (`onnxruntime-web/wasm` v1.31.1) berjalan sepenuhnya di `web/src/workers/fretcraft.worker.ts` dengan konfigurasi terkunci **`ort.env.wasm.numThreads = 1`**, **`ort.env.wasm.proxy = false`**, dan **COOP/COEP MATI default** (`web/public/_headers` bebas header `Cross-Origin-Opener-Policy`/`Cross-Origin-Embedder-Policy`; `0` ketergantungan `SharedArrayBuffer`).
+  - **Pin Model RFC-0005, Browser Cache API, & WebCrypto SHA-256**: Membaca pin langsung dari `shared/model_cdn_pins.json` — default produksi **Jalur B Cleanroom (`MIT`, bebas `BTC-ISMIR19`)** `Jamaludinnnnm/fretcraft-onnx @ a8a69a343e156ddd2557442330c398e3bf5876c1` (`fretnet-int8.onnx` `1,38 MB` + opsi `fp16`), serta pemilih terpisah berlabel jelas untuk **Jalur A Riset (`CC BY-NC-SA 4.0`)** `bedfe78af0c5e07bc000164e74250a17b5a4e177`. Setiap berkas diverifikasi via `crypto.subtle.digest('SHA-256', buffer)` sebelum `ort.InferenceSession.create()` dan disimpan di Browser Cache API berkunci commit-hash untuk muatan luring Rp 0.
+- **Cakupan Fitur UI Terimplementasi**:
+  - **Mode Live Mic**: `getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })`, `AudioWorkletNode` (`pcm-capture-worklet.js`, chunk `512` sampel), VU Meter dBFS real-time, Live Tuner / Detune badge `±50 cent` (`tuning.rs` + Lanczos-3), tampilan terpisah **Tentative** vs **Committed** (`L_v ∈ {0, 1, 2, 4, 8}`, default `2`, latensi algoritmik `249,58 ms`), Confidence bar + Top-2 hint + indikator solo/ketidakpastian, Fretboard SVG real-time (`LiveVoicingTracker`), dan hook telemetri `window.__FRETCRAFT_TELEMETRY__` untuk Tahap 06B.
+  - **Mode File Studio**: Drag-and-drop `WAV/MP3/OGG/M4A` (`decodeAudioData`), progress 4 tahap (`DSP -> ONNX -> FactoredHsmm -> Voicing DP + Auto-Capo`), Waveform interaktif + Chord Timeline klik-untuk-lompat, A-B Loop & Speed (`0.5x/0.75x/1.0x/1.25x`), 5 Tuning (`EADGBE`, `Drop-D`, `Eb Standard`, `DADGAD`, `Open G`), profil Pemula (Hybrid Sum+Minimax) vs Menengah/Mahir (Sum-Cost), Smart Auto-Capo (`0..7`) + grafik skor ergonomi, dan ekspor lokal Blob `.lab` (Harte) / `.json` / `.txt`.
+  - **Rute `/credits`**: Atribusi hukum lengkap seluruh korpus, SoundFont, pustaka Rust/WASM/ORT-Web, pemisahan lisensi Dual-Track, dan catatan transparan 18/360 RIR `RWCP_*` (`SLR28`).
+- **Audit Bundel Cloudflare Pages (`scripts/audit_web_dist.py` pada `web/dist/`)**:
+  - **Status**: **`CLOUDFLARE_DIST_AUDIT=PASS`** (`11` berkas, total **`15,1619 MiB`**, **`0` berkas `>= 25 MiB`**, `COOP_COEP=OFF`, `0` artefak terlarang).
+  - **5 Berkas Terbesar di `web/dist/`**:
+    1. `assets/ort-wasm-simd-threaded-*.wasm`: `14,1610 MiB` (`14.848.852` B; `3,84 MB` gzip) — jauh di bawah batas `25 MiB` (varian WebGPU/JSEP `>27 MiB` tidak dibundel).
+    2. `assets/fretcraft_wasm_bg-*.wasm`: `0,6022 MiB` (`631.407` B; `250,93 kB` gzip).
+    3. `assets/index-*.js`: `0,2645 MiB` (`277.344` B; `86,42 kB` gzip).
+    4. `assets/fretcraft.worker-*.js`: `0,1052 MiB` (`110.261` B).
+    5. `assets/index-*.css`: `0,0129 MiB` (`13.493` B; `3,41 kB` gzip).
+- **Verifikasi Gerbang Tahap 06A**: `tsc --noEmit` bersih (`0` error), `vitest run` (`16/16` lulus), `cargo test --workspace`, `pytest -v`, `scripts/verify_locks.py` (`LOCKS_VERIFIED=True` 13/13 Stage-2 utuh), dan `0` berkas `.onnx`/`.wasm`/`.bin`/`.safetensors` terlacak di Git. Siap lanjut ke **Tahap 06B** (Playwright E2E, `latency_e2e_ms`, Mobile 4×, `fig6` & `fig7`).
+
+
 
 
 

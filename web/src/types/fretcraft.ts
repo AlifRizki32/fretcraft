@@ -1,0 +1,328 @@
+export type TrackId = 'B' | 'A';
+export type ModelPrecision = 'int8' | 'fp16';
+export type AppMode = 'live' | 'studio' | 'credits';
+export type Locale = 'id' | 'en';
+
+export type TuningId = 'eadgbe' | 'drop_d' | 'eb_standard' | 'dadgad' | 'open_g';
+export type OptimizationProfileId = 'beginner' | 'intermediate_advanced';
+export type ViterbiLag = 0 | 1 | 2 | 4 | 8;
+
+export interface PinnedFileSpec {
+  url: string;
+  sha256: string;
+  size_bytes: number;
+  size_mb?: number;
+}
+
+export interface TrackPinSpec {
+  id: TrackId;
+  role: string;
+  license: string;
+  btcFree: boolean;
+  repoId: string;
+  commitSha: string;
+  rirDisclosure?: string;
+  calibratedTemperatures: {
+    root: number;
+    quality: number;
+    bass: number;
+    boundary: number;
+  };
+  files: {
+    manifest: PinnedFileSpec;
+    vocab: PinnedFileSpec;
+    int8: PinnedFileSpec;
+    fp16: PinnedFileSpec;
+    fp32: PinnedFileSpec;
+  };
+}
+
+export interface DspContractSpec {
+  windowName: string;
+  sampleRateHz: number;
+  hopSizeSamples: number;
+  hopMs: number;
+  numCqtBins: number;
+  binsPerOctave: number;
+  fminHz: number;
+  vqtGamma: number;
+  asymmetryRho: number;
+  windowLen: number;
+  lookahead: number;
+  liveViterbiLagDefault: ViterbiLag;
+  groupDelayMs: number;
+  algorithmicLatencyLv2Ms: number;
+}
+
+export interface ModelManifestJson {
+  schema_version: string;
+  model_id: string;
+  track: TrackId;
+  license: string;
+  btc_free: boolean;
+  source_checkpoint: string;
+  dsp_contract: {
+    window_name: string;
+    sample_rate_hz: number;
+    hop_size_samples: number;
+    hop_ms: number;
+    num_cqt_bins: number;
+    bins_per_octave: number;
+    fmin_hz: number;
+    vqt_gamma: number;
+    asymmetry_rho: number;
+    window_len: number;
+    lookahead: number;
+    live_viterbi_lag_default: number;
+    group_delay_ms: number;
+    algorithmic_latency_lv2_ms: number;
+    temperature_baked_in_onnx: boolean;
+  };
+  calibrated_temperatures: {
+    root: number;
+    quality: number;
+    bass: number;
+    boundary: number;
+  };
+  norm_stats: {
+    protocol: string;
+    fold_id: string;
+    window_name: string;
+    num_bins: number;
+    mean: number[];
+    std: number[];
+  };
+  decoder_priors: {
+    num_states: number;
+    d_max: number;
+    p_tail: number;
+    log_init: number[];
+    log_trans: number[];
+    log_dur: number[];
+  };
+  chord_vocab_sha256: string;
+}
+
+export interface VoicingData {
+  state: number;
+  tuning: TuningId | string;
+  capo: number;
+  frets: [number, number, number, number, number, number];
+  fingers: [number, number, number, number, number, number];
+  barre: 'none' | 'partial' | 'full' | string;
+  is_open_anchor: boolean;
+  span_mm: number;
+  cost_total: number;
+}
+
+export interface LiveChordUpdate {
+  frameIndex: number;
+  timestampSec: number;
+  tentativeState: number;
+  tentativeBass: number | null;
+  tentativeSymbol: string;
+  tentativeHarte: string;
+  tentativeConfidence: number;
+  top2State: number;
+  top2Bass: number | null;
+  top2Symbol: string;
+  top2Confidence: number;
+  committed: {
+    frameIndex: number;
+    state: number;
+    bass: number | null;
+    symbol: string;
+    harte: string;
+  } | null;
+  voicing: VoicingData | null;
+  tuningCents: number;
+  tuningConfidence: number;
+  tuningActive: boolean;
+  soloLikely: boolean;
+  dspMs: number;
+  inferMs: number;
+  rtf: number;
+  queueDepth: number;
+  emittedAtPerfMs: number;
+}
+
+export interface StudioSegment {
+  index: number;
+  startFrame: number;
+  durationFrames: number;
+  startSec: number;
+  endSec: number;
+  state: number;
+  bass: number | null;
+  symbol: string;
+  harte: string;
+  voicing: VoicingData | null;
+}
+
+export interface AutoCapoSummary {
+  bestCapo: number;
+  bestObjective: number;
+  capoObjectives: Array<{ capo: number; objective: number }>;
+  bestVoicings: VoicingData[];
+}
+
+export interface StudioAnalysisResult {
+  fileName: string;
+  durationSec: number;
+  sampleRateHz: number;
+  numFrames: number;
+  meanTuningCents: number;
+  tuning: TuningId;
+  profile: OptimizationProfileId;
+  activeCapo: number;
+  totalVoicingCost: number;
+  segments: StudioSegment[];
+  autoCapo: AutoCapoSummary;
+  timings: {
+    dspMs: number;
+    inferMs: number;
+    hsmmMs: number;
+    voicingMs: number;
+    totalMs: number;
+    rtf: number;
+  };
+}
+
+export type CacheSource = 'cache' | 'network';
+
+export interface ModelLoadProgress {
+  stage: 'manifest' | 'onnx' | 'session' | 'wasm' | 'ready' | 'error';
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  source?: CacheSource;
+  sha256Verified?: boolean;
+  message?: string;
+}
+
+export interface LoadedModelStatus {
+  ready: boolean;
+  loading: boolean;
+  track: TrackId;
+  precision: ModelPrecision;
+  commitSha: string;
+  repoId: string;
+  license: string;
+  btcFree: boolean;
+  source: CacheSource | null;
+  sha256Verified: boolean;
+  modelSha256: string;
+  modelSizeBytes: number;
+  progress: ModelLoadProgress;
+  error: string | null;
+  ortConfig: {
+    numThreads: number;
+    proxy: boolean;
+    crossOriginIsolated: boolean;
+  };
+}
+
+export type WorkerRequest =
+  | {
+      type: 'init_model';
+      track: TrackId;
+      precision: ModelPrecision;
+      forceRefresh?: boolean;
+    }
+  | {
+      type: 'live_start';
+      inputSampleRate: number;
+      viterbiLag: ViterbiLag;
+      tuning: TuningId;
+      capo: number;
+      profile: OptimizationProfileId;
+      enableTuningCompensation: boolean;
+    }
+  | {
+      type: 'live_config';
+      viterbiLag: ViterbiLag;
+      tuning: TuningId;
+      capo: number;
+      profile: OptimizationProfileId;
+    }
+  | {
+      type: 'live_pcm';
+      samples: Float32Array;
+      sentAtPerfMs: number;
+    }
+  | {
+      type: 'live_stop';
+    }
+  | {
+      type: 'studio_analyze';
+      requestId: string;
+      fileName: string;
+      samples: Float32Array;
+      sampleRate: number;
+      tuning: TuningId;
+      profile: OptimizationProfileId;
+      capo: number | 'auto';
+    }
+  | {
+      type: 'studio_revoice';
+      requestId: string;
+      segments: Array<{ state: number; bass: number | null }>;
+      tuning: TuningId;
+      profile: OptimizationProfileId;
+      capo: number | 'auto';
+    };
+
+export type WorkerResponse =
+  | {
+      type: 'model_progress';
+      progress: ModelLoadProgress;
+    }
+  | {
+      type: 'model_ready';
+      track: TrackId;
+      precision: ModelPrecision;
+      commitSha: string;
+      repoId: string;
+      license: string;
+      btcFree: boolean;
+      source: CacheSource;
+      sha256Verified: boolean;
+      modelSha256: string;
+      modelSizeBytes: number;
+      ortConfig: {
+        numThreads: number;
+        proxy: boolean;
+        crossOriginIsolated: boolean;
+      };
+    }
+  | {
+      type: 'live_update';
+      update: LiveChordUpdate;
+    }
+  | {
+      type: 'studio_progress';
+      requestId: string;
+      stage: 'dsp' | 'inference' | 'hsmm' | 'voicing';
+      percent: number;
+    }
+  | {
+      type: 'studio_result';
+      requestId: string;
+      result: StudioAnalysisResult;
+    }
+  | {
+      type: 'studio_revoiced';
+      requestId: string;
+      tuning: TuningId;
+      profile: OptimizationProfileId;
+      activeCapo: number;
+      totalVoicingCost: number;
+      voicings: VoicingData[];
+      autoCapo: AutoCapoSummary;
+    }
+  | {
+      type: 'error';
+      requestId?: string;
+      message: string;
+      code?: string;
+    };

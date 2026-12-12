@@ -1,0 +1,20 @@
+# Cloudflare Pages headers for FretCraft v1.2
+# IMPORTANT: Cross-Origin-Opener-Policy (COOP) and Cross-Origin-Embedder-Policy (COEP)
+# are intentionally OMITTED (OFF by default). FretCraft runs onnxruntime-web strictly in
+# single-threaded Dedicated Module Worker mode (numThreads=1, proxy=false) with zero
+# SharedArrayBuffer requirement.
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/assets/*.wasm
+  Content-Type: application/wasm
+  Cache-Control: public, max-age=31536000, immutable
+
+/audio/*.js
+  Content-Type: application/javascript; charset=utf-8
+  Cache-Control: public, max-age=3600
