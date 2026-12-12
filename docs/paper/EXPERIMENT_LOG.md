@@ -165,6 +165,34 @@
   - **Model Produksi Komersial/Publik (Dual-Track Cleanroom `MIT/Apache-2.0`)**: **`Track B hybrid_asym_vqt`** (dari `phase04b3_trackb_vqt/p2_lpo_fold_00` untuk bobot produksi seluruh progresi, dengan benchmark LOPO 6-fold P1 `comp` `Root 85,26%`, `MajMin 79,98%`, `MIREX 79,73%`, `Sevenths 73,86%`, latensi `Live L_v=2` **`249,58 ms`**, 100% bebas dependensi BTC `CC BY-NC-SA 4.0`).
   - **Model Riset/Paper & Demo Non-Komersial (`CC BY-NC-SA 4.0`)**: **`Track A KD hybrid_asym_vqt`** (`phase04b4_tracka_kd/p2_lpo_fold_00`: P2 `MajMin 82,25%`, P3 `MajMin 70,30%`; benchmark 6-fold P1 `comp` `MajMin 81,47%`, `Root 85,97%`, `Sevenths 75,89%`, `Live L_v=2` `78,74%`), wajib membawa atribusi & batasan non-komersial `CC BY-NC-SA 4.0`.
 
+## Tahap 04B-5 — Sprint Penuh 6-Fold LOPO & P2 LPO Jalur A Cross-Grid KD pada Suhu Optimal `T = 1.0` (`04B5_TRACKA_KD_T1_SPRINT`)
+- **Tanggal**: `2026-12-12`
+- **Lisensi, Artefak, & Hardware Aktual** ([`phase04b5_tracka_kd_t1_summary.json`](03_eval_reports/phase04b5_tracka_kd_t1_summary.json), [`phase04b5_tracka_kd_t1_p1_table.csv`](03_eval_reports/phase04b5_tracka_kd_t1_p1_table.csv), [`phase04b5_tracka_kd_t1_epoch_metrics.csv`](02_training_logs/phase04b5_tracka_kd_t1_epoch_metrics.csv), [`phase045_stat_tests.json`](04_ablation_and_onnx/phase045_stat_tests.json), [`fig4_ablation_and_pareto.png`](figures/fig4_ablation_and_pareto.png)):
+  - Tetap terpisah ketat di **Jalur A (`CC BY-NC-SA 4.0`, riset/paper/demo non-komersial)** pada prefix HF Private `phase04b5_tracka_kd_t1/`. Bundle commit `bd8cabe`, 100% hyperparameter identik 04B-4 kecuali suhu KD **`T = 1.0`**.
+  - **2× Tesla T4 paralel aktif** (`torch 2.11.0+cu130`, `CUDA 13.0`): *reuse & re-eval* `fold_00` & `fold_05` dari `phase04b4_tracka_kd/kd_temp_t10_fold{00,05}` + pelatihan 2,5 pasang paralel (`fold_01‖fold_02`, `fold_03‖fold_04`, `p2_lpo_fold_00`); durasi total **`11.333,72s` (`3,1483` jam sesi GPU)**, puncak VRAM **`884,06–885,56 MB`**, seluruh `7` run ter-backup utuh ke HF Private (`35/35` berkas); **`0` byte `.safetensors`/`.pt`/`.bin`/`.npy`** lokal.
+  - **Realisasi Kuota GPU Kumulatif Minggu Ini**: `19,9936` (s.d. 04B-4) + `3,1483` (04B-5) = **`23,1419 / 30,0` jam (`77,1%` terpakai; sisa `~6,86` jam)**.
+- **Hasil Penuh P1 LOPO 6-Fold Jalur A KD `T = 1.0` (`mean ± std`, `fold_00..fold_05`)**:
+  - **Mode A (Raw Argmax)** `comp`: `Root = 84,62 ± 8,62%`, `MajMin = 76,82 ± 6,54%`, `MIREX = 77,59 ± 6,80%`, `Triads = 66,64 ± 8,50%`, `Sevenths = 70,10 ± 5,66%`, `Spur = 107,07/m` (`solo` `MajMin = 10,54 ± 5,28%`; `all` `MajMin = 43,68 ± 3,99%`).
+  - **Live Fixed-Lag Viterbi (`comp`, latensi `63,82 + (2 + L_v) × 46,44 ms`)**:
+    * `L_v=0` (`156,70 ms`): `Root = 83,39 ± 8,03%`, `MajMin = 77,04 ± 5,12%`, `MIREX = 75,97%`, `Triads = 65,59%`, `Sevenths = 70,24%`, frag `-57,88%`.
+    * `L_v=1` (`203,14 ms`): `Root = 84,40 ± 8,21%`, `MajMin = 78,07 ± 5,21%`, `MIREX = 76,95%`, `Triads = 66,48%`, `Sevenths = 71,24%`, frag `-60,10%`.
+    * `L_v=2` (`249,58 ms`): `Root = 84,95 ± 8,31%`, **`MajMin = 78,70 ± 5,30%`**, `MIREX = 77,61%`, `Triads = 67,06%`, `Sevenths = 71,91%`, frag `-61,35%`.
+    * `L_v=4` (`342,46 ms`): `Root = 85,48 ± 8,47%`, `MajMin = 79,39 ± 5,56%`, `MIREX = 78,36%`, `Triads = 67,74%`, `Sevenths = 72,76%`, frag `-62,91%`.
+    * `L_v=8` (`528,22 ms`): `Root = 85,82 ± 8,68%`, **`MajMin = 80,10 ± 5,84%`**, `MIREX = 79,10%`, `Triads = 68,48%`, `Sevenths = 73,79%`, frag `-64,96%`.
+  - **Mode B (`FactoredHsmm`) `comp` — LULUS `4/6` GERBANG TERKUNCI `audit_gate.py`**: **`Root = 86,28 ± 8,40%`** (**PASS `>= 86%`**), **`MajMin = 82,03 ± 5,92%`** (**PASS `>= 82%`**), **`MIREX = 80,76 ± 6,43%`** (`-1,24 pp` vs `82%`), **`Triads = 69,69 ± 9,85%`**, **`Sevenths = 76,39 ± 5,41%`** (**PASS `>= 68%`**), `Spur = 9,59/m` (**reduksi fragmentasi `91,04%`**, **PASS `>= 40%`**). Akurasi frame `71,05%` (`Weighted F1 = 68,83%`), dan **`power5 F1` melonjak dari `32,18%` (`T=2.0`) menjadi `41,06%` (`T=1.0`)** dengan kolaps `5 -> maj` turun ke `62,97%` (`fold_02`: `67,69%`). *(`solo` `MajMin = 9,59 ± 7,28%`; `all` `MajMin = 45,81 ± 5,33%`, frag `-92,28%`.)*
+  - **Kalibrasi ECE (6-Fold P1)**: `val state_133` `0,0801 -> 0,0921`, `test state_133` `0,0824 -> 0,0866`.
+- **Pertukaran Ilmiah Jujur: Jalur A KD `T = 1.0` (04B-5) vs `T = 2.0` (04B-4) & Hasil P2/P3**:
+  - **Keunggulan `T = 1.0` (`04B-5`, terbaik pada P1 `comp`)**: Memimpin seluruh metrik LOPO 6-fold `comp` (`Root +0,31 pp -> 86,28%`, `MajMin +0,56 pp -> 82,03%`, `MIREX +0,57 pp -> 80,76%`, `Triads +1,29 pp -> 69,69%`, `Sevenths +0,50 pp -> 76,39%`, `power5 F1 +8,88 pp -> 41,06%`) dan memenuhi **`4/6` gerbang `audit_gate.py`** (naik dari `2/6`).
+  - **Keunggulan `T = 2.0` (`04B-4`, terbaik pada generalisasi lintas-gaya/korpus)**: Lebih unggul pada **`P1 solo` (`15,77%` vs `9,59%`)**, **`P2 LPO comp` (`82,25%` vs `81,16%`)**, serta **`P3 Zero-Shot 774 klip` (`68,62 ± 2,04%` vs `66,95 ± 2,33%`; model P2 `70,30%` vs `66,70%`)**.
+  - **Hasil Uji Signifikansi Wilcoxon + Holm-Bonferroni (`phase045_stat_tests.json`)**:
+    * `T=1.0` Mode A Raw vs Mode B HSMM (`n = 180` trek): signifikan ekstrem di **5/5 metrik** (`MajMin +5,27 pp`, `163/180` menang, `p_W = 5,98e-27`, `d_z = +0,96`, `r = +0,93`; `Sevenths +6,50 pp`, `162/180`, `p_W = 1,07e-25`).
+    * `T=1.0` vs Teacher `BTC-ISMIR19` Mentah (`n = 180` trek): student kausal `1,17M` mengungguli guru secara signifikan di **5/5 metrik** (`p_Holm_fam <= 0,0011`: `Root +5,44 pp` `p_W = 6,31e-17`, `MajMin +2,83 pp` `p_Holm = 0,0002`, `MIREX +2,12 pp` `p_Holm = 0,0011`, `Triads +5,53 pp` `p_W = 5,82e-12`, `Sevenths +7,44 pp` `p_W = 1,32e-6`).
+    * `T=1.0` vs `T=2.0` (`n = 180` trek / `n = 6` fold): tidak signifikan secara statistik (`p_W >= 0,2188` pada `n = 6`, `p_W >= 0,3965` pada `n = 180`), mengonfirmasi bahwa keduanya berada pada rezim performa setara dengan komplementaritas jelas (*sharper in-domain `T=1.0`* vs *softer cross-corpus `T=2.0`*).
+- **Keputusan Model Final untuk Tahap 05 (Ekspor ONNX `< 8 MB` & HF Public CDN)**:
+  - **Produksi Komersial/Publik (Jalur B Cleanroom, `MIT/Apache-2.0`)**: **`Track B hybrid_asym_vqt`** (`phase04b3_trackb_vqt/p2_lpo_fold_00`; P1 `comp` `Root 85,26%`, `MajMin 79,98%`, `MIREX 79,73%`, `Sevenths 73,86%`, latensi `Live L_v=2` **`249,58 ms`**).
+  - **Riset/Paper & Demo Non-Komersial (Jalur A KD, `CC BY-NC-SA 4.0`)**: Utamakan **`Track A KD T=1.0`** (`phase04b5_tracka_kd_t1/p2_lpo_fold_00` — didasari benchmark LOPO 6-fold pemenang **`4/6` gerbang**: `Root 86,28%`, `MajMin 82,03%`, `Sevenths 76,39%`, `FragRed 91,04%`) sebagai bobot utama Jalur A untuk ekspor ONNX `< 8 MB`, dengan catatan alternatif `phase04b4_tracka_kd/p2_lpo_fold_00` (`T=2.0`, P2 `82,25%`, P3 `70,30%`) bila target spesifik demo menuntut domain *cross-corpus* akor bersih terisolasi.
+
+
 
 
 

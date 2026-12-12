@@ -25,6 +25,7 @@ DEFAULT_04B1 = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b1_trackb_s
 DEFAULT_04B3 = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b3_trackb_vqt_summary.json"
 DEFAULT_BTC_RAW = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b4_btc_raw_baseline.json"
 DEFAULT_04B4 = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b4_tracka_kd_summary.json"
+DEFAULT_04B5 = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b5_tracka_kd_t1_summary.json"
 DEFAULT_OUT = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase045_stat_tests.json"
 
 CORE_METRICS: tuple[str, ...] = ("root", "majmin", "mirex", "triads", "sevenths")
@@ -180,6 +181,7 @@ def run_phase045_stat_tests(
     path_04b3: Path = DEFAULT_04B3,
     path_btc_raw: Path = DEFAULT_BTC_RAW,
     path_04b4: Path = DEFAULT_04B4,
+    path_04b5: Path = DEFAULT_04B5,
     out_path: Path = DEFAULT_OUT,
 ) -> dict[str, Any]:
     """Computes paired Wilcoxon + t-test + Holm-Bonferroni report across Phase 04B/04.5 comparisons."""
@@ -187,6 +189,7 @@ def run_phase045_stat_tests(
     s04b3 = json.loads(path_04b3.read_text(encoding="utf-8"))
     sbtc = json.loads(path_btc_raw.read_text(encoding="utf-8"))
     s04b4 = json.loads(path_04b4.read_text(encoding="utf-8"))
+    s04b5 = json.loads(path_04b5.read_text(encoding="utf-8")) if path_04b5.exists() else None
 
     families: list[dict[str, Any]] = []
 
@@ -262,7 +265,97 @@ def run_phase045_stat_tests(
         )
     )
 
-    # Global Holm-Bonferroni correction across all 20 hypotheses (4 families x 5 metrics)
+    if s04b5 is not None:
+        # 5. Track A KD T=2.0 (04B-4) vs Track A KD T=1.0 (04B-5), n=180 tracks (Mode B HSMM)
+        b5, c5 = _align_per_track(
+            s04b4["p1_comp_per_track_scores"]["mode_b_hsmm"],
+            s04b5["p1_comp_per_track_scores"]["mode_b_hsmm"],
+        )
+        families.append(
+            _run_family(
+                "tracka_kd_t2_vs_tracka_kd_t1_per_track",
+                "Track A KD (hybrid_asym_vqt, Mode B HSMM): Temperature T=2.0 (04B-4) vs T=1.0 (04B-5)",
+                "Track A KD T=2.0 (Mode B HSMM)",
+                "Track A KD T=1.0 (Mode B HSMM)",
+                "per_track_p1_comp",
+                b5,
+                c5,
+            )
+        )
+
+        # 6. Track A KD T=2.0 (04B-4) vs Track A KD T=1.0 (04B-5), n=6 LOPO folds (Mode B HSMM)
+        b6, c6 = _align_per_fold(s04b4, s04b5, decoder="mode_b_hsmm", style="comp")
+        families.append(
+            _run_family(
+                "tracka_kd_t2_vs_tracka_kd_t1_per_fold",
+                "Track A KD (hybrid_asym_vqt, Mode B HSMM): Temperature T=2.0 (04B-4) vs T=1.0 (04B-5)",
+                "Track A KD T=2.0 (Mode B HSMM)",
+                "Track A KD T=1.0 (Mode B HSMM)",
+                "per_fold_lopo_p1_comp",
+                b6,
+                c6,
+            )
+        )
+
+        # 7. Raw BTC-ISMIR19 (170-cls) vs Distilled Track A KD T=1.0 Student (Mode B HSMM), n=180 tracks
+        if sbtc.get("p1_comp_per_track_direct_170"):
+            b7, c7 = _align_per_track(
+                sbtc["p1_comp_per_track_direct_170"],
+                s04b5["p1_comp_per_track_scores"]["mode_b_hsmm"],
+            )
+            unit7 = "per_track_p1_comp"
+        else:
+            b7, c7 = _align_per_fold(
+                {"p1_lopo_6fold": {"mode_b_hsmm": sbtc["p1_lopo_6fold"]["direct_170"]}},
+                s04b5,
+                decoder="mode_b_hsmm",
+                style="comp",
+            )
+            unit7 = "per_fold_lopo_p1_comp"
+        families.append(
+            _run_family(
+                "btc_raw_direct_vs_tracka_kd_t1_hsmm_per_track",
+                "Raw Offline Teacher BTC-ISMIR19 (170-cls) vs Causal Distilled Track A KD T=1.0 Student (1.17M, Mode B HSMM)",
+                "BTC-ISMIR19 Raw (direct_170)",
+                "Track A KD T=1.0 Student (Mode B HSMM)",
+                unit7,
+                b7,
+                c7,
+            )
+        )
+
+        # 8. Track B hybrid_asym_vqt (04B-3) vs Track A KD T=1.0 (04B-5), n=6 LOPO folds
+        b8, c8 = _align_per_fold(s04b3, s04b5, decoder="mode_b_hsmm", style="comp")
+        families.append(
+            _run_family(
+                "trackb_vqt_vs_tracka_kd_t1_per_fold",
+                "hybrid_asym_vqt (Mode B HSMM): Track B Cleanroom (04B-3) vs Track A KD T=1.0 (04B-5)",
+                "Track B hybrid_asym_vqt",
+                "Track A KD T=1.0 hybrid_asym_vqt",
+                "per_fold_lopo_p1_comp",
+                b8,
+                c8,
+            )
+        )
+
+        # 9. Mode A Raw vs Mode B HSMM (Track A KD T=1.0 P1 comp, n=180 tracks)
+        b9, c9 = _align_per_track(
+            s04b5["p1_comp_per_track_scores"]["mode_a_raw"],
+            s04b5["p1_comp_per_track_scores"]["mode_b_hsmm"],
+        )
+        families.append(
+            _run_family(
+                "mode_a_raw_vs_mode_b_hsmm_tracka_t1_per_track",
+                "Track A KD T=1.0 (hybrid_asym_vqt): Raw Frame Argmax (Mode A) vs Factored HSMM (Mode B)",
+                "Mode A Raw (Track A KD T=1.0)",
+                "Mode B HSMM (Track A KD T=1.0)",
+                "per_track_p1_comp",
+                b9,
+                c9,
+            )
+        )
+
+    # Global Holm-Bonferroni correction across all hypotheses (families x 5 metrics)
     global_p_w: list[float] = []
     global_p_t: list[float] = []
     flat_refs: list[dict[str, Any]] = []

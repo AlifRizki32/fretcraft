@@ -35,6 +35,7 @@ DEFAULT_04B1_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b1_
 DEFAULT_04B3_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b3_trackb_vqt_summary.json"
 DEFAULT_BTC_RAW = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b4_btc_raw_baseline.json"
 DEFAULT_04B4_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b4_tracka_kd_summary.json"
+DEFAULT_04B5_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b5_tracka_kd_t1_summary.json"
 DEFAULT_04B2_PARETO_CSV = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase04b2_pareto_grid.csv"
 DEFAULT_PCP_CSV = ROOT / "docs" / "paper" / "tables" / "baseline_pcp.csv"
 
@@ -448,6 +449,7 @@ def generate_fig4(
     summary_04b4_json: Path = DEFAULT_04B4_SUMMARY,
     pareto_csv: Path = DEFAULT_04B2_PARETO_CSV,
     out_dir: Path = DEFAULT_FIGURES_DIR,
+    summary_04b5_json: Path = DEFAULT_04B5_SUMMARY,
 ) -> tuple[Path, Path]:
     """Renders Figure 4 (`fig4_ablation_and_pareto.{png,pdf}`) at 300 DPI + vector PDF."""
     pcp_mean: dict[str, float] = {}
@@ -461,11 +463,13 @@ def generate_fig4(
     s_b1 = json.loads(summary_04b1_json.read_text(encoding="utf-8"))
     s_b3 = json.loads(summary_04b3_json.read_text(encoding="utf-8"))
     s_b4 = json.loads(summary_04b4_json.read_text(encoding="utf-8"))
+    s_b5 = json.loads(summary_04b5_json.read_text(encoding="utf-8")) if summary_04b5_json.exists() else None
 
     btc_comp = s_btc["p1_lopo_6fold"]["direct_170"]["summary"]["comp"]["mean"]
     b1_comp = s_b1["p1_lopo_6fold"]["mode_b_hsmm"]["summary"]["comp"]["mean"]
     b3_comp = s_b3["p1_lopo_6fold"]["mode_b_hsmm"]["summary"]["comp"]["mean"]
     b4_comp = s_b4["p1_lopo_6fold"]["mode_b_hsmm"]["summary"]["comp"]["mean"]
+    b5_comp = s_b5["p1_lopo_6fold"]["mode_b_hsmm"]["summary"]["comp"]["mean"] if s_b5 else None
 
     metrics = ("root", "majmin", "mirex", "triads", "sevenths")
     gates = {"root": 86.0, "majmin": 82.0, "mirex": 82.0, "triads": 78.0, "sevenths": 68.0}
@@ -482,8 +486,10 @@ def generate_fig4(
         ("BTC-ISMIR19 Raw (170-cls)", "#E69F00", [float(btc_comp[m]) * 100.0 for m in metrics]),
         ("Track B: asym_dual_hann (04B-1)", "#56B4E9", [float(b1_comp[m]) * 100.0 for m in metrics]),
         ("Track B: hybrid_asym_vqt (04B-3)", "#0072B2", [float(b3_comp[m]) * 100.0 for m in metrics]),
-        ("Track A KD: hybrid_asym_vqt (04B-4)", "#D55E00", [float(b4_comp[m]) * 100.0 for m in metrics]),
+        ("Track A KD T=2.0 (04B-4)", "#E66100", [float(b4_comp[m]) * 100.0 for m in metrics]),
     ]
+    if b5_comp is not None:
+        systems.append(("Track A KD T=1.0 (04B-5, 4/6 Gates)", "#A50026", [float(b5_comp[m]) * 100.0 for m in metrics]))
 
     plt.rcParams.update(
         {
@@ -506,13 +512,15 @@ def generate_fig4(
 
     # Panel (a): Grouped Bar Comparison vs Locked Audit Gate Thresholds
     x = np.arange(len(metrics))
-    w = 0.155
-    offsets = np.array([-2.0, -1.0, 0.0, 1.0, 2.0]) * w
+    n_sys = len(systems)
+    w = 0.132 if n_sys == 6 else 0.155
+    offsets = np.linspace(-0.5 * (n_sys - 1), 0.5 * (n_sys - 1), n_sys) * w
+    top_idx = n_sys - 1
     for idx, (label, color, vals) in enumerate(systems):
         bars = ax1.bar(
             x + offsets[idx],
             vals,
-            width=w * 0.94,
+            width=w * 0.93,
             color=color,
             edgecolor="#222222",
             linewidth=0.55,
@@ -527,16 +535,17 @@ def generate_fig4(
                 ha="center",
                 va="bottom",
                 rotation=90,
-                fontsize=6.8,
+                fontsize=6.5 if n_sys == 6 else 6.8,
                 color="#111111",
-                fontweight="bold" if idx == 4 else "normal",
-                bbox=dict(facecolor="white", alpha=0.88, edgecolor="none", pad=0.35),
+                fontweight="bold" if idx == top_idx else "normal",
+                bbox=dict(facecolor="white", alpha=0.88, edgecolor="none", pad=0.3),
                 zorder=6,
             )
 
     for xi, m in enumerate(metrics):
+        span = (0.5 * n_sys + 0.15) * w
         ax1.plot(
-            [xi - 2.65 * w, xi + 2.65 * w],
+            [xi - span, xi + span],
             [gates[m], gates[m]],
             color="#B00020",
             linestyle="--",
@@ -548,10 +557,10 @@ def generate_fig4(
     ax1.set_xticks(x)
     ax1.set_xticklabels(tick_labels)
     ax1.set_ylabel("GuitarSet P1 6-Fold comp Accuracy (%)")
-    ax1.set_ylim(0.0, 114.0)
+    ax1.set_ylim(0.0, 118.0)
     ax1.set_yticks([0, 20, 40, 60, 80, 100])
     ax1.grid(axis="y", linestyle="--", alpha=0.35, zorder=0)
-    ax1.legend(loc="upper right", ncol=2, fontsize=7.1, frameon=True, facecolor="white", framealpha=0.92)
+    ax1.legend(loc="upper right", ncol=2, fontsize=6.9, frameon=True, facecolor="white", framealpha=0.94)
     ax1.set_title("(a) Model Progression vs. Locked P1 comp Gate Thresholds (Mode B HSMM)")
 
     # Panel (b): Real-Time Accuracy vs Algorithmic Latency Pareto Curve
@@ -611,25 +620,28 @@ def generate_fig4(
             label="2-Fold Real-Time Pareto Frontier",
         )
 
-    # Overlay Track A KD 6-fold real-time curve (hybrid_asym_vqt, W=32, L_a=2)
+    # Overlay Track A KD 6-fold real-time curve (winning T=1.0 if present, else T=2.0)
+    s_kd_rt = s_b5 if s_b5 is not None else s_b4
+    kd_rt_label = "Track A KD T=1.0 hybrid_asym_vqt (6-Fold P1)" if s_b5 is not None else "Track A KD T=2.0 hybrid_asym_vqt (6-Fold P1)"
+    kd_rt_col = "#A50026" if s_b5 is not None else "#D55E00"
     kd_pts: list[tuple[float, float, int]] = []
     for lv in (0, 1, 2, 4, 8):
         dk = f"live_lv{lv}"
-        if dk in s_b4["p1_lopo_6fold"]:
+        if dk in s_kd_rt["p1_lopo_6fold"]:
             lat_ms = 63.82 + (2 + lv) * 46.44
-            maj_pct = float(s_b4["p1_lopo_6fold"][dk]["summary"]["comp"]["mean"]["majmin"]) * 100.0
+            maj_pct = float(s_kd_rt["p1_lopo_6fold"][dk]["summary"]["comp"]["mean"]["majmin"]) * 100.0
             kd_pts.append((lat_ms, maj_pct, lv))
     if kd_pts:
         ax2.plot(
             [p[0] for p in kd_pts],
             [p[1] for p in kd_pts],
-            color="#D55E00",
+            color=kd_rt_col,
             linestyle="-",
             marker="*",
             markersize=8.5,
             linewidth=2.3,
             zorder=5,
-            label="Track A KD hybrid_asym_vqt (6-Fold P1)",
+            label=kd_rt_label,
         )
         ann_offsets = {
             0: (14, 13),
@@ -647,21 +659,31 @@ def generate_fig4(
                     textcoords="offset points",
                     ha="center",
                     fontsize=6.9,
-                    color="#9E3B00",
+                    color="#7A0019" if s_b5 is not None else "#9E3B00",
                     fontweight="bold",
-                    arrowprops=dict(arrowstyle="-", color="#D55E00", lw=0.7),
-                    bbox=dict(facecolor="white", alpha=0.82, edgecolor="none", pad=0.6),
+                    arrowprops=dict(arrowstyle="-", color=kd_rt_col, lw=0.7),
+                    bbox=dict(facecolor="white", alpha=0.84, edgecolor="none", pad=0.6),
                     zorder=6,
                 )
 
+    if b5_comp is not None:
+        kd_t1_hsmm_pct = float(b5_comp["majmin"]) * 100.0
+        ax2.axhline(
+            kd_t1_hsmm_pct,
+            color="#A50026",
+            linestyle="-.",
+            linewidth=1.5,
+            zorder=2,
+            label=f"Offline Mode B HSMM (Track A KD T=1.0: {kd_t1_hsmm_pct:.2f}%)",
+        )
     kd_hsmm_pct = float(b4_comp["majmin"]) * 100.0
     ax2.axhline(
         kd_hsmm_pct,
-        color="#D55E00",
+        color="#E66100",
         linestyle=":",
-        linewidth=1.4,
+        linewidth=1.35,
         zorder=2,
-        label=f"Offline Mode B HSMM (Track A KD 6-fold: {kd_hsmm_pct:.2f}%)",
+        label=f"Offline Mode B HSMM (Track A KD T=2.0: {kd_hsmm_pct:.2f}%)",
     )
     ax2.axhline(
         hsmm_2fold_vqt,
@@ -675,9 +697,9 @@ def generate_fig4(
     ax2.set_xlabel("Theoretical Algorithmic Latency: group_delay + (L_a + L_v) × 46.44 ms")
     ax2.set_ylabel("GuitarSet comp MajMin Accuracy (%)")
     ax2.set_xlim(115.0, 735.0)
-    ax2.set_ylim(68.2, 83.2)
+    ax2.set_ylim(68.2, 83.8)
     ax2.grid(True, linestyle="--", alpha=0.32, zorder=0)
-    ax2.legend(loc="lower right", fontsize=6.6, frameon=True, facecolor="white", framealpha=0.92)
+    ax2.legend(loc="lower right", fontsize=6.4, frameon=True, facecolor="white", framealpha=0.94)
     ax2.set_title("(b) Real-Time Streaming Accuracy vs. Latency Pareto Curves")
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -699,6 +721,7 @@ def main() -> None:
     parser.add_argument("--summary-04b3", type=Path, default=DEFAULT_04B3_SUMMARY)
     parser.add_argument("--btc-raw", type=Path, default=DEFAULT_BTC_RAW)
     parser.add_argument("--summary-04b4", type=Path, default=DEFAULT_04B4_SUMMARY)
+    parser.add_argument("--summary-04b5", type=Path, default=DEFAULT_04B5_SUMMARY)
     parser.add_argument("--pareto-csv", type=Path, default=DEFAULT_04B2_PARETO_CSV)
     parser.add_argument("--pcp-csv", type=Path, default=DEFAULT_PCP_CSV)
     parser.add_argument("--out-dir", type=Path, default=None)
@@ -726,6 +749,7 @@ def main() -> None:
             args.summary_04b4,
             args.pareto_csv,
             out4,
+            args.summary_04b5,
         )
         print(f"Generated Fig 4: {p4_png} ({p4_png.stat().st_size} B) & {p4_pdf} ({p4_pdf.stat().st_size} B)")
 

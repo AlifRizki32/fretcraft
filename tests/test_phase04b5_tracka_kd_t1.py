@@ -108,3 +108,26 @@ def test_04b5_configs_and_e2e_synthetic_tracka_kd_t1_with_reuse(tmp_path: Path) 
     assert summary["per_run_telemetry"]["fold_05"]["reused_from_hf_prefix"] == "phase04b4_tracka_kd/kd_temp_t10_fold05"
     folds_seen = {r["fold_id"] for r in summary["p1_comp_per_track_scores"]["mode_b_hsmm"]}
     assert folds_seen == {"fold_00", "fold_01", "fold_02", "fold_03", "fold_04", "fold_05"}
+
+
+def test_phase04b5_stat_tests_and_fig4_updated(tmp_path: Path) -> None:
+    """Verifies updated `phase045_stat_tests.json` (all 9 comparisons incl. T=1.0) & updated `fig4`."""
+    from train.eval.generate_paper_figures import generate_fig4
+
+    stat_json = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase045_stat_tests.json"
+    assert stat_json.is_file()
+    rep = json.loads(stat_json.read_text(encoding="utf-8"))
+    for key in (
+        "tracka_kd_t2_vs_tracka_kd_t1_per_track",
+        "tracka_kd_t2_vs_tracka_kd_t1_per_fold",
+        "btc_raw_direct_vs_tracka_kd_t1_hsmm_per_track",
+        "trackb_vqt_vs_tracka_kd_t1_per_fold",
+        "mode_a_raw_vs_mode_b_hsmm_tracka_t1_per_track",
+    ):
+        assert key in rep["comparisons"]
+    assert rep["comparisons"]["tracka_kd_t2_vs_tracka_kd_t1_per_track"]["metrics"]["majmin"]["n"] == 180
+    assert rep["comparisons"]["btc_raw_direct_vs_tracka_kd_t1_hsmm_per_track"]["metrics"]["majmin"]["significant_holm_0_05"] is True
+
+    png_p, pdf_p = generate_fig4(out_dir=tmp_path / "figs_04b5")
+    assert png_p.is_file() and png_p.stat().st_size > 20_000
+    assert pdf_p.is_file() and pdf_p.stat().st_size > 5_000
