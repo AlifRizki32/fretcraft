@@ -192,6 +192,28 @@
   - **Produksi Komersial/Publik (Jalur B Cleanroom, `MIT/Apache-2.0`)**: **`Track B hybrid_asym_vqt`** (`phase04b3_trackb_vqt/p2_lpo_fold_00`; P1 `comp` `Root 85,26%`, `MajMin 79,98%`, `MIREX 79,73%`, `Sevenths 73,86%`, latensi `Live L_v=2` **`249,58 ms`**).
   - **Riset/Paper & Demo Non-Komersial (Jalur A KD, `CC BY-NC-SA 4.0`)**: Utamakan **`Track A KD T=1.0`** (`phase04b5_tracka_kd_t1/p2_lpo_fold_00` — didasari benchmark LOPO 6-fold pemenang **`4/6` gerbang**: `Root 86,28%`, `MajMin 82,03%`, `Sevenths 76,39%`, `FragRed 91,04%`) sebagai bobot utama Jalur A untuk ekspor ONNX `< 8 MB`, dengan catatan alternatif `phase04b4_tracka_kd/p2_lpo_fold_00` (`T=2.0`, P2 `82,25%`, P3 `70,30%`) bila target spesifik demo menuntut domain *cross-corpus* akor bersih terisolasi.
 
+## Tahap 05 — Ekspor ONNX (`MatMul`-Only INT8 `< 8 MB`, FP16, FP32), Paritas Real-Data, Rilis Dual-Track HF Public CDN, Benchmark Native CPU, `RFC-0005`, & `fig5` (`05_EXPORT_ONNX_AND_PARITY`)
+- **Tanggal**: `2026-12-12`–`2026-12-13`
+- **Eksekusi Cloud & Kuota GPU**: Dijalankan sepenuhnya pada **Kaggle CPU (`Accelerator: None`, `device=cpu`, `cuda_available=False`)** — **`0,0` jam GPU terpakai** (kuota GPU kumulatif minggu ini tetap **`23,1419 / 30,0` jam**, sisa `~6,86` jam); durasi CPU Kaggle **`2.222,68s`** (`~37,0 menit`).
+- **Artefak & Kontrak Resmi** ([`phase05_onnx_parity_report.json`](04_ablation_and_onnx/phase05_onnx_parity_report.json), [`phase05_onnx_benchmark.csv`](04_ablation_and_onnx/phase05_onnx_benchmark.csv), [`phase05_local_cpu_bench.json`](04_ablation_and_onnx/phase05_local_cpu_bench.json), [`model_cdn_pins.json`](../../shared/model_cdn_pins.json), [`RFC-0005`](../decisions/RFC-0005-winning-model-onnx-quantization-and-hf-cdn-pins.md), [`fig5_onnx_quantization_benchmark.png`](figures/fig5_onnx_quantization_benchmark.png)):
+  - Seluruh 13 berkas dasar [`shared/LOCKS.json`](../../shared/LOCKS.json) Stage-2 **tidak diubah (`LOCKS_VERIFIED=True` 13/13)**; konfigurasi pemenang `hybrid_asym_vqt` (`W=32`, `L_a=2`, `group_delay=63,823 ms`) & pin 40-char HF CDN disimpan melalui `RFC-0005` + `shared/model_cdn_pins.json`.
+  - Parameter **Temperature Scaling** terkalibrasi (`Track B`: `root=1,22719, quality=1,04411, bass=1,18669, boundary=0,63777`; `Track A`: `root=1,35548, quality=1,18220, bass=1,56642, boundary=0,77964`) disematkan langsung di dalam graf ONNX Opset 17 (`[batch, 32, 144]`).
+- **Hasil Paritas Real-Data Kaggle (Seluruh Frame Uji `P2 LPO comp/solo` + `P3 isolated-guitar-chords` `774` Klip)**:
+  - **Jalur B Cleanroom (`MIT`, bebas `BTC-ISMIR19`, repo `Jamaludinnnnm/fretcraft-onnx` @ `a8a69a343e156ddd2557442330c398e3bf5876c1`)**:
+    * `fretnet-fp32.onnx` (`4,5569 MB`): Top-1 `Root 100,00%`, `Quality 100,00%`, `Bass 100,00%`, `State-133 99,999%`, `max |ΔMajMin| = 0,000 pp` -> **PASS 4/4 gerbang**.
+    * `fretnet-fp16.onnx` (`2,3590 MB`): Top-1 `Root 99,98%`, `Quality 99,95%`, `Bass 99,96%`, `State-133 99,95%`, `max |ΔMajMin| = 0,019 pp` -> **PASS 4/4 gerbang**.
+    * **`fretnet-int8.onnx` (`1,3825 MB` `< 8 MB`, `45` node `MatMulInteger`, `0` op terlarang)**: Top-1 `Root 99,44%`, `Quality 99,32%`, `Bass 99,32%`, `State-133 98,96%` (`>= 96%`), `P2 HSMM MajMin 77,66%` (`Δ = -0,095 pp`), `P2 Live Lv2 72,70%` (`Δ = -0,047 pp`), `P3 HSMM 63,29%` (`Δ = +0,077 pp`), `max |ΔMajMin| = 0,095 pp` (`< 1,0 pp`) -> **PASS 4/4 gerbang**.
+  - **Jalur A Riset/Demo (`CC BY-NC-SA 4.0`, repo `Jamaludinnnnm/fretcraft-onnx-track-a-research` @ `bedfe78af0c5e07bc000164e74250a17b5a4e177`)**:
+    * `fretnet-fp32.onnx` (`4,5569 MB`): Top-1 `State-133 100,000%`, `max |ΔMajMin| = 0,000 pp` -> **PASS 4/4 gerbang**.
+    * `fretnet-fp16.onnx` (`2,3590 MB`): Top-1 `State-133 99,929%`, `max |ΔMajMin| = 0,023 pp` -> **PASS 4/4 gerbang**.
+    * **`fretnet-int8.onnx` (`1,3825 MB` `< 8 MB`, `45` node `MatMulInteger`, `0` op terlarang)**: Top-1 `Root 99,52%`, `Quality 99,29%`, `Bass 99,14%`, `State-133 99,26%` (`>= 96%`), `P2 HSMM MajMin 81,12%` (`Δ = -0,033 pp`), `P2 Live Lv2 76,38%` (`Δ = -0,023 pp`), `P3 HSMM 66,72%` (`Δ = +0,013 pp`), `max |ΔMajMin| = 0,033 pp` (`< 1,0 pp`) -> **PASS 4/4 gerbang**.
+- **Verifikasi HF Public CDN Anonim (`HTTP 200 OK`, Tanpa Token, CORS, & SHA-256)** ([`verify_hf_cdn_and_bench.py`](../../train/export/verify_hf_cdn_and_bench.py)):
+  - **10/10 URL commit-hash** (`model-manifest.json`, `chord_vocab.json`, `fretnet-{fp32,fp16,int8}.onnx` pada Jalur B & Jalur A) lulus akses **anonim `HTTP 200 OK`**, menyertakan `Access-Control-Allow-Origin` (`https://fretcraft.app` / `*`), serta verifikasi `SHA-256` cocok 100% dalam direktori temporer OS yang terhapus bersih.
+- **Benchmark Native CPU Lokal (`onnxruntime 1.32.0`, `intra_op_num_threads = 1`, `[1, 32, 144]`, hop `46,44 ms`)**:
+  - Jalur B: `FP32` `p50 = 3,730 ms` / `p95 = 6,057 ms` (`RTF_p50 = 0,0803`); `FP16` `p50 = 2,892 ms` / `p95 = 4,127 ms` (`RTF_p50 = 0,0623`); `INT8` `p50 = 3,609 ms` / `p95 = 5,652 ms` (`RTF_p50 = 0,0777`).
+  - Jalur A: `FP32` `p50 = 2,844 ms` / `p95 = 3,526 ms` (`RTF_p50 = 0,0612`); `FP16` `p50 = 2,914 ms` / `p95 = 3,732 ms` (`RTF_p50 = 0,0628`); `INT8` **`p50 = 2,596 ms` / `p95 = 3,647 ms`** (**`RTF_p50 = 0,0559`**, **17,9× lebih cepat dari real-time**).
+
+
 
 
 

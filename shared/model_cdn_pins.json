@@ -1,0 +1,115 @@
+{
+  "schema_version": "1.2.0",
+  "rfc": "RFC-0005",
+  "locked_stage2_unchanged": true,
+  "winning_dsp_contract": {
+    "window_name": "hybrid_asym_vqt",
+    "sample_rate_hz": 22050,
+    "hop_size_samples": 1024,
+    "hop_ms": 46.4399,
+    "num_cqt_bins": 144,
+    "bins_per_octave": 24,
+    "fmin_hz": 32.70319566,
+    "vqt_gamma": 2.0,
+    "asymmetry_rho": 0.25,
+    "window_len": 32,
+    "lookahead": 2,
+    "live_viterbi_lag_default": 2,
+    "group_delay_ms": 63.823,
+    "algorithmic_latency_lv2_ms": 249.58
+  },
+  "default_production_track": "B",
+  "tracks": {
+    "B": {
+      "role": "Cleanroom Web Production Default (zero BTC-ISMIR19 dependency)",
+      "license": "MIT",
+      "btc_free": true,
+      "repo_id": "Jamaludinnnnm/fretcraft-onnx",
+      "hf_commit_sha": "a8a69a343e156ddd2557442330c398e3bf5876c1",
+      "source_checkpoint": "Jamaludinnnnm/fretcraft-checkpoints/phase04b3_trackb_vqt/p2_lpo_fold_00/best_ckpt.safetensors",
+      "source_checkpoint_sha256": "fc8744e9256499b21541e221a6407ed7dab1d823d5a2830fe64962e418d53e3d",
+      "calibrated_temperatures": {
+        "root": 1.22719,
+        "quality": 1.04411,
+        "bass": 1.18669,
+        "boundary": 0.63777
+      },
+      "files": {
+        "model-manifest.json": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx/resolve/a8a69a343e156ddd2557442330c398e3bf5876c1/model-manifest.json",
+          "sha256": "56d52b1f73ba279e38ec6c77414de7ab73045d336923155966c6608015823100",
+          "size_bytes": 510830
+        },
+        "chord_vocab.json": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx/resolve/a8a69a343e156ddd2557442330c398e3bf5876c1/chord_vocab.json",
+          "sha256": "fa360b6beae6912e168149b2e168bfa0ad2c45553408055d3b0e8a9d9f775631",
+          "size_bytes": 29071
+        },
+        "fretnet-int8.onnx": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx/resolve/a8a69a343e156ddd2557442330c398e3bf5876c1/fretnet-int8.onnx",
+          "sha256": "0ffeba089d52c852c4ac19b4a4440422d05ee7561833410cf529e7e978b774de",
+          "size_bytes": 1449660,
+          "size_mb": 1.3825
+        },
+        "fretnet-fp16.onnx": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx/resolve/a8a69a343e156ddd2557442330c398e3bf5876c1/fretnet-fp16.onnx",
+          "sha256": "79e63f7a5df8526a58e7446ce550c03f552a16b8aaaf97f943f9753797db7e8d",
+          "size_bytes": 2473559,
+          "size_mb": 2.359
+        },
+        "fretnet-fp32.onnx": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx/resolve/a8a69a343e156ddd2557442330c398e3bf5876c1/fretnet-fp32.onnx",
+          "sha256": "49f84380a9cbce4ceab7fd94861f1858c58777d4c1a4b89bba5957861d3817e1",
+          "size_bytes": 4778274,
+          "size_mb": 4.5569
+        }
+      },
+      "rir_disclosure": "Stage 02B pool (seed=42) includes 18/360 RWCP_* RIRs (5.00%) from SLR28 real_rirs_isotropic_noises per docs/licenses/AUDIT.md"
+    },
+    "A": {
+      "role": "Research & Non-Commercial Demo (BTC-ISMIR19 Cross-Grid KD T=1.0)",
+      "license": "CC-BY-NC-SA-4.0",
+      "btc_free": false,
+      "repo_id": "Jamaludinnnnm/fretcraft-onnx-track-a-research",
+      "hf_commit_sha": "bedfe78af0c5e07bc000164e74250a17b5a4e177",
+      "source_checkpoint": "Jamaludinnnnm/fretcraft-checkpoints/phase04b5_tracka_kd_t1/p2_lpo_fold_00/best_ckpt.safetensors",
+      "source_checkpoint_sha256": "1df7c6839c904c1c1d075ec2611a552cd2622d7275a6022853777036b75f7e52",
+      "calibrated_temperatures": {
+        "root": 1.35548,
+        "quality": 1.1822,
+        "bass": 1.56642,
+        "boundary": 0.77964
+      },
+      "files": {
+        "model-manifest.json": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx-track-a-research/resolve/bedfe78af0c5e07bc000164e74250a17b5a4e177/model-manifest.json",
+          "sha256": "435e5f91cbd527cac36535db018afba4c313e2653aa7cc54da669e4f75440315",
+          "size_bytes": 510913
+        },
+        "chord_vocab.json": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx-track-a-research/resolve/bedfe78af0c5e07bc000164e74250a17b5a4e177/chord_vocab.json",
+          "sha256": "fa360b6beae6912e168149b2e168bfa0ad2c45553408055d3b0e8a9d9f775631",
+          "size_bytes": 29071
+        },
+        "fretnet-int8.onnx": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx-track-a-research/resolve/bedfe78af0c5e07bc000164e74250a17b5a4e177/fretnet-int8.onnx",
+          "sha256": "5464b3e4f86e2ce79849366e03d547da62febf1bc61a9b59b0c17e2170d3d0f0",
+          "size_bytes": 1449663,
+          "size_mb": 1.3825
+        },
+        "fretnet-fp16.onnx": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx-track-a-research/resolve/bedfe78af0c5e07bc000164e74250a17b5a4e177/fretnet-fp16.onnx",
+          "sha256": "de7cf4c7768d8afd3e41c97eae7ecb1c11c2cbdae410c87ce0cc0d4a81519bbd",
+          "size_bytes": 2473559,
+          "size_mb": 2.359
+        },
+        "fretnet-fp32.onnx": {
+          "url": "https://huggingface.co/Jamaludinnnnm/fretcraft-onnx-track-a-research/resolve/bedfe78af0c5e07bc000164e74250a17b5a4e177/fretnet-fp32.onnx",
+          "sha256": "efbedacb3a4f7bf196f13112c9cd2642e32bb49771922c1ad04a7d9939e66d67",
+          "size_bytes": 4778274,
+          "size_mb": 4.5569
+        }
+      }
+    }
+  }
+}

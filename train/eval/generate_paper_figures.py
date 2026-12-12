@@ -10,6 +10,9 @@ Stage 04B-1 generates (`docs/paper/figures/`):
 Stage 04B-4 / 04.5 generates (`docs/paper/figures/`):
 - `fig4_ablation_and_pareto.{png,pdf}` (300 DPI + vector PDF)
 
+Stage 05 generates (`docs/paper/figures/`):
+- `fig5_onnx_quantization_benchmark.{png,pdf}` (300 DPI + vector PDF)
+
 Reads exclusively from locked JSON/CSV artifacts, obeying the Zero-Local-Dataset policy.
 """
 
@@ -37,6 +40,8 @@ DEFAULT_BTC_RAW = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b4_btc_r
 DEFAULT_04B4_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b4_tracka_kd_summary.json"
 DEFAULT_04B5_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b5_tracka_kd_t1_summary.json"
 DEFAULT_04B2_PARETO_CSV = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase04b2_pareto_grid.csv"
+DEFAULT_05_PARITY = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase05_onnx_parity_report.json"
+DEFAULT_05_CPU_BENCH = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase05_local_cpu_bench.json"
 DEFAULT_PCP_CSV = ROOT / "docs" / "paper" / "tables" / "baseline_pcp.csv"
 
 CLASS_ORDER = ["maj", "min", "7", "maj7", "min7", "hdim7", "sus2", "sus4", "5", "aug", "dim", "N"]
@@ -711,9 +716,189 @@ def generate_fig4(
     return png_path, pdf_path
 
 
+def generate_fig5(
+    parity_json: Path = DEFAULT_05_PARITY,
+    cpu_bench_json: Path = DEFAULT_05_CPU_BENCH,
+    out_dir: Path = DEFAULT_FIGURES_DIR,
+) -> tuple[Path, Path]:
+    """Renders Figure 5 (`fig5_onnx_quantization_benchmark.{png,pdf}`) at 300 DPI + vector PDF."""
+    par = json.loads(parity_json.read_text(encoding="utf-8"))
+    cpu = json.loads(cpu_bench_json.read_text(encoding="utf-8"))
+
+    variants = ("fp32", "fp16", "int8")
+    var_labels = ("ONNX FP32\n(Opset 17)", "ONNX FP16\n(Mixed Weights)", "ONNX INT8\n(MatMul-Only)")
+    x = np.arange(len(variants))
+    w = 0.34
+
+    b_par = par["tracks"]["B"]["parity"]["parity_vs_pytorch"]
+    a_par = par["tracks"]["A"]["parity"]["parity_vs_pytorch"]
+    b_cpu = cpu["tracks"]["B"]["local_cpu_benchmark"]
+    a_cpu = cpu["tracks"]["A"]["local_cpu_benchmark"]
+
+    plt.rcParams.update(
+        {
+            "font.family": "DejaVu Sans",
+            "font.size": 9.0,
+            "axes.titlesize": 10.2,
+            "axes.titleweight": "bold",
+            "axes.labelsize": 9.2,
+            "xtick.labelsize": 8.5,
+            "ytick.labelsize": 8.5,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+        }
+    )
+
+    fig = plt.figure(figsize=(15.4, 5.8), dpi=300)
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.05, 1.0], wspace=0.25)
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax2 = fig.add_subplot(gs[0, 1])
+
+    # Panel (a): ONNX File Size (MB) vs 8.0 MB Gate + Real-Data Parity Annotations
+    b_sizes = [float(b_par[v]["onnx_audit"]["size_mb"]) for v in variants]
+    a_sizes = [float(a_par[v]["onnx_audit"]["size_mb"]) for v in variants]
+
+    bars_b = ax1.bar(
+        x - 0.205,
+        b_sizes,
+        width=0.33,
+        color="#0072B2",
+        edgecolor="#222222",
+        linewidth=0.6,
+        label="Track B Cleanroom (MIT, fretcraft-onnx)",
+        zorder=3,
+    )
+    bars_a = ax1.bar(
+        x + 0.205,
+        a_sizes,
+        width=0.33,
+        color="#A50026",
+        edgecolor="#222222",
+        linewidth=0.6,
+        label="Track A KD T=1.0 (CC BY-NC-SA 4.0)",
+        zorder=3,
+    )
+
+    for b_bar, vk in zip(bars_b, variants):
+        pv = b_par[vk]
+        sz = float(pv["onnx_audit"]["size_mb"])
+        agr = float(pv["top1_agreement"]["state_133"]) * 100.0
+        dmj = float(pv["delta_majmin_pp"]["max_delta_pp"])
+        ax1.text(
+            b_bar.get_x() + b_bar.get_width() / 2.0,
+            sz + 0.16,
+            f"{sz:.2f} MB\nAgr {agr:.2f}%\nΔ {dmj:.3f}pp",
+            ha="center",
+            va="bottom",
+            fontsize=6.4,
+            color="#003E6B",
+            fontweight="bold",
+            bbox=dict(facecolor="white", alpha=0.86, edgecolor="none", pad=0.3),
+            zorder=5,
+        )
+    for a_bar, vk in zip(bars_a, variants):
+        pv = a_par[vk]
+        sz = float(pv["onnx_audit"]["size_mb"])
+        agr = float(pv["top1_agreement"]["state_133"]) * 100.0
+        dmj = float(pv["delta_majmin_pp"]["max_delta_pp"])
+        ax1.text(
+            a_bar.get_x() + a_bar.get_width() / 2.0,
+            sz + 0.16,
+            f"{sz:.2f} MB\nAgr {agr:.2f}%\nΔ {dmj:.3f}pp",
+            ha="center",
+            va="bottom",
+            fontsize=6.4,
+            color="#7A0019",
+            fontweight="bold",
+            bbox=dict(facecolor="white", alpha=0.86, edgecolor="none", pad=0.3),
+            zorder=5,
+        )
+
+    ax1.axhline(8.0, color="#B00020", linestyle="--", linewidth=1.6, zorder=4, label="Max Web Size Gate (< 8.0 MB)")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(var_labels)
+    ax1.set_ylabel("Exported ONNX Binary Size (MB)")
+    ax1.set_ylim(0.0, 9.2)
+    ax1.set_yticks([0, 2, 4, 6, 8])
+    ax1.grid(axis="y", linestyle="--", alpha=0.35, zorder=0)
+    ax1.legend(loc="upper right", fontsize=7.6, frameon=True, facecolor="white", framealpha=0.94)
+    ax1.set_title("(a) Footprint & P2+P3 Parity (Gates: <8 MB, Top-1 ≥96%, |ΔMajMin| <1.0 pp)")
+
+    # Panel (b): Native CPU Latency (numThreads=1, [1, 32, 144]) & RTF vs 46.44 ms Hop
+    b_p50 = [float(b_cpu[v]["p50_ms"]) for v in variants]
+    b_p95 = [float(b_cpu[v]["p95_ms"]) for v in variants]
+    a_p50 = [float(a_cpu[v]["p50_ms"]) for v in variants]
+    a_p95 = [float(a_cpu[v]["p95_ms"]) for v in variants]
+
+    w4 = 0.18
+    off = np.array([-1.5, -0.5, 0.5, 1.5]) * w4
+    series_b = [
+        (off[0], b_p50, "#56B4E9", "Track B p50 (ms)"),
+        (off[1], b_p95, "#0072B2", "Track B p95 (ms)"),
+        (off[2], a_p50, "#F4A582", "Track A p50 (ms)"),
+        (off[3], a_p95, "#A50026", "Track A p95 (ms)"),
+    ]
+    hop_ms = float(b_cpu["int8"]["hop_ms"])
+    for dx, vals, col, lbl in series_b:
+        bars = ax2.bar(
+            x + dx,
+            vals,
+            width=w4 * 0.92,
+            color=col,
+            edgecolor="#222222",
+            linewidth=0.55,
+            label=lbl,
+            zorder=3,
+        )
+        for bar, v in zip(bars, vals):
+            rtf = v / hop_ms
+            ax2.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                v + 0.35,
+                f"{v:.2f}ms\n({rtf:.2f}x)",
+                ha="center",
+                va="bottom",
+                rotation=90,
+                fontsize=6.7,
+                color="#111111",
+                bbox=dict(facecolor="white", alpha=0.84, edgecolor="none", pad=0.25),
+                zorder=5,
+            )
+
+    ax2.axhline(hop_ms, color="#009E73", linestyle="--", linewidth=1.6, zorder=4, label=f"1.0x Hop Budget ({hop_ms:.2f} ms)")
+    ax2.text(
+        2.42,
+        hop_ms * 0.93,
+        "12x–18x faster than real-time",
+        ha="right",
+        va="top",
+        fontsize=8.0,
+        color="#00664B",
+        fontweight="bold",
+        bbox=dict(facecolor="white", alpha=0.88, edgecolor="#009E73", linewidth=0.6, pad=2.0),
+        zorder=5,
+    )
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(var_labels)
+    ax2.set_ylabel("Latency per [1, 32, 144] Window (ms)")
+    ax2.set_ylim(0.0, 54.0)
+    ax2.set_yticks([0, 10, 20, 30, 40, 50])
+    ax2.grid(axis="y", linestyle="--", alpha=0.35, zorder=0)
+    ax2.legend(loc="upper left", ncol=2, fontsize=7.2, frameon=True, facecolor="white", framealpha=0.94)
+    ax2.set_title("(b) Native CPU Latency (numThreads=1) & Real-Time Factor (RTF)")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png_path = out_dir / "fig5_onnx_quantization_benchmark.png"
+    pdf_path = out_dir / "fig5_onnx_quantization_benchmark.pdf"
+    fig.savefig(png_path, dpi=300, bbox_inches="tight")
+    fig.savefig(pdf_path, bbox_inches="tight")
+    plt.close(fig)
+    return png_path, pdf_path
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate FretCraft publication figures (fig1..fig4)")
-    parser.add_argument("--fig", choices=["fig1", "fig2", "fig3", "fig4", "04b1", "04b4", "all"], default="fig1")
+    parser = argparse.ArgumentParser(description="Generate FretCraft publication figures (fig1..fig5)")
+    parser.add_argument("--fig", choices=["fig1", "fig2", "fig3", "fig4", "fig5", "04b1", "04b4", "05", "all"], default="fig1")
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     parser.add_argument("--audit", type=Path, default=DEFAULT_AUDIT)
     parser.add_argument("--epoch-csv", type=Path, default=DEFAULT_EPOCH_METRICS_CSV)
@@ -723,6 +908,8 @@ def main() -> None:
     parser.add_argument("--summary-04b4", type=Path, default=DEFAULT_04B4_SUMMARY)
     parser.add_argument("--summary-04b5", type=Path, default=DEFAULT_04B5_SUMMARY)
     parser.add_argument("--pareto-csv", type=Path, default=DEFAULT_04B2_PARETO_CSV)
+    parser.add_argument("--parity-05", type=Path, default=DEFAULT_05_PARITY)
+    parser.add_argument("--cpu-bench-05", type=Path, default=DEFAULT_05_CPU_BENCH)
     parser.add_argument("--pcp-csv", type=Path, default=DEFAULT_PCP_CSV)
     parser.add_argument("--out-dir", type=Path, default=None)
     args = parser.parse_args()
@@ -752,6 +939,10 @@ def main() -> None:
             args.summary_04b5,
         )
         print(f"Generated Fig 4: {p4_png} ({p4_png.stat().st_size} B) & {p4_pdf} ({p4_pdf.stat().st_size} B)")
+    if args.fig in ("fig5", "05", "all"):
+        out5 = args.out_dir or DEFAULT_FIGURES_DIR
+        p5_png, p5_pdf = generate_fig5(args.parity_05, args.cpu_bench_05, out5)
+        print(f"Generated Fig 5: {p5_png} ({p5_png.stat().st_size} B) & {p5_pdf} ({p5_pdf.stat().st_size} B)")
 
 
 if __name__ == "__main__":

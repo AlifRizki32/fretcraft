@@ -191,3 +191,37 @@ def test_05_export_onnx_and_parity_cpu_e2e_synthetic(tmp_path: Path) -> None:
     with (out_dir / "phase05_onnx_benchmark.csv").open("r", encoding="utf-8") as fh:
         rows = list(csv.DictReader(fh))
     assert len(rows) == 8  # 2 tracks x (pytorch_fp32 + fp32 + fp16 + int8)
+
+
+def test_phase05_cdn_pins_rfc0005_and_fig5_artifacts(tmp_path: Path) -> None:
+    """Verifies `shared/model_cdn_pins.json`, `RFC-0005`, `phase05_local_cpu_bench.json`, & `fig5` generation."""
+    from train.eval.generate_paper_figures import generate_fig5
+
+    pins_p = ROOT / "shared" / "model_cdn_pins.json"
+    rfc_p = ROOT / "docs" / "decisions" / "RFC-0005-winning-model-onnx-quantization-and-hf-cdn-pins.md"
+    parity_p = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase05_onnx_parity_report.json"
+    bench_p = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase05_local_cpu_bench.json"
+
+    assert pins_p.is_file() and rfc_p.is_file() and parity_p.is_file() and bench_p.is_file()
+
+    pins = json.loads(pins_p.read_text(encoding="utf-8"))
+    par = json.loads(parity_p.read_text(encoding="utf-8"))
+    bench = json.loads(bench_p.read_text(encoding="utf-8"))
+    assert pins["locked_stage2_unchanged"] is True
+    assert pins["default_production_track"] == "B"
+    assert pins["winning_dsp_contract"]["window_name"] == "hybrid_asym_vqt"
+
+    for tr_key, exp_btc_free in (("B", True), ("A", False)):
+        t_pin = pins["tracks"][tr_key]
+        assert t_pin["btc_free"] is exp_btc_free
+        assert len(t_pin["hf_commit_sha"]) == 40
+        assert t_pin["hf_commit_sha"] == par["tracks"][tr_key]["hf_release"]["commit_sha"]
+        assert t_pin["files"]["fretnet-int8.onnx"]["sha256"] == par["tracks"][tr_key]["models"]["int8"]["sha256"]
+        assert t_pin["files"]["fretnet-int8.onnx"]["size_mb"] < 8.0
+        assert bench["tracks"][tr_key]["anonymous_cdn_verification"]["fretnet-int8.onnx"]["http_status"] == 200
+        assert bench["tracks"][tr_key]["anonymous_cdn_verification"]["fretnet-int8.onnx"]["sha256_verified"] is True
+        assert bench["tracks"][tr_key]["local_cpu_benchmark"]["int8"]["realtime_budget_ok_p95"] is True
+
+    png_p, pdf_p = generate_fig5(out_dir=tmp_path / "figs_05")
+    assert png_p.is_file() and png_p.stat().st_size > 20_000
+    assert pdf_p.is_file() and pdf_p.stat().st_size > 5_000
