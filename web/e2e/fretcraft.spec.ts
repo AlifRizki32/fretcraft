@@ -1,0 +1,709 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium, expect, test, type Page } from '@playwright/test';
+import { createTempSynthGuitarWav, type TempSynthWavHandle } from './synthGuitarWav';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const BENCH_DIR = path.join(REPO_ROOT, 'docs', 'paper', '06_web_benchmark');
+const HOP_MS = (1024 / 22050) * 1000; // 46.4399 ms
+
+interface TelemetrySnapshot {
+  version: string;
+  modelReady: boolean;
+  track: string;
+  precision: string;
+  commitSha: string;
+  crossOriginIsolated: boolean;
+  ortNumThreads: number;
+  ortProxy: boolean;
+  viterbiLag: number;
+  latest: {
+    rtf: number;
+    infer_ms: number;
+    dsp_ms: number;
+    queue_depth: number;
+    tuning_cents: number;
+    tentative_symbol: string;
+    committed_symbol: string;
+    updated_at_perf_ms: number;
+  };
+  samples: Array<{
+    perf_ms: number;
+    rtf: number;
+    infer_ms: number;
+    dsp_ms: number;
+    queue_depth: number;
+  }>;
+  audioOnsets: Array<{ perfMs: number; dbfs: number }>;
+  chordChanges: Array<{
+    perfMs: number;
+    frameIndex: number;
+    kind: 'tentative' | 'committed';
+    symbol: string;
+    harte: string;
+    confidence: number;
+    viterbiLag: number;
+  }>;
+  domUpdates: Array<{
+    perfMs: number;
+    kind: 'tentative' | 'committed';
+    symbol: string;
+    viterbiLag: number;
+  }>;
+}
+
+interface LatencyStats {
+  count: number;
+  p50: number;
+  p95: number;
+  mean: number;
+  min: number;
+  max: number;
+}
+
+function percentile(values: number[], p: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+function summarize(values: number[]): LatencyStats {
+  if (values.length === 0) {
+    return { count: 0, p50: 0, p95: 0, mean: 0, min: 0, max: 0 };
+  }
+  const sum = values.reduce((a, b) => a + b, 0);
+  return {
+    count: values.length,
+    p50: Number(percentile(values, 50).toFixed(3)),
+    p95: Number(percentile(values, 95).toFixed(3)),
+    mean: Number((sum / values.length).toFixed(3)),
+    min: Number(Math.min(...values).toFixed(3)),
+    max: Number(Math.max(...values).toFixed(3)),
+  };
+}
+
+/**
+ * Computes empirical end-to-end latency (`latency_e2e_ms`) from AudioWorklet acoustic onset
+ * arrival (`audioOnsets[i].perfMs`) to the matching React DOM chord paint (`domUpdates`) or
+ * Worker telemetry transition (`chordChanges`).
+ */
+function computeEmpiricalE2eLatencies(
+  snap: TelemetrySnapshot,
+  kind: 'tentative' | 'committed',
+  targetLag?: number
+): number[] {
+  const updates = snap.domUpdates.filter(
+    (u) => u.kind === kind && (targetLag === undefined || u.viterbiLag === targetLag)
+  );
+  const latencies: number[] = [];
+
+  for (const onset of snap.audioOnsets) {
+    // Determine symbol displayed immediately prior to this acoustic onset
+    let symBefore = 'N';
+    for (const u of updates) {
+      if (u.perfMs <= onset.perfMs) {
+        symBefore = u.symbol;
+      } else {
+        break;
+      }
+    }
+
+    // Match the first non-N DOM chord transition triggered by this onset within [40 ms .. 1400 ms]
+    const match = updates.find(
+      (u) =>
+        u.perfMs > onset.perfMs + 40 &&
+        u.perfMs <= onset.perfMs + 1400 &&
+        u.symbol !== 'N' &&
+        u.symbol !== '—' &&
+        (symBefore === 'N' || symBefore === '—' || u.symbol !== symBefore)
+    );
+    if (match) {
+      latencies.push(Number((match.perfMs - onset.perfMs).toFixed(2)));
+    }
+  }
+  return latencies;
+}
+
+function attachErrorGuards(page: Page): { consoleErrors: string[]; pageErrors: string[] } {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on('pageerror', (err) => {
+    pageErrors.push(err.message || String(err));
+  });
+  return { consoleErrors, pageErrors };
+}
+
+async function waitForModelReady(page: Page): Promise<TelemetrySnapshot> {
+  await expect(page.getByTestId('model-sha-badge')).toBeVisible({ timeout: 90_000 });
+  const snap = await page.evaluate(() => window.__FRETCRAFT_TELEMETRY__ as TelemetrySnapshot);
+  expect(snap.modelReady).toBe(true);
+  return snap;
+}
+
+async function readTelemetry(page: Page): Promise<TelemetrySnapshot> {
+  return page.evaluate(() => window.__FRETCRAFT_TELEMETRY__ as TelemetrySnapshot);
+}
+
+const benchmarkRecord: Record<string, unknown> = {
+  schema_version: '1.2.0',
+  generated_at: new Date().toISOString(),
+  hop_ms: Number(HOP_MS.toFixed(4)),
+  scenarios: {},
+};
+
+let wavHandle: TempSynthWavHandle;
+
+test.describe.serial('FretCraft Studio v1.2 — Stage 06B Playwright E2E & Benchmarks', () => {
+  test.beforeAll(() => {
+    wavHandle = createTempSynthGuitarWav();
+  });
+
+  test.afterAll(() => {
+    if (wavHandle) {
+      wavHandle.cleanup();
+    }
+    if (process.env.FRETCRAFT_WRITE_BENCH === '1') {
+      fs.mkdirSync(BENCH_DIR, { recursive: true });
+      const jsonPath = path.join(BENCH_DIR, 'phase06b_playwright_benchmark.json');
+      fs.writeFileSync(jsonPath, `${JSON.stringify(benchmarkRecord, null, 2)}\n`, 'utf-8');
+
+      // Also emit clean tabular CSV for paper tables & fig6
+      const sc = benchmarkRecord.scenarios as Record<string, Record<string, unknown>>;
+      const desktop = sc.scenario3_live_desktop as Record<string, unknown> | undefined;
+      const mobile = sc.scenario4_mobile_cdp_4x as Record<string, unknown> | undefined;
+
+      const rows: string[] = [
+        'environment,cpu_throttle,metric_scope,dsp_p50_ms,dsp_p95_ms,infer_p50_ms,infer_p95_ms,total_hop_p50_ms,total_hop_p95_ms,rtf_p50,rtf_p95,queue_depth_p95,e2e_tentative_p50_ms,e2e_tentative_p95_ms,e2e_lv1_p50_ms,e2e_lv1_p95_ms,e2e_lv2_p50_ms,e2e_lv2_p95_ms',
+      ];
+      if (desktop) {
+        const dDsp = desktop.dsp_ms as LatencyStats;
+        const dInf = desktop.infer_ms as LatencyStats;
+        const dTot = desktop.total_hop_ms as LatencyStats;
+        const dRtf = desktop.rtf as LatencyStats;
+        const dQ = desktop.queue_depth as LatencyStats;
+        const dTent = desktop.latency_e2e_tentative_ms as LatencyStats;
+        const dLv1 = desktop.latency_e2e_lv1_ms as LatencyStats;
+        const dLv2 = desktop.latency_e2e_lv2_ms as LatencyStats;
+        rows.push(
+          [
+            'desktop_chromium_wasm',
+            '1x',
+            'live_mic_int8',
+            dDsp.p50,
+            dDsp.p95,
+            dInf.p50,
+            dInf.p95,
+            dTot.p50,
+            dTot.p95,
+            dRtf.p50,
+            dRtf.p95,
+            dQ.p95,
+            dTent.p50,
+            dTent.p95,
+            dLv1.p50,
+            dLv1.p95,
+            dLv2.p50,
+            dLv2.p95,
+          ].join(',')
+        );
+      }
+      if (mobile) {
+        const mDsp = mobile.dsp_ms as LatencyStats;
+        const mInf = mobile.infer_ms as LatencyStats;
+        const mTot = mobile.total_hop_ms as LatencyStats;
+        const mRtf = mobile.rtf as LatencyStats;
+        const mQ = mobile.queue_depth as LatencyStats;
+        const mTent = mobile.latency_e2e_tentative_ms as LatencyStats;
+        const mLv1 = mobile.latency_e2e_lv1_ms as LatencyStats;
+        const mLv2 = mobile.latency_e2e_lv2_ms as LatencyStats;
+        rows.push(
+          [
+            'mobile_cdp_4x_wasm',
+            '4x',
+            'live_mic_int8',
+            mDsp.p50,
+            mDsp.p95,
+            mInf.p50,
+            mInf.p95,
+            mTot.p50,
+            mTot.p95,
+            mRtf.p50,
+            mRtf.p95,
+            mQ.p95,
+            mTent.p50,
+            mTent.p95,
+            mLv1.p50,
+            mLv1.p95,
+            mLv2.p50,
+            mLv2.p95,
+          ].join(',')
+        );
+      }
+      fs.writeFileSync(
+        path.join(BENCH_DIR, 'phase06b_browser_latency.csv'),
+        `${rows.join('\n')}\n`,
+        'utf-8'
+      );
+    }
+  });
+
+  test('Scenario 1: Model Load, WebCrypto SHA-256, COOP/COEP OFF, & Cache API Offline Reload', async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = attachErrorGuards(page);
+
+    const firstLoadOnnxRequests: string[] = [];
+    const reloadOnnxRequests: string[] = [];
+    let isReloadPhase = false;
+
+    page.on('request', (req) => {
+      if (req.url().endsWith('.onnx')) {
+        if (isReloadPhase) reloadOnnxRequests.push(req.url());
+        else firstLoadOnnxRequests.push(req.url());
+      }
+    });
+
+    const t0 = Date.now();
+    await page.goto('/');
+    const snap1 = await waitForModelReady(page);
+    const coldLoadMs = Date.now() - t0;
+
+    // Hard verification: COOP/COEP OFF (`window.crossOriginIsolated === false`) & ORT numThreads=1
+    const isolated = await page.evaluate(() => window.crossOriginIsolated);
+    expect(isolated).toBe(false);
+    expect(snap1.crossOriginIsolated).toBe(false);
+    expect(snap1.ortNumThreads).toBe(1);
+    expect(snap1.ortProxy).toBe(false);
+    expect(snap1.track).toBe('B');
+    expect(snap1.precision).toBe('int8');
+    expect(snap1.commitSha).toBe('a8a69a343e156ddd2557442330c398e3bf5876c1');
+    expect(firstLoadOnnxRequests.length).toBe(1);
+
+    // Reload and verify 100% Browser Cache API hit with ZERO network `.onnx` fetch
+    isReloadPhase = true;
+    const tReload0 = Date.now();
+    await page.reload();
+    await waitForModelReady(page);
+    const cacheReloadMs = Date.now() - tReload0;
+
+    await expect(page.getByTestId('model-cache-badge')).toBeVisible();
+    expect(reloadOnnxRequests.length).toBe(0);
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+
+    (benchmarkRecord.scenarios as Record<string, unknown>).scenario1_cache_and_coop = {
+      passed: true,
+      cross_origin_isolated: isolated,
+      ort_num_threads: snap1.ortNumThreads,
+      ort_proxy: snap1.ortProxy,
+      track: snap1.track,
+      precision: snap1.precision,
+      commit_sha: snap1.commitSha,
+      cold_load_ms: coldLoadMs,
+      cache_reload_ms: cacheReloadMs,
+      cold_onnx_network_requests: firstLoadOnnxRequests.length,
+      reload_onnx_network_requests: reloadOnnxRequests.length,
+      console_errors: consoleErrors.length,
+      page_errors: pageErrors.length,
+    };
+  });
+
+  test('Scenario 2: File Studio E2E (HSMM + 5 Tunings + DP + Auto-Capo + A-B Loop + Exports)', async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = attachErrorGuards(page);
+
+    await page.goto('/studio');
+    await waitForModelReady(page);
+
+    // Upload deterministic OS-temp polyphonic guitar WAV
+    await page.getByTestId('studio-file-input').setInputFiles(wavHandle.wavPath);
+
+    // Wait until Factored HSMM + Voicing finishes and export buttons appear
+    await expect(page.getByTestId('studio-export-lab')).toBeVisible({ timeout: 90_000 });
+
+    // Verify SVG fretboard rendered and chord segments detected
+    await expect(page.locator('svg[aria-label*="fretboard diagram"]')).toBeVisible();
+    const segCount = await page.locator('.segment-chip').count();
+    expect(segCount).toBeGreaterThanOrEqual(3);
+
+    // Capture high-DPI File Studio screenshot for fig7 when requested
+    const fig7Dir = process.env.FRETCRAFT_CAPTURE_FIG7_DIR;
+    if (fig7Dir) {
+      const hiDpiCtx = await page.context().browser()!.newContext({
+        viewport: { width: 1280, height: 980 },
+        deviceScaleFactor: 2,
+      });
+      try {
+        const hiPage = await hiDpiCtx.newPage();
+        await hiPage.goto('http://127.0.0.1:4173/studio');
+        await waitForModelReady(hiPage);
+        await hiPage.getByTestId('studio-file-input').setInputFiles(wavHandle.wavPath);
+        await expect(hiPage.getByTestId('studio-export-lab')).toBeVisible({ timeout: 90_000 });
+        await hiPage.waitForTimeout(350);
+        fs.mkdirSync(fig7Dir, { recursive: true });
+        await hiPage.screenshot({
+          path: path.join(fig7Dir, 'fig7_studio.png'),
+          fullPage: false,
+        });
+      } finally {
+        await hiDpiCtx.close();
+      }
+    }
+
+    // Switch tunings: EADGBE -> Drop-D -> DADGAD
+    const tuningSelect = page.locator('#studio-tuning-select');
+    await tuningSelect.selectOption('drop_d');
+    await expect(page.locator('.fretboard-card')).toContainText('D-A-D-G-B-e');
+    await tuningSelect.selectOption('dadgad');
+    await expect(page.locator('.fretboard-card')).toContainText('D-A-D-G-A-d');
+    await tuningSelect.selectOption('eadgbe');
+
+    // Switch DP profile: Beginner -> Intermediate/Advanced
+    const profileSelect = page.locator('#studio-profile-select');
+    await profileSelect.selectOption('intermediate_advanced');
+    await profileSelect.selectOption('beginner');
+
+    // Activate Smart Auto-Capo
+    await page.getByTestId('studio-autocapo-apply').click();
+    await expect(page.locator('.capo-col')).toHaveCount(8);
+
+    // Test Speed & A-B loop controls
+    await page.getByTestId('studio-speed-0.75').click();
+    await expect(page.getByTestId('studio-speed-0.75')).toHaveClass(/selected/);
+    await page.getByTestId('studio-set-a').click();
+    await expect(page.getByTestId('studio-set-a')).toHaveClass(/selected/);
+
+    // Verify client-side Blob downloads: .lab, .json, .txt
+    const [labDl] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('studio-export-lab').click(),
+    ]);
+    const labText = fs.readFileSync((await labDl.path())!, 'utf-8');
+    expect(labDl.suggestedFilename()).toMatch(/\.lab$/);
+    expect(labText.trim().split('\n').length).toBeGreaterThanOrEqual(3);
+    expect(labText).toMatch(/\d+\.\d{4}\t\d+\.\d{4}\t/);
+
+    const [jsonDl] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('studio-export-json').click(),
+    ]);
+    const jsonParsed = JSON.parse(fs.readFileSync((await jsonDl.path())!, 'utf-8'));
+    expect(jsonDl.suggestedFilename()).toMatch(/\.json$/);
+    expect(jsonParsed.schema).toBe('fretcraft.studio.export.v1.2');
+    expect(jsonParsed.segments.length).toBe(segCount);
+
+    const [txtDl] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('studio-export-txt').click(),
+    ]);
+    const txtContent = fs.readFileSync((await txtDl.path())!, 'utf-8');
+    expect(txtDl.suggestedFilename()).toMatch(/\.txt$/);
+    expect(txtContent).toContain('FretCraft Studio v1.2');
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+
+    (benchmarkRecord.scenarios as Record<string, unknown>).scenario2_file_studio = {
+      passed: true,
+      detected_segments: segCount,
+      exports_verified: {
+        lab_bytes: Buffer.byteLength(labText, 'utf-8'),
+        json_bytes: Buffer.byteLength(JSON.stringify(jsonParsed), 'utf-8'),
+        txt_bytes: Buffer.byteLength(txtContent, 'utf-8'),
+      },
+      tunings_verified: ['eadgbe', 'drop_d', 'dadgad'],
+      auto_capo_bars: 8,
+      console_errors: consoleErrors.length,
+      page_errors: pageErrors.length,
+    };
+  });
+
+  test('Scenario 3: Desktop Live Mic E2E — RTF & Empirical latency_e2e_ms (Tentative, L_v=1, L_v=2)', async () => {
+    const browser = await chromium.launch({
+      headless: true,
+      args: [
+        '--use-fake-ui-for-media-stream',
+        '--use-fake-device-for-media-stream',
+        `--use-file-for-fake-audio-capture=${wavHandle.wavPath}`,
+      ],
+    });
+
+    try {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 860 },
+        deviceScaleFactor: 1,
+        permissions: ['microphone'],
+      });
+      const page = await context.newPage();
+      const { consoleErrors, pageErrors } = attachErrorGuards(page);
+
+      await page.goto('http://127.0.0.1:4173/');
+      await waitForModelReady(page);
+
+      const isolated = await page.evaluate(() => window.crossOriginIsolated);
+      expect(isolated).toBe(false);
+
+      // Phase A: Default L_v = 2 (measures Tentative + Committed L_v = 2 + steady-state RTF)
+      await page.getByTestId('live-mic-toggle').click();
+      await page.waitForTimeout(10_200);
+      const snapLv2 = await readTelemetry(page);
+
+      // Phase B: Switch to L_v = 1 and collect another full ~9.5s cycle
+      await page.getByTestId('lag-btn-1').click();
+      await page.evaluate(() => window.__FRETCRAFT_TELEMETRY__?.reset());
+      await page.waitForTimeout(9_500);
+      const snapLv1 = await readTelemetry(page);
+
+      await page.getByTestId('live-mic-toggle').click();
+
+      // Optional separate HiDPI (2x) Live Mic screenshot for fig7 so measurement stays unperturbed at 1x DPR
+      const fig7Dir = process.env.FRETCRAFT_CAPTURE_FIG7_DIR;
+      if (fig7Dir) {
+        const hiCtx = await browser.newContext({
+          viewport: { width: 1280, height: 980 },
+          deviceScaleFactor: 2,
+          permissions: ['microphone'],
+        });
+        try {
+          const hiPage = await hiCtx.newPage();
+          await hiPage.goto('http://127.0.0.1:4173/');
+          await waitForModelReady(hiPage);
+          await hiPage.getByTestId('live-mic-toggle').click();
+          await hiPage.waitForTimeout(3200);
+          fs.mkdirSync(fig7Dir, { recursive: true });
+          await hiPage.screenshot({
+            path: path.join(fig7Dir, 'fig7_live_mic.png'),
+            fullPage: false,
+          });
+          await hiPage.getByTestId('live-mic-toggle').click();
+        } finally {
+          await hiCtx.close();
+        }
+      }
+
+      const allSamples = [...snapLv2.samples, ...snapLv1.samples];
+      // Discard first 5 warmup frames for steady-state per-hop metrics
+      const steady = allSamples.slice(5);
+      expect(steady.length).toBeGreaterThan(60);
+
+      const dspStats = summarize(steady.map((s) => s.dsp_ms));
+      const inferStats = summarize(steady.map((s) => s.infer_ms));
+      const totalHopStats = summarize(steady.map((s) => s.dsp_ms + s.infer_ms));
+      const rtfStats = summarize(steady.map((s) => s.rtf));
+      const qStats = summarize(steady.map((s) => s.queue_depth));
+
+      const e2eTent = summarize([
+        ...computeEmpiricalE2eLatencies(snapLv2, 'tentative'),
+        ...computeEmpiricalE2eLatencies(snapLv1, 'tentative'),
+      ]);
+      const e2eLv1 = summarize(computeEmpiricalE2eLatencies(snapLv1, 'committed', 1));
+      const e2eLv2 = summarize(computeEmpiricalE2eLatencies(snapLv2, 'committed', 2));
+
+      expect(snapLv2.chordChanges.length + snapLv1.chordChanges.length).toBeGreaterThan(0);
+      // Verify real-time capability on single-threaded Desktop WASM; log exact <0.10x target honestly
+      expect(rtfStats.p50).toBeLessThan(1.0);
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+
+      (benchmarkRecord.scenarios as Record<string, unknown>).scenario3_live_desktop = {
+        passed: true,
+        cross_origin_isolated: isolated,
+        steady_frame_count: steady.length,
+        audio_onsets_lv2: snapLv2.audioOnsets.length,
+        audio_onsets_lv1: snapLv1.audioOnsets.length,
+        dsp_ms: dspStats,
+        infer_ms: inferStats,
+        total_hop_ms: totalHopStats,
+        rtf: rtfStats,
+        queue_depth: qStats,
+        latency_e2e_tentative_ms: e2eTent,
+        latency_e2e_lv1_ms: e2eLv1,
+        latency_e2e_lv2_ms: e2eLv2,
+        target_rtf_lt_0_10_p50_passed: rtfStats.p50 < 0.1,
+        target_e2e_lt_250ms_tentative_p50_passed: e2eTent.count > 0 && e2eTent.p50 < 250,
+        target_e2e_lt_250ms_lv1_p50_passed: e2eLv1.count > 0 && e2eLv1.p50 < 250,
+        target_e2e_lt_250ms_lv2_p50_passed: e2eLv2.count > 0 && e2eLv2.p50 < 250,
+        detected_symbols_sample: [...new Set(snapLv2.chordChanges.map((c) => c.symbol))],
+        console_errors: consoleErrors.length,
+        page_errors: pageErrors.length,
+      };
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('Scenario 4: Mobile CDP 4x CPU Throttle (390x844) — Live Streaming Benchmark', async () => {
+    const browser = await chromium.launch({
+      headless: true,
+      args: [
+        '--use-fake-ui-for-media-stream',
+        '--use-fake-device-for-media-stream',
+        `--use-file-for-fake-audio-capture=${wavHandle.wavPath}`,
+      ],
+    });
+
+    try {
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+        permissions: ['microphone'],
+      });
+      const page = await context.newPage();
+      const { consoleErrors, pageErrors } = attachErrorGuards(page);
+
+      await page.goto('http://127.0.0.1:4173/');
+      await waitForModelReady(page);
+
+      // Engage Chrome DevTools Protocol 4x CPU throttling on BOTH page and Dedicated Module Worker
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+
+      let workerTargetThrottled = false;
+      try {
+        const browserCdp = await browser.newBrowserCDPSession();
+        const { targetInfos } = await browserCdp.send('Target.getTargets');
+        for (const info of targetInfos) {
+          if (info.type === 'worker' && info.url.includes('fretcraft.worker')) {
+            const { sessionId } = await browserCdp.send('Target.attachToTarget', {
+              targetId: info.targetId,
+              flatten: false,
+            });
+            await browserCdp.send('Target.sendMessageToTarget', {
+              sessionId,
+              message: JSON.stringify({
+                id: 1,
+                method: 'Emulation.setCPUThrottlingRate',
+                params: { rate: 4 },
+              }),
+            });
+            workerTargetThrottled = true;
+          }
+        }
+      } catch {
+        // Fallback: page-level Emulation.setCPUThrottlingRate remains active
+      }
+
+      await page.getByTestId('live-mic-toggle').click();
+      await page.waitForTimeout(9500);
+      const snapLv2 = await readTelemetry(page);
+
+      await page.getByTestId('lag-btn-1').click();
+      await page.evaluate(() => window.__FRETCRAFT_TELEMETRY__?.reset());
+      await page.waitForTimeout(7500);
+      const snapLv1 = await readTelemetry(page);
+
+      await page.getByTestId('live-mic-toggle').click();
+      await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+
+      const steady = [...snapLv2.samples, ...snapLv1.samples].slice(5);
+      expect(steady.length).toBeGreaterThan(20);
+
+      const dspStats = summarize(steady.map((s) => s.dsp_ms));
+      const inferStats = summarize(steady.map((s) => s.infer_ms));
+      const totalHopStats = summarize(steady.map((s) => s.dsp_ms + s.infer_ms));
+      const rtfStats = summarize(steady.map((s) => s.rtf));
+      const qStats = summarize(steady.map((s) => s.queue_depth));
+
+      const e2eTent = summarize([
+        ...computeEmpiricalE2eLatencies(snapLv2, 'tentative'),
+        ...computeEmpiricalE2eLatencies(snapLv1, 'tentative'),
+      ]);
+      const e2eLv1 = summarize(computeEmpiricalE2eLatencies(snapLv1, 'committed', 1));
+      const e2eLv2 = summarize(computeEmpiricalE2eLatencies(snapLv2, 'committed', 2));
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+
+      (benchmarkRecord.scenarios as Record<string, unknown>).scenario4_mobile_cdp_4x = {
+        passed: true,
+        viewport: '390x844',
+        cpu_throttling_rate: 4,
+        worker_target_throttled: workerTargetThrottled,
+        steady_frame_count: steady.length,
+        dsp_ms: dspStats,
+        infer_ms: inferStats,
+        total_hop_ms: totalHopStats,
+        rtf: rtfStats,
+        queue_depth: qStats,
+        realtime_capable_rtf_lt_1_0_p50: rtfStats.p50 < 1.0,
+        realtime_capable_rtf_lt_1_0_p95: rtfStats.p95 < 1.0,
+        latency_e2e_tentative_ms: e2eTent,
+        latency_e2e_lv1_ms: e2eLv1,
+        latency_e2e_lv2_ms: e2eLv2,
+        console_errors: consoleErrors.length,
+        page_errors: pageErrors.length,
+      };
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('Scenario 5: /credits Route Legal Attributions & Bilingual ID/EN Switching', async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = attachErrorGuards(page);
+
+    await page.goto('/');
+    await waitForModelReady(page);
+
+    // Toggle ID -> EN -> ID
+    await expect(page.locator('html')).toHaveAttribute('lang', 'id');
+    await page.getByTestId('locale-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(page.getByTestId('nav-tab-credits')).toContainText('Licenses & Credits');
+
+    // Navigate to /credits
+    await page.getByTestId('nav-tab-credits').click();
+    await expect(page).toHaveURL(/\/credits$/);
+
+    const bodyText = await page.locator('main').innerText();
+    const requiredAttributions = [
+      'GuitarSet',
+      'severyn-k/isolated-guitar-chords',
+      'Guitar-TECHS',
+      'LibriSpeech',
+      'PaRIRset',
+      'karoryfer.emilyguitar',
+      'MuseScore_General.sf3',
+      'AIR v1.4',
+      'SLR28',
+      'RWCP_*',
+      'rubato',
+      'rustfft',
+      'onnxruntime-web',
+      'CC-BY-NC-SA-4.0',
+      'BTC-ISMIR19',
+      'MIT',
+    ];
+    for (const token of requiredAttributions) {
+      expect(bodyText).toContain(token);
+    }
+
+    // Switch back to ID on /credits and verify Indonesian heading
+    await page.getByTestId('locale-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'id');
+    await expect(page.locator('main')).toContainText('Kewajiban Lisensi');
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+
+    (benchmarkRecord.scenarios as Record<string, unknown>).scenario5_credits_and_i18n = {
+      passed: true,
+      attributions_checked: requiredAttributions.length,
+      locales_verified: ['id', 'en'],
+      credits_route_verified: true,
+      console_errors: consoleErrors.length,
+      page_errors: pageErrors.length,
+    };
+  });
+});

@@ -1,0 +1,3 @@
+environment,cpu_throttle,metric_scope,dsp_p50_ms,dsp_p95_ms,infer_p50_ms,infer_p95_ms,total_hop_p50_ms,total_hop_p95_ms,rtf_p50,rtf_p95,queue_depth_p95,e2e_tentative_p50_ms,e2e_tentative_p95_ms,e2e_lv1_p50_ms,e2e_lv1_p95_ms,e2e_lv2_p50_ms,e2e_lv2_p95_ms
+desktop_chromium_wasm,1x,live_mic_int8,0.6,5,24.4,103.2,25.3,111.3,0.545,2.397,0,207.8,429.8,164.6,458.5,249,500.2
+mobile_cdp_4x_wasm,4x,live_mic_int8,0.7,16.5,28.9,316.9,29.5,317.5,0.635,6.837,0,217.3,487,517.3,517.3,331.6,568

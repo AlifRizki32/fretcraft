@@ -87,13 +87,19 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
 
         <div className="pill-group">
           {status.ready && status.sha256Verified && (
-            <span className="badge badge-teal">{t('model.shaVerified')}</span>
+            <span className="badge badge-teal" data-testid="model-sha-badge">
+              {t('model.shaVerified')}
+            </span>
           )}
           {status.source === 'cache' && (
-            <span className="badge badge-blue">{t('model.cacheHit')}</span>
+            <span className="badge badge-blue" data-testid="model-cache-badge">
+              {t('model.cacheHit')}
+            </span>
           )}
           {status.source === 'network' && status.ready && (
-            <span className="badge badge-neutral">{t('model.cacheNet')}</span>
+            <span className="badge badge-neutral" data-testid="model-network-badge">
+              {t('model.cacheNet')}
+            </span>
           )}
           <span className="badge badge-neutral mono">{t('model.runtimeBadge')}</span>
           <button

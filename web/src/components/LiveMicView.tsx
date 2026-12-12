@@ -5,6 +5,7 @@ import {
   computeAlgorithmicLatencyMs,
   TUNING_META,
 } from '../lib/chordMath';
+import { recordAudioChunkLevel, recordDomChordPaint } from '../lib/telemetry';
 import type {
   LiveChordUpdate,
   OptimizationProfileId,
@@ -164,7 +165,9 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
       worklet.port.onmessage = (ev: MessageEvent) => {
         const msg = ev.data;
         if (!msg || msg.type !== 'pcm') return;
-        setVuState({ dbfs: Number(msg.dbfs), clipped: Boolean(msg.clipped) });
+        const dbfs = Number(msg.dbfs);
+        recordAudioChunkLevel(dbfs);
+        setVuState({ dbfs, clipped: Boolean(msg.clipped) });
         if (msg.samples instanceof Float32Array) {
           onPushPcm(msg.samples);
         }
@@ -181,6 +184,18 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const committedHarte = latestUpdate?.committed?.harte ?? 'N';
   const tentativeSymbol = latestUpdate?.tentativeSymbol ?? (micActive ? 'N' : '—');
   const tentativeHarte = latestUpdate?.tentativeHarte ?? 'N';
+
+  useEffect(() => {
+    if (micActive && tentativeSymbol !== '—') {
+      recordDomChordPaint('tentative', tentativeSymbol, viterbiLag);
+    }
+  }, [micActive, tentativeSymbol, viterbiLag]);
+
+  useEffect(() => {
+    if (micActive && committedSymbol !== '—') {
+      recordDomChordPaint('committed', committedSymbol, viterbiLag);
+    }
+  }, [micActive, committedSymbol, viterbiLag]);
   const confidencePct = Math.round((latestUpdate?.tentativeConfidence ?? 0) * 100);
   const top2Symbol = latestUpdate?.top2Symbol ?? '—';
   const top2Pct = Math.round((latestUpdate?.top2Confidence ?? 0) * 100);
@@ -296,6 +311,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                       type="button"
                       className={`clay-btn clay-btn-sm ${viterbiLag === lag ? 'selected' : ''}`}
                       onClick={() => onChangeViterbiLag(lag)}
+                      data-testid={`lag-btn-${lag}`}
                     >
                       {lag}
                     </button>

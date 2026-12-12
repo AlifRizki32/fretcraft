@@ -31,6 +31,7 @@ export const Navbar: React.FC<NavbarProps> = ({ mode, onNavigate, modelStatus })
           type="button"
           className={`nav-tab ${mode === 'live' ? 'active' : ''}`}
           onClick={() => onNavigate('live')}
+          data-testid="nav-tab-live"
         >
           {t('nav.live')}
         </button>
@@ -38,6 +39,7 @@ export const Navbar: React.FC<NavbarProps> = ({ mode, onNavigate, modelStatus })
           type="button"
           className={`nav-tab ${mode === 'studio' ? 'active' : ''}`}
           onClick={() => onNavigate('studio')}
+          data-testid="nav-tab-studio"
         >
           {t('nav.studio')}
         </button>
@@ -45,6 +47,7 @@ export const Navbar: React.FC<NavbarProps> = ({ mode, onNavigate, modelStatus })
           type="button"
           className={`nav-tab ${mode === 'credits' ? 'active' : ''}`}
           onClick={() => onNavigate('credits')}
+          data-testid="nav-tab-credits"
         >
           {t('nav.credits')}
         </button>

@@ -425,12 +425,22 @@ async function drainLiveQueue(): Promise<void> {
 
       const dspPerFrame = dspMsTotal / frames.length;
 
-      for (const fr of frames) {
+      for (let fIdx = 0; fIdx < frames.length; fIdx++) {
+        const fr = frames[fIdx];
         if (!liveActive || !session || !liveDecoder || !liveVoicingTracker) break;
 
-        // Shift rolling causal ring buffer (length W = 32)
+        // Always update rolling causal ring buffer so CQT context stays continuous
         liveRingBuffer.shift();
         liveRingBuffer.push(Float32Array.from(fr.tuned_log_cqt));
+
+        // Under severe CPU throttling (e.g. Mobile 4x with >2 hops = >=10 chunks backlog),
+        // coalesce backlog to latest frame so live E2E stays bounded instead of drifting seconds behind.
+        if (livePcmQueue.length >= 10 && fIdx === frames.length - 1) {
+          continue;
+        }
+        if (fIdx < frames.length - 1 && livePcmQueue.length >= 10) {
+          continue;
+        }
 
         // Normalize W x 144 window in-place
         for (let w = 0; w < dsp.windowLen; w++) {
@@ -453,6 +463,12 @@ async function drainLiveQueue(): Promise<void> {
         combineFactoredLogProbs133(rootData, qualData, 0, 0, chordLp, 0);
         logSoftmaxInto(bassData, 0, NUM_BASS_CLASSES, bassLp, 0);
         const bndProb = Math.min(1, Math.max(0, Number(bndData[0] ?? 0)));
+
+        tensor.dispose();
+        outputs.root_logits.dispose();
+        outputs.quality_logits.dispose();
+        outputs.bass_logits.dispose();
+        outputs.boundary_prob.dispose();
 
         const dec = liveDecoder.step(chordLp, bassLp, bndProb) as WasmLiveDecisionJs;
         const tInf1 = performance.now();

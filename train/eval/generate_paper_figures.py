@@ -13,6 +13,10 @@ Stage 04B-4 / 04.5 generates (`docs/paper/figures/`):
 Stage 05 generates (`docs/paper/figures/`):
 - `fig5_onnx_quantization_benchmark.{png,pdf}` (300 DPI + vector PDF)
 
+Stage 06B generates (`docs/paper/figures/`):
+- `fig6_web_browser_benchmark.{png,pdf}` (300 DPI + vector PDF)
+- `fig7_web_studio_interface.{png,pdf}` (300 DPI + vector PDF)
+
 Reads exclusively from locked JSON/CSV artifacts, obeying the Zero-Local-Dataset policy.
 """
 
@@ -42,6 +46,7 @@ DEFAULT_04B5_SUMMARY = ROOT / "docs" / "paper" / "03_eval_reports" / "phase04b5_
 DEFAULT_04B2_PARETO_CSV = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase04b2_pareto_grid.csv"
 DEFAULT_05_PARITY = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase05_onnx_parity_report.json"
 DEFAULT_05_CPU_BENCH = ROOT / "docs" / "paper" / "04_ablation_and_onnx" / "phase05_local_cpu_bench.json"
+DEFAULT_06B_BENCH = ROOT / "docs" / "paper" / "06_web_benchmark" / "phase06b_playwright_benchmark.json"
 DEFAULT_PCP_CSV = ROOT / "docs" / "paper" / "tables" / "baseline_pcp.csv"
 
 CLASS_ORDER = ["maj", "min", "7", "maj7", "min7", "hdim7", "sus2", "sus4", "5", "aug", "dim", "N"]
@@ -896,9 +901,310 @@ def generate_fig5(
     return png_path, pdf_path
 
 
+def generate_fig6(
+    cpu_bench_json: Path = DEFAULT_05_CPU_BENCH,
+    playwright_bench_json: Path = DEFAULT_06B_BENCH,
+    out_dir: Path = DEFAULT_FIGURES_DIR,
+) -> tuple[Path, Path]:
+    """Renders Figure 6 (`fig6_web_browser_benchmark.{png,pdf}`) from real Stage 05 & 06B logs."""
+    cpu = json.loads(cpu_bench_json.read_text(encoding="utf-8"))
+    pw = json.loads(playwright_bench_json.read_text(encoding="utf-8"))
+
+    hop_ms = float(pw.get("hop_ms", 46.4399))
+    native_b = cpu["tracks"]["B"]["local_cpu_benchmark"]["int8"]
+    desk = pw["scenarios"]["scenario3_live_desktop"]
+    mob = pw["scenarios"]["scenario4_mobile_cdp_4x"]
+
+    plt.rcParams.update(
+        {
+            "font.family": "DejaVu Sans",
+            "font.size": 9.0,
+            "axes.titlesize": 10.2,
+            "axes.titleweight": "bold",
+            "axes.labelsize": 9.2,
+            "xtick.labelsize": 8.4,
+            "ytick.labelsize": 8.4,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+        }
+    )
+
+    fig = plt.figure(figsize=(15.4, 5.9), dpi=300)
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.08, 1.0], wspace=0.25)
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax2 = fig.add_subplot(gs[0, 1])
+
+    # Panel (a): Per-Hop Latency (ms, log scale) & RTF across Native CPU vs Desktop WASM vs Mobile CDP 4x
+    envs = [
+        "Native CPU\n(ORT numThreads=1)",
+        "Desktop Chromium\n(WASM numThreads=1)",
+        "Mobile CDP 4x\n(390x844 Throttle)",
+    ]
+    p50_vals = [
+        float(native_b["p50_ms"]),
+        float(desk["total_hop_ms"]["p50"]),
+        float(mob["total_hop_ms"]["p50"]),
+    ]
+    p95_vals = [
+        float(native_b["p95_ms"]),
+        float(desk["total_hop_ms"]["p95"]),
+        float(mob["total_hop_ms"]["p95"]),
+    ]
+    x = np.arange(len(envs))
+    bw = 0.34
+
+    bars_50 = ax1.bar(
+        x - bw / 2 - 0.02,
+        p50_vals,
+        width=bw,
+        color="#0072B2",
+        edgecolor="#1E293B",
+        linewidth=0.65,
+        label="p50 Latency (ms / hop)",
+        zorder=3,
+    )
+    bars_95 = ax1.bar(
+        x + bw / 2 + 0.02,
+        p95_vals,
+        width=bw,
+        color="#E69F00",
+        edgecolor="#1E293B",
+        linewidth=0.65,
+        label="p95 Latency (ms / hop)",
+        zorder=3,
+    )
+
+    for bar, v in zip(bars_50, p50_vals):
+        rtf = v / hop_ms
+        ax1.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            v * 1.16,
+            f"{v:.1f} ms\n({rtf:.2f}x)",
+            ha="center",
+            va="bottom",
+            fontsize=7.3,
+            fontweight="bold",
+            color="#003E6B",
+            bbox=dict(facecolor="white", alpha=0.88, edgecolor="none", pad=0.4),
+            zorder=5,
+        )
+    for bar, v in zip(bars_95, p95_vals):
+        rtf = v / hop_ms
+        ax1.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            v * 1.16,
+            f"{v:.1f} ms\n({rtf:.2f}x)",
+            ha="center",
+            va="bottom",
+            fontsize=7.3,
+            fontweight="bold",
+            color="#8A5200",
+            bbox=dict(facecolor="white", alpha=0.88, edgecolor="none", pad=0.4),
+            zorder=5,
+        )
+
+    ax1.axhline(
+        hop_ms * 0.10,
+        color="#009E73",
+        linestyle=":",
+        linewidth=1.7,
+        zorder=4,
+        label=f"RTF = 0.10x Target ({hop_ms * 0.10:.2f} ms)",
+    )
+    ax1.axhline(
+        hop_ms,
+        color="#C0392B",
+        linestyle="--",
+        linewidth=1.7,
+        zorder=4,
+        label=f"RTF = 1.00x Hop Budget ({hop_ms:.2f} ms)",
+    )
+    ax1.set_yscale("log")
+    ax1.set_ylim(1.0, 950.0)
+    ax1.set_yticks([1, 2, 5, 10, 20, 50, 100, 200, 500])
+    ax1.get_yaxis().set_major_formatter(matplotlib.ticker.ScalarFormatter())
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(envs)
+    ax1.set_ylabel("Per-Hop Processing Latency (ms, log scale)")
+    ax1.grid(axis="y", which="major", linestyle="--", alpha=0.35, zorder=0)
+    ax1.legend(loc="upper left", fontsize=7.5, frameon=True, facecolor="white", framealpha=0.95)
+    ax1.set_title("(a) Track B INT8 Compute Latency & RTF (DSP+ONNX, COOP/COEP OFF)")
+
+    # Panel (b): Empirical End-to-End Chord Latency (`latency_e2e_ms`) Desktop vs Mobile 4x
+    modes = [
+        "Tentative\n(Forward Filter)",
+        "Committed\n(Viterbi L_v=1)",
+        "Committed\n(Viterbi L_v=2)",
+    ]
+    d_p50 = [
+        float(desk["latency_e2e_tentative_ms"]["p50"]),
+        float(desk["latency_e2e_lv1_ms"]["p50"]),
+        float(desk["latency_e2e_lv2_ms"]["p50"]),
+    ]
+    d_p95 = [
+        float(desk["latency_e2e_tentative_ms"]["p95"]),
+        float(desk["latency_e2e_lv1_ms"]["p95"]),
+        float(desk["latency_e2e_lv2_ms"]["p95"]),
+    ]
+    m_p50 = [
+        float(mob["latency_e2e_tentative_ms"]["p50"]),
+        float(mob["latency_e2e_lv1_ms"]["p50"]),
+        float(mob["latency_e2e_lv2_ms"]["p50"]),
+    ]
+    m_p95 = [
+        float(mob["latency_e2e_tentative_ms"]["p95"]),
+        float(mob["latency_e2e_lv1_ms"]["p95"]),
+        float(mob["latency_e2e_lv2_ms"]["p95"]),
+    ]
+
+    x2 = np.arange(len(modes))
+    bw2 = 0.34
+    d_bars = ax2.bar(
+        x2 - bw2 / 2 - 0.02,
+        d_p50,
+        width=bw2,
+        color="#3B6EF6",
+        edgecolor="#1E293B",
+        linewidth=0.65,
+        label="Desktop WASM p50 (whisker = p95)",
+        zorder=3,
+    )
+    m_bars = ax2.bar(
+        x2 + bw2 / 2 + 0.02,
+        m_p50,
+        width=bw2,
+        color="#8E44AD",
+        edgecolor="#1E293B",
+        linewidth=0.65,
+        label="Mobile CDP 4x p50 (whisker = p95)",
+        zorder=3,
+    )
+
+    # Upper p95 whiskers
+    for bar, v50, v95 in zip(d_bars, d_p50, d_p95):
+        cx = bar.get_x() + bar.get_width() / 2.0
+        if v95 > v50:
+            ax2.plot([cx, cx], [v50, v95], color="#1E3A8A", linewidth=1.4, zorder=4)
+            ax2.plot([cx - 0.06, cx + 0.06], [v95, v95], color="#1E3A8A", linewidth=1.4, zorder=4)
+        ax2.text(
+            cx,
+            max(v50, v95) + 16,
+            f"p50 {v50:.0f}\np95 {v95:.0f}",
+            ha="center",
+            va="bottom",
+            fontsize=7.0,
+            fontweight="bold",
+            color="#1E3A8A",
+            bbox=dict(facecolor="white", alpha=0.88, edgecolor="none", pad=0.35),
+            zorder=5,
+        )
+
+    for bar, v50, v95 in zip(m_bars, m_p50, m_p95):
+        cx = bar.get_x() + bar.get_width() / 2.0
+        if v95 > v50:
+            ax2.plot([cx, cx], [v50, v95], color="#5B2C6F", linewidth=1.4, zorder=4)
+            ax2.plot([cx - 0.06, cx + 0.06], [v95, v95], color="#5B2C6F", linewidth=1.4, zorder=4)
+        ax2.text(
+            cx,
+            max(v50, v95) + 16,
+            f"p50 {v50:.0f}\np95 {v95:.0f}",
+            ha="center",
+            va="bottom",
+            fontsize=7.0,
+            fontweight="bold",
+            color="#5B2C6F",
+            bbox=dict(facecolor="white", alpha=0.88, edgecolor="none", pad=0.35),
+            zorder=5,
+        )
+
+    ax2.axhline(
+        250.0,
+        color="#009E73",
+        linestyle="--",
+        linewidth=1.8,
+        zorder=4,
+        label="Desktop Interactive Target (< 250 ms)",
+    )
+    ax2.set_xticks(x2)
+    ax2.set_xticklabels(modes)
+    ax2.set_ylabel("Empirical End-to-End Latency (ms)")
+    ax2.set_ylim(0.0, 690.0)
+    ax2.set_yticks([0, 100, 200, 250, 300, 400, 500, 600])
+    ax2.grid(axis="y", linestyle="--", alpha=0.35, zorder=0)
+    ax2.legend(loc="upper left", fontsize=7.5, frameon=True, facecolor="white", framealpha=0.95)
+    ax2.set_title("(b) Empirical E2E Onset-to-DOM Latency (AudioWorklet -> React UI)")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png_path = out_dir / "fig6_web_browser_benchmark.png"
+    pdf_path = out_dir / "fig6_web_browser_benchmark.pdf"
+    fig.savefig(png_path, dpi=300, bbox_inches="tight")
+    fig.savefig(pdf_path, bbox_inches="tight")
+    plt.close(fig)
+    return png_path, pdf_path
+
+
+def generate_fig7(
+    live_png: Path,
+    studio_png: Path,
+    out_dir: Path = DEFAULT_FIGURES_DIR,
+) -> tuple[Path, Path]:
+    """Composes Figure 7 (`fig7_web_studio_interface.{png,pdf}`) from HiDPI Playwright screenshots."""
+    img_live = plt.imread(str(live_png))
+    img_studio = plt.imread(str(studio_png))
+
+    plt.rcParams.update(
+        {
+            "font.family": "DejaVu Sans",
+            "font.size": 9.5,
+            "axes.titlesize": 10.5,
+            "axes.titleweight": "bold",
+        }
+    )
+
+    fig = plt.figure(figsize=(16.2, 6.8), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(1, 2, wspace=0.07)
+
+    panels = [
+        (gs[0, 0], img_live, "(a) Mode Live Mic — AudioWorklet, Fixed-Lag Viterbi (L_v=2) & Live Tuner"),
+        (gs[0, 1], img_studio, "(b) Mode File Studio — Factored HSMM, Waveform Timeline & Smart Auto-Capo"),
+    ]
+    for spec, img, title in panels:
+        ax = fig.add_subplot(spec)
+        ax.imshow(img, interpolation="lanczos")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_visible(True)
+            spine.set_edgecolor("#CBD5E8")
+            spine.set_linewidth(1.4)
+        ax.set_title(title, pad=10, fontsize=9.2, fontweight="bold", color="#141B2D")
+
+    fig.text(
+        0.5,
+        0.015,
+        "FretCraft Studio v1.2 — Glass-Clay Light (#F4F6FB) · Bilingual ID/EN · Track B MIT INT8 (1.38 MB, WebCrypto SHA-256) · Dedicated Module Worker (numThreads=1, COOP/COEP OFF)",
+        ha="center",
+        va="bottom",
+        fontsize=8.3,
+        color="#4C5873",
+    )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    png_path = out_dir / "fig7_web_studio_interface.png"
+    pdf_path = out_dir / "fig7_web_studio_interface.pdf"
+    fig.savefig(png_path, dpi=300, bbox_inches="tight", pad_inches=0.14)
+    fig.savefig(pdf_path, bbox_inches="tight", pad_inches=0.14)
+    plt.close(fig)
+    return png_path, pdf_path
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate FretCraft publication figures (fig1..fig5)")
-    parser.add_argument("--fig", choices=["fig1", "fig2", "fig3", "fig4", "fig5", "04b1", "04b4", "05", "all"], default="fig1")
+    parser = argparse.ArgumentParser(description="Generate FretCraft publication figures (fig1..fig7)")
+    parser.add_argument(
+        "--fig",
+        choices=["fig1", "fig2", "fig3", "fig4", "fig5", "fig6", "fig7", "04b1", "04b4", "05", "06b", "all"],
+        default="fig1",
+    )
     parser.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     parser.add_argument("--audit", type=Path, default=DEFAULT_AUDIT)
     parser.add_argument("--epoch-csv", type=Path, default=DEFAULT_EPOCH_METRICS_CSV)
@@ -910,6 +1216,9 @@ def main() -> None:
     parser.add_argument("--pareto-csv", type=Path, default=DEFAULT_04B2_PARETO_CSV)
     parser.add_argument("--parity-05", type=Path, default=DEFAULT_05_PARITY)
     parser.add_argument("--cpu-bench-05", type=Path, default=DEFAULT_05_CPU_BENCH)
+    parser.add_argument("--bench-06b", type=Path, default=DEFAULT_06B_BENCH)
+    parser.add_argument("--fig7-live-png", type=Path, default=None)
+    parser.add_argument("--fig7-studio-png", type=Path, default=None)
     parser.add_argument("--pcp-csv", type=Path, default=DEFAULT_PCP_CSV)
     parser.add_argument("--out-dir", type=Path, default=None)
     args = parser.parse_args()
@@ -943,6 +1252,17 @@ def main() -> None:
         out5 = args.out_dir or DEFAULT_FIGURES_DIR
         p5_png, p5_pdf = generate_fig5(args.parity_05, args.cpu_bench_05, out5)
         print(f"Generated Fig 5: {p5_png} ({p5_png.stat().st_size} B) & {p5_pdf} ({p5_pdf.stat().st_size} B)")
+    if args.fig in ("fig6", "06b", "all"):
+        out6 = args.out_dir or DEFAULT_FIGURES_DIR
+        p6_png, p6_pdf = generate_fig6(args.cpu_bench_05, args.bench_06b, out6)
+        print(f"Generated Fig 6: {p6_png} ({p6_png.stat().st_size} B) & {p6_pdf} ({p6_pdf.stat().st_size} B)")
+    if args.fig in ("fig7", "06b"):
+        if args.fig7_live_png and args.fig7_studio_png:
+            out7 = args.out_dir or DEFAULT_FIGURES_DIR
+            p7_png, p7_pdf = generate_fig7(args.fig7_live_png, args.fig7_studio_png, out7)
+            print(f"Generated Fig 7: {p7_png} ({p7_png.stat().st_size} B) & {p7_pdf} ({p7_pdf.stat().st_size} B)")
+        elif args.fig == "fig7":
+            raise SystemExit("--fig7-live-png and --fig7-studio-png are required for --fig fig7")
 
 
 if __name__ == "__main__":

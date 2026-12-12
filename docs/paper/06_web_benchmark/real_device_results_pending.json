@@ -1,0 +1,60 @@
+{
+  "schema_version": "1.2.0",
+  "status": "pending_manual_hardware_test",
+  "note": "ZERO fabricated measurements. Populate manually after deploying web/dist/ to Cloudflare Pages HTTPS and testing on physical Android low-end Chrome and iOS Safari >= 16.4 hardware.",
+  "deployment": {
+    "cloudflare_pages_url": null,
+    "deployed_git_commit": null,
+    "model_track": "B",
+    "model_precision": "int8",
+    "hf_commit_sha": "a8a69a343e156ddd2557442330c398e3bf5876c1"
+  },
+  "devices": {
+    "android_low_end_chrome": {
+      "status": "pending_manual_hardware_test",
+      "device_model": null,
+      "soc_and_ram": null,
+      "os_version": null,
+      "browser_version": null,
+      "tested_at_iso": null,
+      "cross_origin_isolated": null,
+      "sha256_verified": null,
+      "cache_api_reload_hit": null,
+      "cold_load_ms": null,
+      "cache_reload_ms": null,
+      "live_mic_raw_audio_ok": null,
+      "live_rtf_p50": null,
+      "live_dsp_ms_p50": null,
+      "live_infer_ms_p50": null,
+      "live_queue_depth_max": null,
+      "live_perceived_smoothness_lv2": null,
+      "studio_file_rtf": null,
+      "exports_download_ok": null,
+      "credits_and_i18n_ok": null,
+      "notes": null
+    },
+    "ios_safari_ge_16_4": {
+      "status": "pending_manual_hardware_test",
+      "device_model": null,
+      "ios_version": null,
+      "safari_version": null,
+      "tested_at_iso": null,
+      "cross_origin_isolated": null,
+      "sha256_verified": null,
+      "cache_api_reload_hit": null,
+      "cold_load_ms": null,
+      "cache_reload_ms": null,
+      "live_mic_raw_audio_ok": null,
+      "audio_worklet_ok": null,
+      "live_rtf_p50": null,
+      "live_dsp_ms_p50": null,
+      "live_infer_ms_p50": null,
+      "live_queue_depth_max": null,
+      "live_perceived_smoothness_lv2": null,
+      "studio_file_rtf": null,
+      "exports_download_ok": null,
+      "credits_and_i18n_ok": null,
+      "notes": null
+    }
+  }
+}

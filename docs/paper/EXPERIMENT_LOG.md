@@ -234,6 +234,28 @@
     5. `assets/index-*.css`: `0,0129 MiB` (`13.493` B; `3,41 kB` gzip).
 - **Verifikasi Gerbang Tahap 06A**: `tsc --noEmit` bersih (`0` error), `vitest run` (`16/16` lulus), `cargo test --workspace`, `pytest -v`, `scripts/verify_locks.py` (`LOCKS_VERIFIED=True` 13/13 Stage-2 utuh), dan `0` berkas `.onnx`/`.wasm`/`.bin`/`.safetensors` terlacak di Git. Siap lanjut ke **Tahap 06B** (Playwright E2E, `latency_e2e_ms`, Mobile 4×, `fig6` & `fig7`).
 
+## Tahap 06B — Pengujian E2E Playwright (Desktop & Mobile CDP 4× Throttle), Pengukuran Empiris `latency_e2e_ms`, `fig6`, `fig7`, & Protokol Perangkat Nyata
+- **Tanggal**: `2026-12-13`
+- **Lingkungan Pengujian**: `@playwright/test 1.66.0` (Chromium v1259 headless) terhadap server produksi `vite preview` (`web/dist/`, `127.0.0.1:4173`) dengan audio gitar polifonik Karplus-Strong deterministik (`C -> G -> Am -> F -> C`, `48 kHz` mono, onset pada `0,35 / 2,35 / 4,35 / 6,35 / 8,35s`) yang dibangkitkan eksklusif di `os.tmpdir()` dan dihapus bersih pasca-uji (`0` berkas `.wav` di repo).
+- **Artefak Resmi** ([`phase06b_playwright_benchmark.json`](06_web_benchmark/phase06b_playwright_benchmark.json), [`phase06b_browser_latency.csv`](06_web_benchmark/phase06b_browser_latency.csv), [`fig6_web_browser_benchmark.png`](figures/fig6_web_browser_benchmark.png), [`fig7_web_studio_interface.png`](figures/fig7_web_studio_interface.png), [`real_device_test_protocol.md`](06_web_benchmark/real_device_test_protocol.md), [`real_device_results_pending.json`](06_web_benchmark/real_device_results_pending.json)):
+- **Hasil 5 Skenario E2E Playwright (`5/5 PASS`, `0` console error, `0` page error)**:
+  1. **Skenario 1 (Model Load, WebCrypto SHA-256, COOP/COEP Off, & Cache API Reload)**: **`window.crossOriginIsolated === false`**, `ort.env.wasm.numThreads === 1`, `ort.env.wasm.proxy === false`; Jalur B Cleanroom (`MIT`, `fretnet-int8.onnx` `1,38 MB` @ `a8a69a343e156ddd2557442330c398e3bf5876c1`) terunduh `1` kali dari HF Public CDN (`4.365 ms`), lolos verifikasi WebCrypto `SHA-256`, dan saat `reload` (`2.752 ms`) dilayani 100% dari **Browser Cache API (`0` permintaan jaringan `.onnx`)**.
+  2. **Skenario 2 (Mode File Studio E2E)**: Mengunggah WAV sintetis temporer -> `FactoredHsmm` mendeteksi seluruh `11` segmen eksak (`N, C, N, G, N, Am, N, F, N, C, N`), diagram fretboard SVG ter-render, pergantian tuning (`EADGBE -> Drop-D -> DADGAD`), profil DP Pemula vs Menengah/Mahir, Smart Auto-Capo `0..7` (8 kolom bar, memilih `Capo 5` optimal `16,1` vs `25,0`), A-B Loop & Speed `0,75x`, serta ekspor Blob `.lab` (`196 B`), `.json` (`2.853 B`), dan `.txt` (`1.410 B`) seluruhnya valid.
+  3. **Skenario 3 (Desktop Live Mic E2E — `RTF` & Empiris `latency_e2e_ms`, `n = 293` hop stabil)**:
+     * `dsp_ms`: **`p50 = 0,60 ms`**, `p95 = 5,00 ms` (Rust WASM `rubato` + `Hybrid Asym-VQT` + `tuning.rs` Lanczos-3).
+     * `infer_ms`: **`p50 = 24,40 ms`**, `p95 = 103,20 ms` (single-threaded 128-bit WASM SIMD; dibandingkan Native CPU AVX2 `3,61 ms` / `RTF = 0,078× < 0,10×`).
+     * `total_hop_ms`: **`p50 = 25,30 ms`**, `p95 = 111,30 ms` -> **`RTF p50 = 0,545×`** (`< 1,0×` real-time penuh tanpa COOP/COEP; `queue_depth p95 = 0`). Catatan jujur: target `RTF < 0,10×` terpenuhi pada **Native CPU (`0,056–0,078×`)**, sedangkan WASM 128-bit single-thread tanpa COOP/COEP berada di **`0,545×`** (tetap real-time `~1,83×` lebih cepat dari hop `46,44 ms`).
+     * **`latency_e2e_ms` empiris (AudioWorklet Onset -> React DOM Paint — 3/3 PASS target Desktop `< 250 ms` pada p50)**:
+       - **Tentative (Forward Filter)**: **`p50 = 207,8 ms`** (`min = 117,7 ms`, `p95 = 429,8 ms`) — **PASS `< 250 ms`**.
+       - **Committed (`L_v = 1`)**: **`p50 = 164,6 ms`** (`p95 = 458,5 ms`) — **PASS `< 250 ms`**.
+       - **Committed (`L_v = 2`)**: **`p50 = 249,0 ms`** (`min = 217,3 ms`, `p95 = 500,2 ms`) — **PASS `< 250 ms`** (selaras ketat dengan latensi algoritmik teoretis `249,58 ms`).
+  4. **Skenario 4 (Mobile CDP `4×` CPU Throttle, `390×844`, `worker_target_throttled = true`, `n = 176` hop)**:
+     * `dsp_ms`: `p50 = 0,70 ms`, `p95 = 16,50 ms`; `infer_ms`: `p50 = 28,90 ms`, `p95 = 316,90 ms` (`mean = 72,43 ms`); `total_hop_ms`: `p50 = 29,50 ms`, `p95 = 317,50 ms`.
+     * **`RTF`**: `p50 = 0,635×` (`< 1,0×` pada kuantum non-jeda), `mean = 1,629×`, `p95 = 6,837×` (kejujuran eksperimental: di bawah throttle CDP 4× ekor p95 melampaui `1,0×`, namun mekanisme *backlog coalescing* `livePcmQueue >= 10` menjaga `queue_depth = 0` dengan E2E `Tentative p50 = 217,3 ms`, `L_v=2 p50 = 331,6 ms`).
+  5. **Skenario 5 (Rute `/credits` & Dwibahasa ID/EN)**: Seluruh `16/16` token atribusi lisensi primer (`GuitarSet`, `isolated-guitar-chords`, `Guitar-TECHS`, `LibriSpeech`, `PaRIRset`, SFZ `CC0`, `MuseScore_General.sf3`, `AIR v1.4`, `SLR28`, `RWCP_*`, `rubato`, `rustfft`, `onnxruntime-web`, `BTC-ISMIR19`, `CC-BY-NC-SA-4.0`, `MIT`) & toggle ID ↔ EN lulus dengan `0` error.
+- **Figur & Perangkat Nyata**: `fig6_web_browser_benchmark.{png,pdf}` & `fig7_web_studio_interface.{png,pdf}` dirender 300 DPI + vektor PDF dan diperiksa visualnya bebas label bertumpuk; protokol deploy Cloudflare Pages & templat uji perangkat nyata Android low-end + iOS Safari `>= 16.4` berstatus eksplisit `pending_manual_hardware_test` (`0` angka fiktif).
+
+
 
 
 

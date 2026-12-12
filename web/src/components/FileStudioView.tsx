@@ -219,7 +219,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
 
   const activeSegment = useMemo(() => {
     if (!studioResult || studioResult.segments.length === 0) return null;
-    if (isPlaying || selectedSegIdx === null) {
+    if (isPlaying) {
       const found = studioResult.segments.find(
         (seg) => currentTimeSec >= seg.startSec && currentTimeSec < seg.endSec
       );
@@ -227,6 +227,12 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
     }
     if (selectedSegIdx !== null && studioResult.segments[selectedSegIdx]) {
       return studioResult.segments[selectedSegIdx];
+    }
+    const atCursor = studioResult.segments.find(
+      (seg) => currentTimeSec >= seg.startSec && currentTimeSec < seg.endSec
+    );
+    if (atCursor && atCursor.symbol !== 'N') {
+      return atCursor;
     }
     return studioResult.segments.find((s) => s.symbol !== 'N') ?? studioResult.segments[0];
   }, [studioResult, isPlaying, currentTimeSec, selectedSegIdx]);
@@ -298,9 +304,21 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
       {/* Hidden HTML Audio Element */}
       {audioUrl && <audio ref={audioRef} src={audioUrl} preload="auto" />}
 
-      {/* Drag & Drop File Upload */}
+      {/* Drag & Drop File Upload (compact bar once a track is loaded so timeline & fretboard fit cleanly) */}
       <div
         className={`dropzone ${dragging ? 'dragging' : ''}`}
+        style={
+          studioResult
+            ? {
+                padding: '12px 18px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                textAlign: 'left',
+              }
+            : undefined
+        }
         onDragOver={(e) => {
           e.preventDefault();
           setDragging(true);
@@ -318,6 +336,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
           ref={fileInputRef}
           type="file"
           accept=".wav,.mp3,.ogg,.m4a,audio/*"
+          data-testid="studio-file-input"
           style={{ display: 'none' }}
           disabled={!modelStatus.ready || Boolean(studioProgress)}
           onChange={(e) => {
@@ -326,12 +345,20 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
             e.target.value = '';
           }}
         />
-        <p style={{ margin: '0 0 6px', fontWeight: 700, fontSize: '1rem' }}>
-          {studioResult ? studioResult.fileName : t('studio.dropTitle')}
-        </p>
-        <p style={{ margin: '0 0 14px', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-          {t('studio.dropFormats')}
-        </p>
+        <div>
+          <p style={{ margin: '0 0 2px', fontWeight: 700, fontSize: studioResult ? '0.92rem' : '1rem' }}>
+            {studioResult ? studioResult.fileName : t('studio.dropTitle')}
+          </p>
+          <p
+            style={{
+              margin: studioResult ? 0 : '0 0 14px',
+              fontSize: '0.78rem',
+              color: 'var(--text-muted)',
+            }}
+          >
+            {t('studio.dropFormats')}
+          </p>
+        </div>
         <button
           type="button"
           className="clay-btn clay-btn-primary clay-btn-sm"
@@ -408,6 +435,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                       type="button"
                       className={`clay-btn clay-btn-sm ${playbackSpeed === spd ? 'selected' : ''}`}
                       onClick={() => setPlaybackSpeed(spd)}
+                      data-testid={`studio-speed-${spd}`}
                     >
                       {spd}x
                     </button>
@@ -418,6 +446,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                   <button
                     type="button"
                     className={`clay-btn clay-btn-sm ${loopA !== null ? 'selected' : ''}`}
+                    data-testid="studio-set-a"
                     onClick={() => {
                       setLoopA(currentTimeSec);
                       if (loopB !== null && loopB <= currentTimeSec) setLoopB(null);
@@ -429,6 +458,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                   <button
                     type="button"
                     className={`clay-btn clay-btn-sm ${loopB !== null ? 'selected' : ''}`}
+                    data-testid="studio-set-b"
                     onClick={() => {
                       const startA = loopA ?? 0;
                       if (currentTimeSec > startA + 0.1) {
@@ -505,6 +535,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                     <button
                       type="button"
                       className={`clay-btn clay-btn-sm ${capoChoice === 'auto' ? 'selected' : ''}`}
+                      data-testid="studio-autocapo-apply"
                       onClick={() => triggerRevoice(tuning, profile, 'auto')}
                     >
                       {t('studio.autoCapoApply')}
@@ -577,13 +608,28 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                 <strong>{t('studio.exportTitle')}</strong>
               </div>
               <div className="pill-group">
-                <button type="button" className="clay-btn clay-btn-sm" onClick={() => handleExport('lab')}>
+                <button
+                  type="button"
+                  className="clay-btn clay-btn-sm"
+                  data-testid="studio-export-lab"
+                  onClick={() => handleExport('lab')}
+                >
                   {t('studio.exportLab')}
                 </button>
-                <button type="button" className="clay-btn clay-btn-sm" onClick={() => handleExport('json')}>
+                <button
+                  type="button"
+                  className="clay-btn clay-btn-sm"
+                  data-testid="studio-export-json"
+                  onClick={() => handleExport('json')}
+                >
                   {t('studio.exportJson')}
                 </button>
-                <button type="button" className="clay-btn clay-btn-sm" onClick={() => handleExport('txt')}>
+                <button
+                  type="button"
+                  className="clay-btn clay-btn-sm"
+                  data-testid="studio-export-txt"
+                  onClick={() => handleExport('txt')}
+                >
                   {t('studio.exportTxt')}
                 </button>
               </div>
