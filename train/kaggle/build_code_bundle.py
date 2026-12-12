@@ -30,6 +30,12 @@ FORBIDDEN_EXTS = {
 }
 TOKEN_RE = re.compile(r"(KGAT_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{20,})")
 SECRET_NAME_RE = re.compile(r"(\.env|kaggle\.json|secret|token)", re.I)
+EXCLUDE_LOCAL_ONLY_FILES = {
+    "generate_paper_figures.py",
+    "stat_tests_phase045.py",
+    "diagnose_player_variance.py",
+    "verify_hf_cdn_and_bench.py",
+}
 
 
 def kaggle_exe() -> str:
@@ -52,6 +58,8 @@ def copy_clean_tree(src_dir: Path, dst_dir: Path, allowed_exts: set[str]) -> Non
             continue
         parts = set(p.parts)
         if {"__pycache__", "target", "pkg", "pkg-node", "pkg-web", ".pytest_cache"} & parts:
+            continue
+        if p.name in EXCLUDE_LOCAL_ONLY_FILES:
             continue
         if p.suffix.lower() not in allowed_exts and p.name not in ("Cargo.toml", "pyproject.toml"):
             continue

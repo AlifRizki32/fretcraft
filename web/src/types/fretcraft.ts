@@ -117,6 +117,13 @@ export interface VoicingData {
 
 export type NoiseGatePresetId = 'quiet' | 'normal' | 'noisy';
 
+export type LiveStabilityPresetId = 'responsive' | 'balanced' | 'ultra_stable';
+
+export interface LiveStabilitySettings {
+  preset: LiveStabilityPresetId;
+  enabled: boolean;
+}
+
 export interface LiveNoiseGateSettings {
   preset: NoiseGatePresetId;
   openDb: number;
@@ -166,6 +173,13 @@ export interface LiveChordUpdate {
   spectralFlatness: number;
   noiseFloorDb: number;
   gateOpenDb: number;
+  stabilityPreset: LiveStabilityPresetId;
+  stabilityEnabled: boolean;
+  transientHoldActive: boolean;
+  confirmStreak: number;
+  smoothedMargin: number;
+  spuriousFlipCount: number;
+  suppressedFlickerCount: number;
   dspMs: number;
   inferMs: number;
   rtf: number;
@@ -265,6 +279,7 @@ export type WorkerRequest =
       profile: OptimizationProfileId;
       enableTuningCompensation: boolean;
       noiseGate: LiveNoiseGateSettings;
+      stability: LiveStabilitySettings;
     }
   | {
       type: 'live_config';
@@ -273,6 +288,7 @@ export type WorkerRequest =
       capo: number;
       profile: OptimizationProfileId;
       noiseGate: LiveNoiseGateSettings;
+      stability: LiveStabilitySettings;
     }
   | {
       type: 'live_calibrate_start';

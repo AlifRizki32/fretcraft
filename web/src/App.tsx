@@ -21,6 +21,7 @@ import type {
   AppMode,
   LiveChordUpdate,
   LiveNoiseGateSettings,
+  LiveStabilitySettings,
   LoadedModelStatus,
   ModelPrecision,
   OptimizationProfileId,
@@ -253,6 +254,7 @@ const FretCraftShell: React.FC = () => {
       capo: number;
       profile: OptimizationProfileId;
       noiseGate: LiveNoiseGateSettings;
+      stability: LiveStabilitySettings;
     }) => {
       window.__FRETCRAFT_TELEMETRY__?.reset();
       setCalibrationResult(null);
@@ -265,6 +267,7 @@ const FretCraftShell: React.FC = () => {
         profile: params.profile,
         enableTuningCompensation: true,
         noiseGate: params.noiseGate,
+        stability: params.stability,
       });
     },
     [postToWorker]
@@ -277,6 +280,7 @@ const FretCraftShell: React.FC = () => {
       capo: number;
       profile: OptimizationProfileId;
       noiseGate: LiveNoiseGateSettings;
+      stability: LiveStabilitySettings;
     }) => {
       postToWorker({
         type: 'live_config',
@@ -285,6 +289,7 @@ const FretCraftShell: React.FC = () => {
         capo: params.capo,
         profile: params.profile,
         noiseGate: params.noiseGate,
+        stability: params.stability,
       });
     },
     [postToWorker]

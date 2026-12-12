@@ -13,6 +13,7 @@
 //!   open anchors, 648 mm log-fret ergonomic cost, Sum/Minimax DP, Live Mic, & Smart Auto-Capo
 
 pub mod cqt;
+pub mod live_smoother;
 pub mod noise_gate;
 pub mod resample;
 pub mod stream;

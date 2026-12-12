@@ -269,6 +269,23 @@
     - **Gate ON (`Normal`)**: `noise_fp_committed = 0,00%` (**`-16,83 pp`**), `noise_fp_tentative = 0,00%` (**`-16,83 pp`**), `noise_gate_open = 0,00%` (`100%` frame noise diblokir), `chord_gate_open = 100,00%` (`100%` frame akor terbuka), `chord_active_committed = 85,35%` (seluruh `C, G, Am, F` terdeteksi), `dsp_ms p50 = 0,60 ms` (**`Δ = +0,00 ms`**), `infer_ms p50 = 15,80 ms`, `RTF p50 = 0,355×` (`p95 = 0,586×`, **`Δ = +0,011×`**), `latency_e2e_ms` transisi dari kondisi gated `Tentative = 287,8 ms` / `L_v=2 = 358,2 ms` (selaras dengan pengisian harmonik jendela `W=32` agar tidak memicu onset prematur dari noise).
 - **Verifikasi Gerbang Tahap 06C**: `web/dist/` **`15,20 MiB`** (`max_file = 14,16 MiB < 25 MiB`, `CLOUDFLARE_DIST_AUDIT=PASS`, `COOP_COEP=OFF`), `19/19` Vitest, `6/6` Playwright E2E, `13/13` SHA-256 `LOCKS.json` Stage-2 utuh, dan `0` berkas bobot/audio di Git.
 
+## Tahap 06D — Live Mic Smooth Chord Tracking Stack (`RFC-0007`: Weighted EMA Buffer, Boundary-Coupled Sticky `LiveDecoder`, Strum-Attack Hold, & UI Hysteresis)
+- **Tanggal**: `2026-12-13`
+- **Akar Masalah Uji Gitar Asli**: Setelah noise diam bersih (`RFC-0006`), sapuan *strum* bertahap `20–40 ms`, angkat jari antar-akor, fluktuasi akor sepupu (`C <-> Am7`, `G <-> Em7`), dan pergeseran dini kepala `Bass` masih memicu kedipan akor nyasar saat bermain (`Baseline LiveDecoder` `L_v=2` tercatat `~42–43 SpurChg/min` pada benchmark 04B-3/04B-5).
+- **Implementasi 4 Lapis *Zero-Retrain* ([`RFC-0007`](../decisions/RFC-0007-live-mic-smooth-tracking-and-hysteresis-stack.md))**:
+  1. **Lapis 1 (`live_smoother.rs`)**: *Harmonicity & RMS-Weighted Probability Buffer (EMA)* 133-state dengan *boundary-coupled adaptive forgetting* serta penahanan adaptif saat *gate* tertutup / *strum hold*.
+  2. **Lapis 2 (`viterbi.rs` `LiveDecoder::step_live_gated`)**: Bonus transisi-diri `stay_bias` yang dikopel terbalik dengan `boundary_prob` (kuat saat akor ditahan, melepaskan penalti saat `boundary_prob >= boundary_release_threshold`).
+  3. **Lapis 3 (`live_smoother.rs`)**: *Strum-Attack Transient Hold* (`0–2` hop) dari lonjakan *positive spectral flux* pita CQT `0..108` & `Δrms_db` (0 FFT tambahan).
+  4. **Lapis 4 (`live_smoother.rs`, `LiveMicView.tsx`)**: Histeresis margin layar `p(B) - p(A) >= switch_margin` (kecuali dari `N`), konfirmasi `K`-frame + *bass-head debounce*, dan 3 profil UI dwibahasa (`Responsif` `K=1`, `Seimbang` *default* `K=2`, `Super Stabil` `K=4`).
+- **Hasil Uji Unit & Benchmark E2E Skenario 7 ([`phase06d_smooth_tracking_eval.json`](06_web_benchmark/phase06d_smooth_tracking_eval.json))**:
+  - **Rust Core & Node-WASM**: `24/24` unit test `fretcraft-core` lulus (memblokir akor parsial *strum* 35 ms, *finger-lift ghost* `F#dim`, serta osilasi `52%/48%` `C <-> Am7`), plus **`300/300` *Golden Vectors* native & Node-WASM identik**.
+  - **Playwright Chromium Skenario 7 (`13s` sintetis `48 kHz`: `35 ms` sapuan *strum* `C -> G -> Am -> F` + `80 ms` *finger-lift* senar terbuka + lantai ruang `-48 dBFS`, Gate Normal aktif)**:
+    - **Baseline Live Polos (`OFF`)**: `spurious_changes_per_min = 27,40/min`, `excess_changes_per_min = 21,92/min`, `spurious_flip_count = 3`, `["C", "G", "A/E", "G", "Am", "Am", "F"]`, `dsp_ms p50 = 0,60 ms`, `RTF p50 = 0,571×`, `latency_e2e_lv2 = 300,6 ms`.
+    - **`Responsif` (`K=1`)**: `excess_changes = 0,00/min`, `stray_chord_segments = 0`, `spurious_flip_count = 0`, `["C", "G", "Am", "F"]`, `dsp_ms p50 = 0,60 ms`, `RTF p50 = 0,622×`, `latency_e2e_lv2 = 314,2 ms`.
+    - **`Seimbang` (`Balanced`, Default `K=2`)**: **`spurious_changes_per_min = 5,48/min` (`-21,92/min` / `-80,0%`)**, **`spurious_flip_count = 0` (`3 -> 0`)**, `suppressed_flicker_count = 13`, `dsp_ms p50 = 0,60 ms` (**`Δ = +0,00 ms`**), `RTF p50 = 0,431×`, `latency_e2e_lv2 = 348,6 ms` (`+48,0 ms`).
+    - **`Super Stabil` (`Ultra Stable`, `K=4`)**: **`spurious_changes_per_min = 5,48/min` (`-21,92/min`)**, **`spurious_flip_count = 0`**, `suppressed_flicker_count = 24`, `dsp_ms p50 = 0,60 ms`, `RTF p50 = 0,372×`, `latency_e2e_lv2 = 352,9 ms` (`+52,3 ms`).
+- **Pembaruan Figur & Gerbang**: [`fig7_web_studio_interface.{png,pdf}`](figures/fig7_web_studio_interface.png) dirender ulang menampilkan `C` aktif + status Gate & Stabilitas UI; `web/dist/` lulus audit Cloudflare Pages (`< 25 MiB`, `COOP_COEP=OFF`), `13/13` Stage-2 `LOCKS.json` utuh.
+
 
 
 

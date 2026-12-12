@@ -325,3 +325,155 @@ export function createTempNoisyRoomGuitarWav(): TempSynthWavHandle {
     },
   };
 }
+
+/**
+ * Generates a deterministic 13.0 s 48 kHz mono WAV simulating real guitar playing artifacts:
+ * - Light ambient room floor (-48 dBFS pink noise + -45 dBFS 50 Hz hum)
+ * - 35 ms arpeggiated down-strum sweep (7 ms per string) across C -> G -> Am -> F (-18 dBFS)
+ * - 80 ms open-string finger-lift release brushes (-23 dBFS) between each chord change
+ * - Clean silence tail [10.32s..13.00s] for verifying prompt return to `N`
+ *
+ * Strictly written to `os.tmpdir()` and cleaned up immediately after Playwright completes.
+ */
+export function createTempStrumFingerLiftWav(): TempSynthWavHandle {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fretcraft-e2e-strum-'));
+  const wavPath = path.join(tempDir, 'strum_fingerlift_cgamf_48k.wav');
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(13.0 * sr);
+  const ambientPcm = new Float32Array(totalSamples);
+  const guitarPcm = new Float32Array(totalSamples);
+  const rng = mulberry32(73109);
+
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  const pinkRaw = new Float32Array(totalSamples);
+  let pinkSq = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    const w = rng() * 2 - 1;
+    b0 = 0.99765 * b0 + w * 0.099046;
+    b1 = 0.963 * b1 + w * 0.2965164;
+    b2 = 0.57 * b2 + w * 1.0526913;
+    const p = b0 + b1 + b2 + w * 0.1848;
+    pinkRaw[i] = p;
+    pinkSq += p * p;
+  }
+  const pinkGain = Math.pow(10, -48 / 20) / Math.max(Math.sqrt(pinkSq / totalSamples), 1e-6);
+  const humAmp = Math.pow(10, -45 / 20) * Math.SQRT2;
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / sr;
+    ambientPcm[i] = pinkRaw[i] * pinkGain + Math.sin(2 * Math.PI * 50 * t) * humAmp;
+  }
+
+  const chords: Array<{ midiNotes: number[]; startSec: number; endSec: number }> = [
+    { midiNotes: [48, 52, 55, 60, 64], startSec: 0.8, endSec: 3.12 }, // C
+    { midiNotes: [43, 47, 50, 55, 59, 67], startSec: 3.2, endSec: 5.52 }, // G
+    { midiNotes: [45, 52, 57, 60, 64], startSec: 5.6, endSec: 7.92 }, // Am
+    { midiNotes: [41, 48, 53, 57, 60, 65], startSec: 8.0, endSec: 10.32 }, // F
+  ];
+
+  for (const c of chords) {
+    const s0 = Math.round(c.startSec * sr);
+    const s1 = Math.round(c.endSec * sr);
+    const dur = s1 - s0;
+    const perStrGain = 0.7 / Math.sqrt(c.midiNotes.length);
+
+    // 35 ms arpeggiated sweep across strings (~7 ms stagger per string)
+    c.midiNotes.forEach((midi, sIdx) => {
+      const strumOff = Math.round(sIdx * 0.007 * sr);
+      renderPluckedString(
+        guitarPcm,
+        sr,
+        midiToHz(midi),
+        s0 + strumOff,
+        Math.max(1024, dur - strumOff),
+        perStrGain,
+        rng
+      );
+    });
+
+    // Mid-chord sustain re-strum
+    const reStrum = s0 + Math.round(1.15 * sr);
+    if (reStrum < s1 - Math.round(0.2 * sr)) {
+      c.midiNotes.forEach((midi, sIdx) => {
+        const strumOff = Math.round(sIdx * 0.006 * sr);
+        renderPluckedString(
+          guitarPcm,
+          sr,
+          midiToHz(midi),
+          reStrum + strumOff,
+          Math.max(1024, s1 - (reStrum + strumOff)),
+          perStrGain * 0.7,
+          rng
+        );
+      });
+    }
+  }
+
+  // Inject 80 ms open-string finger-lift release brushes between chords
+  const lifts: Array<{ midiNotes: number[]; startSec: number }> = [
+    { midiNotes: [50, 55, 59, 64], startSec: 3.12 }, // open D-G-B-E release
+    { midiNotes: [45, 55, 59, 64], startSec: 5.52 }, // open A-G-B-E release
+    { midiNotes: [50, 57, 60, 64], startSec: 7.92 }, // finger-lift A-C-D-E brush
+  ];
+  for (const lift of lifts) {
+    const l0 = Math.round(lift.startSec * sr);
+    const lDur = Math.round(0.08 * sr);
+    const perStrGain = 0.42 / Math.sqrt(lift.midiNotes.length);
+    lift.midiNotes.forEach((midi, sIdx) => {
+      const off = Math.round(sIdx * 0.005 * sr);
+      renderPluckedString(
+        guitarPcm,
+        sr,
+        midiToHz(midi),
+        l0 + off,
+        Math.max(512, lDur - off),
+        perStrGain,
+        rng
+      );
+    });
+  }
+
+  // Scale active chord region cleanly to -18 dBFS
+  const cStart = Math.round(0.8 * sr);
+  const cEnd = Math.round(10.32 * sr);
+  let sumSq = 0;
+  for (let i = cStart; i < cEnd; i++) {
+    sumSq += guitarPcm[i] * guitarPcm[i];
+  }
+  const guitarGain =
+    Math.pow(10, -18 / 20) / Math.max(Math.sqrt(sumSq / Math.max(1, cEnd - cStart)), 1e-6);
+
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    mixed[i] = Math.max(-0.98, Math.min(0.98, ambientPcm[i] + guitarPcm[i] * guitarGain));
+  }
+
+  const dataBytes = totalSamples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sr, 24);
+  buf.writeUInt32LE(sr * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < totalSamples; i++) {
+    buf.writeInt16LE(Math.round(mixed[i] * 32767), 44 + i * 2);
+  }
+  fs.writeFileSync(wavPath, buf);
+
+  return {
+    tempDir,
+    wavPath,
+    cleanup() {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    },
+  };
+}

@@ -317,10 +317,11 @@ pub struct LiveFrameDecision {
 /// Allowed fixed-lag Viterbi `L_v` values locked by FretCraft v1.2.
 pub const ALLOWED_VITERBI_LAGS: [usize; 5] = [0, 1, 2, 4, 8];
 
-/// Live-mode `N`-prior balancing and soft emission clamping options (`RFC-0006`).
+/// Live-mode `N`-prior balancing, soft emission clamping (`RFC-0006`), and
+/// boundary-coupled sticky self-transition stabilization (`RFC-0007`).
 ///
-/// Compensates for GuitarSet having `0.0 s` of No-Chord (`N`) frames so Live Mic Viterbi returns
-/// cleanly to `N` during silence or room noise without touching offline P1/P2/P3 evaluation.
+/// Compensates for GuitarSet having `0.0 s` of No-Chord (`N`) frames and suppresses
+/// stray ghost-chord flips while leaving offline P1/P2/P3 evaluation untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LiveGatingOptions {
     /// Whether the upstream adaptive RMS + Log-HPS gate is open for this frame.
@@ -333,6 +334,10 @@ pub struct LiveGatingOptions {
     pub live_no_chord_stay_prob: f64,
     /// Soft emission clamping boost (in nats) applied to state `N` when `gate_open == false`.
     pub closed_gate_n_boost: f32,
+    /// Boundary-coupled sticky self-transition bonus in nats (`RFC-0007`, default `0.0`).
+    pub stay_bias: f64,
+    /// Boundary probability knee above which `stay_bias` releases rapidly (`RFC-0007`, default `0.38`).
+    pub boundary_release_threshold: f32,
 }
 
 impl Default for LiveGatingOptions {
@@ -343,6 +348,8 @@ impl Default for LiveGatingOptions {
             live_no_chord_entry_prob: 0.06,
             live_no_chord_stay_prob: 0.94,
             closed_gate_n_boost: 6.0,
+            stay_bias: 0.0,
+            boundary_release_threshold: 0.38,
         }
     }
 }
@@ -606,6 +613,20 @@ impl LiveDecoder {
         let log_n_stay = p_n_stay.ln();
         let log_from_n = p_n_exit.ln();
 
+        // Lapis 2 (`RFC-0007`): boundary-coupled sticky bonus (strong when boundary is low,
+        // proportionally relaxed as `boundary_prob` climbs past `boundary_release_threshold`).
+        let effective_stay_bonus = if opts.gate_open && opts.stay_bias > 0.0 {
+            let thr = f64::from(opts.boundary_release_threshold.clamp(0.05, 0.90));
+            let stickiness = if b < thr {
+                1.0 - 0.35 * (b / thr)
+            } else {
+                0.65 * (1.0 - ((b - thr) / (1.0 - thr)).clamp(0.0, 1.0))
+            };
+            opts.stay_bias.clamp(0.0, 6.0) * stickiness
+        } else {
+            0.0
+        };
+
         let mut next_alpha = [0.0_f64; NUM_CHORD_STATES];
         let mut next_vit = [0.0_f64; NUM_CHORD_STATES];
         let mut bp = [0_u16; NUM_CHORD_STATES];
@@ -646,7 +667,7 @@ impl LiveDecoder {
                 let exp_self = (self.alpha[s] - max_a).exp();
                 let exp_other_chords = (sum_exp_chords - exp_self).max(0.0);
 
-                let a_stay = self.alpha[s] + log_chord_self;
+                let a_stay = self.alpha[s] + log_chord_self + 0.5 * effective_stay_bonus;
                 let a_other = if exp_other_chords > 0.0 {
                     max_a + exp_other_chords.ln() + log_chord_switch
                 } else {
@@ -655,7 +676,7 @@ impl LiveDecoder {
                 let a_from_n = alpha_n + log_from_n;
                 next_alpha[s] = e + log_add_exp(log_add_exp(a_stay, a_other), a_from_n);
 
-                let v_stay = self.viterbi[s] + log_chord_self;
+                let v_stay = self.viterbi[s] + log_chord_self + effective_stay_bonus;
                 let (other_s, other_v) = if s == best1_s {
                     (best2_s, best2_v)
                 } else {
@@ -1553,6 +1574,118 @@ mod tests {
         assert!(
             dropped_frame.is_some() && dropped_frame.unwrap() <= 2,
             "LiveDecoder::step_live_gated must drop to N within <=2 frames on closed gate, got {dropped_frame:?}"
+        );
+    }
+
+    #[test]
+    fn live_decoder_boundary_coupled_stay_bias_blocks_ghost_harmonic_and_releases_on_boundary() {
+        let c_maj = encode_chord_state(0, ChordQuality::Maj);
+        let a_min7 = encode_chord_state(9, ChordQuality::Min7);
+        let g_maj = encode_chord_state(7, ChordQuality::Maj);
+
+        let mut bass_c = [-5.0_f32; NUM_BASS_CLASSES];
+        bass_c[0] = -0.05;
+        let mut bass_g = [-5.0_f32; NUM_BASS_CLASSES];
+        bass_g[7] = -0.05;
+
+        let run_seq = |stay_bias: f64| -> (usize, usize) {
+            let mut dec = LiveDecoder::new(LiveDecoderConfig {
+                lag: 1,
+                ..Default::default()
+            })
+            .unwrap();
+            let opts = LiveGatingOptions {
+                gate_open: true,
+                stay_bias,
+                boundary_release_threshold: 0.38,
+                ..Default::default()
+            };
+            let mut committed = Vec::new();
+
+            // 5 frames strong C:maj -> establish active state
+            for _ in 0..5 {
+                let mut lp = [-7.0_f32; NUM_CHORD_STATES];
+                lp[c_maj] = -0.05;
+                let out = dec.step_live_gated(
+                    &FrameEmission {
+                        chord_log_probs: lp,
+                        bass_log_probs: bass_c,
+                        boundary_prob: 0.05,
+                    },
+                    &opts,
+                );
+                if let Some(c) = out.committed {
+                    committed.push(c.chord.state);
+                }
+            }
+
+            // 2 frames moderate cousin ghost chord Am7 while boundary stays low (0.05)
+            for _ in 0..2 {
+                let mut lp = [-6.5_f32; NUM_CHORD_STATES];
+                lp[a_min7] = -0.30;
+                lp[c_maj] = -1.70;
+                let out = dec.step_live_gated(
+                    &FrameEmission {
+                        chord_log_probs: lp,
+                        bass_log_probs: bass_c,
+                        boundary_prob: 0.05,
+                    },
+                    &opts,
+                );
+                if let Some(c) = out.committed {
+                    committed.push(c.chord.state);
+                }
+            }
+
+            // Back to 2 frames C:maj
+            for _ in 0..2 {
+                let mut lp = [-7.0_f32; NUM_CHORD_STATES];
+                lp[c_maj] = -0.05;
+                let out = dec.step_live_gated(
+                    &FrameEmission {
+                        chord_log_probs: lp,
+                        bass_log_probs: bass_c,
+                        boundary_prob: 0.05,
+                    },
+                    &opts,
+                );
+                if let Some(c) = out.committed {
+                    committed.push(c.chord.state);
+                }
+            }
+
+            // Intentional transition to G:maj with high boundary_prob = 0.85
+            for t in 0..4 {
+                let mut lp = [-8.0_f32; NUM_CHORD_STATES];
+                lp[g_maj] = -0.04;
+                let out = dec.step_live_gated(
+                    &FrameEmission {
+                        chord_log_probs: lp,
+                        bass_log_probs: bass_g,
+                        boundary_prob: if t == 0 { 0.85 } else { 0.12 },
+                    },
+                    &opts,
+                );
+                if let Some(c) = out.committed {
+                    committed.push(c.chord.state);
+                }
+            }
+            for c in dec.flush() {
+                committed.push(c.chord.state);
+            }
+            let ghost_hits = committed.iter().filter(|&&s| s == a_min7).count();
+            let final_g = *committed.last().unwrap_or(&NO_CHORD_STATE);
+            (ghost_hits, final_g)
+        };
+
+        let (ghost_sticky, final_sticky) = run_seq(3.5);
+        assert_eq!(
+            ghost_sticky, 0,
+            "Boundary-coupled stay_bias must suppress brief Am7 ghost harmonics while boundary is low"
+        );
+        assert_eq!(
+            final_sticky, g_maj,
+            "Boundary-coupled stay_bias must still allow intentional chord change to G:maj at high boundary_prob"
         );
     }
 }

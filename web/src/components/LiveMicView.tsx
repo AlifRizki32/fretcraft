@@ -6,6 +6,10 @@ import {
   TUNING_META,
 } from '../lib/chordMath';
 import {
+  applyLiveStabilityPreset,
+  DEFAULT_LIVE_STABILITY_SETTINGS,
+} from '../lib/liveStabilityPresets';
+import {
   applyNoiseGatePreset,
   DEFAULT_NOISE_GATE_SETTINGS,
 } from '../lib/noiseGatePresets';
@@ -13,6 +17,8 @@ import { recordAudioChunkLevel, recordDomChordPaint } from '../lib/telemetry';
 import type {
   LiveChordUpdate,
   LiveNoiseGateSettings,
+  LiveStabilityPresetId,
+  LiveStabilitySettings,
   NoiseGatePresetId,
   OptimizationProfileId,
   RoomCalibrationSummary,
@@ -36,6 +42,7 @@ interface LiveMicViewProps {
     capo: number;
     profile: OptimizationProfileId;
     noiseGate: LiveNoiseGateSettings;
+    stability: LiveStabilitySettings;
   }) => void;
   onUpdateLiveConfig: (params: {
     viterbiLag: ViterbiLag;
@@ -43,6 +50,7 @@ interface LiveMicViewProps {
     capo: number;
     profile: OptimizationProfileId;
     noiseGate: LiveNoiseGateSettings;
+    stability: LiveStabilitySettings;
   }) => void;
   onPushPcm: (samples: Float32Array) => void;
   onCalibrateStart: () => void;
@@ -71,6 +79,9 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const [profile, setProfile] = useState<OptimizationProfileId>('beginner');
   const [noiseGate, setNoiseGate] = useState<LiveNoiseGateSettings>(() => ({
     ...DEFAULT_NOISE_GATE_SETTINGS,
+  }));
+  const [stability, setStability] = useState<LiveStabilitySettings>(() => ({
+    ...DEFAULT_LIVE_STABILITY_SETTINGS,
   }));
   const [calibrating, setCalibrating] = useState(false);
   const [vuState, setVuState] = useState({ dbfs: -120, clipped: false });
@@ -129,15 +140,19 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     }
   }, [calibrationResult]);
 
-  // Propagate live tuning / capo / profile / L_v / noise-gate updates smoothly without restarting mic
+  // Propagate live tuning / capo / profile / L_v / noise-gate / stability updates smoothly
   useEffect(() => {
     if (micActive) {
-      onUpdateLiveConfig({ viterbiLag, tuning, capo, profile, noiseGate });
+      onUpdateLiveConfig({ viterbiLag, tuning, capo, profile, noiseGate, stability });
     }
-  }, [micActive, viterbiLag, tuning, capo, profile, noiseGate, onUpdateLiveConfig]);
+  }, [micActive, viterbiLag, tuning, capo, profile, noiseGate, stability, onUpdateLiveConfig]);
 
   const handleSelectPreset = (preset: NoiseGatePresetId) => {
     setNoiseGate((prev) => applyNoiseGatePreset(preset, prev));
+  };
+
+  const handleSelectStabilityPreset = (preset: LiveStabilityPresetId) => {
+    setStability((prev) => applyLiveStabilityPreset(preset, prev));
   };
 
   const handleCalibrateRoomNoise = () => {
@@ -212,6 +227,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         capo,
         profile,
         noiseGate,
+        stability,
       });
 
       worklet.port.onmessage = (ev: MessageEvent) => {
@@ -459,6 +475,68 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                 {' · '}
                 Log-HPS:{' '}
                 <strong>{(latestUpdate?.harmonicityScore ?? 0).toFixed(2)}</strong>
+              </div>
+            </div>
+
+            {/* RFC-0007 Smooth Live Chord Tracking Stack */}
+            <div className="stability-divider" data-testid="stability-panel">
+              <div className="gate-panel-header" style={{ marginBottom: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong>{t('live.stabilityTitle')}</strong>
+                  {micActive && latestUpdate?.transientHoldActive && (
+                    <span className="badge badge-amber" data-testid="transient-hold-badge">
+                      {t('live.stabilityHoldActive')}
+                    </span>
+                  )}
+                </div>
+                <label className="clay-toggle-label">
+                  <input
+                    type="checkbox"
+                    checked={stability.enabled}
+                    onChange={(e) =>
+                      setStability((prev) => ({ ...prev, enabled: e.target.checked }))
+                    }
+                    data-testid="stability-master-toggle"
+                  />
+                  <span>{t('live.stabilityMasterToggle')}</span>
+                </label>
+              </div>
+
+              <div className="pill-group" style={{ justifyContent: 'space-between' }}>
+                <div className="pill-group" role="group" aria-label={t('live.stabilityTitle')}>
+                  <button
+                    type="button"
+                    disabled={!stability.enabled}
+                    className={`clay-btn clay-btn-sm ${stability.preset === 'responsive' ? 'selected' : ''}`}
+                    onClick={() => handleSelectStabilityPreset('responsive')}
+                    data-testid="stability-responsive"
+                  >
+                    {t('live.stabilityResponsive')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!stability.enabled}
+                    className={`clay-btn clay-btn-sm ${stability.preset === 'balanced' ? 'selected' : ''}`}
+                    onClick={() => handleSelectStabilityPreset('balanced')}
+                    data-testid="stability-balanced"
+                  >
+                    {t('live.stabilityBalanced')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!stability.enabled}
+                    className={`clay-btn clay-btn-sm ${stability.preset === 'ultra_stable' ? 'selected' : ''}`}
+                    onClick={() => handleSelectStabilityPreset('ultra_stable')}
+                    data-testid="stability-ultra"
+                  >
+                    {t('live.stabilityUltra')}
+                  </button>
+                </div>
+
+                <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                  {t('live.stabilitySuppressed')}:{' '}
+                  <strong>{latestUpdate?.suppressedFlickerCount ?? 0}</strong>
+                </span>
               </div>
             </div>
           </div>

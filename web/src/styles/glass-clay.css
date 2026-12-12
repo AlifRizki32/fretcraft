@@ -856,6 +856,12 @@ input {
   margin-top: 10px;
 }
 
+.stability-divider {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
 .clay-range {
   width: 100%;
   accent-color: var(--accent-primary);

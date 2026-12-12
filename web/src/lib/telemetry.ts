@@ -4,7 +4,12 @@
  * timestamps, and chord transition DOM timestamps for Stage 06B/06C Playwright E2E benchmarks.
  */
 
-import type { LiveChordUpdate, LoadedModelStatus, ViterbiLag } from '../types/fretcraft';
+import type {
+  LiveChordUpdate,
+  LiveStabilityPresetId,
+  LoadedModelStatus,
+  ViterbiLag,
+} from '../types/fretcraft';
 
 export interface ChordTransitionEvent {
   perfMs: number;
@@ -40,6 +45,13 @@ export interface FretCraftTelemetrySample {
   rms_db: number;
   harmonicity_score: number;
   spectral_flatness: number;
+  stability_preset: LiveStabilityPresetId;
+  stability_enabled: boolean;
+  transient_hold_active: boolean;
+  confirm_streak: number;
+  smoothed_margin: number;
+  spurious_flip_count: number;
+  suppressed_flicker_count: number;
   tentative_symbol: string;
   committed_symbol: string;
 }
@@ -65,6 +77,13 @@ export interface FretCraftTelemetryState {
     harmonicity_score: number;
     spectral_flatness: number;
     noise_floor_db: number;
+    stability_preset: LiveStabilityPresetId;
+    stability_enabled: boolean;
+    transient_hold_active: boolean;
+    confirm_streak: number;
+    smoothed_margin: number;
+    spurious_flip_count: number;
+    suppressed_flicker_count: number;
     tentative_symbol: string;
     committed_symbol: string;
     updated_at_perf_ms: number;
@@ -116,6 +135,13 @@ export function initTelemetryHook(): FretCraftTelemetryState {
         harmonicity_score: 0,
         spectral_flatness: 1,
         noise_floor_db: -54,
+        stability_preset: 'balanced',
+        stability_enabled: true,
+        transient_hold_active: false,
+        confirm_streak: 0,
+        smoothed_margin: 0,
+        spurious_flip_count: 0,
+        suppressed_flicker_count: 0,
         tentative_symbol: 'N',
         committed_symbol: 'N',
         updated_at_perf_ms: 0,
@@ -208,6 +234,13 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
   t.latest.harmonicity_score = update.harmonicityScore;
   t.latest.spectral_flatness = update.spectralFlatness;
   t.latest.noise_floor_db = update.noiseFloorDb;
+  t.latest.stability_preset = update.stabilityPreset;
+  t.latest.stability_enabled = update.stabilityEnabled;
+  t.latest.transient_hold_active = update.transientHoldActive;
+  t.latest.confirm_streak = update.confirmStreak;
+  t.latest.smoothed_margin = update.smoothedMargin;
+  t.latest.spurious_flip_count = update.spuriousFlipCount;
+  t.latest.suppressed_flicker_count = update.suppressedFlickerCount;
   t.latest.tentative_symbol = update.tentativeSymbol;
   if (update.committed) {
     t.latest.committed_symbol = update.committed.symbol;
@@ -226,6 +259,13 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
     rms_db: update.rmsDb,
     harmonicity_score: update.harmonicityScore,
     spectral_flatness: update.spectralFlatness,
+    stability_preset: update.stabilityPreset,
+    stability_enabled: update.stabilityEnabled,
+    transient_hold_active: update.transientHoldActive,
+    confirm_streak: update.confirmStreak,
+    smoothed_margin: update.smoothedMargin,
+    spurious_flip_count: update.spuriousFlipCount,
+    suppressed_flicker_count: update.suppressedFlickerCount,
     tentative_symbol: update.tentativeSymbol,
     committed_symbol: update.committed?.symbol ?? t.latest.committed_symbol,
   });

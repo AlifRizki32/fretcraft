@@ -19,6 +19,7 @@ import initWasm, {
   WasmFactoredHsmm,
   WasmLiveDecoder,
   WasmLiveNoiseGate,
+  WasmLiveSmoother,
   WasmLiveVoicingTracker,
   WasmStreamProcessor,
   WasmVoicingSolver,
@@ -36,6 +37,7 @@ import {
   stateBassToHarte,
   stateBassToSymbol,
 } from '../lib/chordMath';
+import { DEFAULT_LIVE_STABILITY_SETTINGS } from '../lib/liveStabilityPresets';
 import { DEFAULT_NOISE_GATE_SETTINGS } from '../lib/noiseGatePresets';
 import { fetchVerifiedPinnedAsset } from '../lib/modelCache';
 import type {
@@ -43,6 +45,7 @@ import type {
   CacheSource,
   LiveChordUpdate,
   LiveNoiseGateSettings,
+  LiveStabilitySettings,
   ModelManifestJson,
   ModelPrecision,
   OptimizationProfileId,
@@ -81,6 +84,27 @@ interface WasmCalibrationResultJs {
   adapted_open_db: number;
   adapted_min_harmonicity: number;
   frames_measured: number;
+}
+
+interface WasmPreDecodeOutputJs {
+  smoothed_chord_log_probs: number[];
+  transient_hold_active: boolean;
+  stay_bias: number;
+  boundary_release_threshold: number;
+  spectral_flux: number;
+  ema_alpha: number;
+}
+
+interface WasmPostDecodeDecisionJs {
+  state: number;
+  bass: number | null;
+  symbol: string;
+  frame_index: number;
+  confirm_streak: number;
+  smoothed_margin: number;
+  transient_hold_active: boolean;
+  suppressed_flicker_count: number;
+  spurious_flip_count: number;
 }
 
 interface WasmLiveDecisionJs {
@@ -147,11 +171,13 @@ let liveActive = false;
 let streamProc: WasmStreamProcessor | null = null;
 let liveDecoder: WasmLiveDecoder | null = null;
 let liveNoiseGate: WasmLiveNoiseGate | null = null;
+let liveSmoother: WasmLiveSmoother | null = null;
 let liveVoicingTracker: WasmLiveVoicingTracker | null = null;
 let liveRingBuffer: Float32Array[] = [];
 let liveLastVoicingKey = '';
 let liveLastVoicing: VoicingData | null = null;
 let liveNoiseSettings: LiveNoiseGateSettings = { ...DEFAULT_NOISE_GATE_SETTINGS };
+let liveStabilitySettings: LiveStabilitySettings = { ...DEFAULT_LIVE_STABILITY_SETTINGS };
 let liveConfig = {
   viterbiLag: DSP_CONTRACT.liveViterbiLagDefault as ViterbiLag,
   tuning: 'eadgbe' as TuningId,
@@ -355,6 +381,10 @@ function resetLiveObjects(): void {
     liveNoiseGate.free();
     liveNoiseGate = null;
   }
+  if (liveSmoother) {
+    liveSmoother.free();
+    liveSmoother = null;
+  }
   if (liveVoicingTracker) {
     liveVoicingTracker.free();
     liveVoicingTracker = null;
@@ -373,6 +403,7 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
   resetLiveObjects();
   const dsp = getDspParams();
   liveNoiseSettings = { ...req.noiseGate };
+  liveStabilitySettings = { ...req.stability };
   const hpfOn = Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled);
 
   streamProc = new WasmStreamProcessor(
@@ -407,6 +438,7 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     liveNoiseSettings.harmonicGateEnabled,
     liveNoiseSettings.gateEnabled
   );
+  liveSmoother = new WasmLiveSmoother(liveStabilitySettings.preset, liveStabilitySettings.enabled);
   liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
 
   // Initialize rolling ring buffer of W zero raw log1p frames
@@ -428,6 +460,7 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
     profile: req.profile,
   };
   liveNoiseSettings = { ...req.noiseGate };
+  liveStabilitySettings = { ...req.stability };
 
   if (liveActive && streamProc) {
     streamProc.set_live_hpf(Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled));
@@ -440,6 +473,9 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
       liveNoiseSettings.harmonicGateEnabled,
       liveNoiseSettings.gateEnabled
     );
+  }
+  if (liveActive && liveSmoother) {
+    liveSmoother.set_preset(liveStabilitySettings.preset, liveStabilitySettings.enabled);
   }
   if (liveActive && lagChanged) {
     if (liveDecoder) liveDecoder.free();
@@ -543,6 +579,29 @@ async function drainLiveQueue(): Promise<void> {
         outputs.bass_logits.dispose();
         outputs.boundary_prob.dispose();
 
+        // Lapis 1 (Weighted EMA) + Lapis 3 (Strum Transient Hold) -> Lapis 2 (Boundary-coupled Sticky LiveDecoder)
+        const preDec: WasmPreDecodeOutputJs | null = liveSmoother
+          ? (liveSmoother.pre_decode(
+              chordLp,
+              bndProb,
+              fr.raw_log_cqt,
+              gateDec.rms_db,
+              gateDec.harmonicity_score,
+              gateDec.spectral_flatness,
+              gateDec.gate_open,
+              gateDec.open_db
+            ) as WasmPreDecodeOutputJs)
+          : null;
+
+        if (preDec && preDec.smoothed_chord_log_probs.length === NUM_CHORD_STATES) {
+          for (let s = 0; s < NUM_CHORD_STATES; s++) {
+            chordLp[s] = preDec.smoothed_chord_log_probs[s];
+          }
+        }
+        const transientHold = Boolean(preDec?.transient_hold_active);
+        const stayBias = preDec ? preDec.stay_bias : 0.0;
+        const bndReleaseThr = preDec ? preDec.boundary_release_threshold : 0.38;
+
         const dec: WasmLiveDecisionJs = liveNoiseSettings.gateEnabled
           ? (liveDecoder.step_live_gated(
               chordLp,
@@ -551,15 +610,53 @@ async function drainLiveQueue(): Promise<void> {
               gateDec.gate_open,
               liveNoiseSettings.minChordConfidence,
               0.06,
-              0.94
+              0.94,
+              stayBias,
+              bndReleaseThr
             ) as WasmLiveDecisionJs)
           : (liveDecoder.step(chordLp, bassLp, bndProb) as WasmLiveDecisionJs);
+
+        // Lapis 4 (Display Hysteresis & K-Frame Confirmation) applied to committed output
+        const rawCommitted = dec.committed;
+        const rawTargetState = rawCommitted ? rawCommitted.state : dec.tentative_state;
+        const rawTargetBass = rawCommitted ? rawCommitted.bass : dec.tentative_bass;
+        const rawTargetIdx = rawCommitted ? rawCommitted.frame_index : dec.frame_index;
+
+        const postDec: WasmPostDecodeDecisionJs | null =
+          liveSmoother && (rawCommitted !== null || liveConfig.viterbiLag === 0)
+            ? (liveSmoother.post_decode(
+                rawTargetState,
+                rawTargetBass,
+                rawTargetIdx,
+                gateDec.gate_open,
+                transientHold
+              ) as WasmPostDecodeDecisionJs)
+            : null;
         const tInf1 = performance.now();
         const inferMs = tInf1 - tInf0;
 
-        // Track ergonomic voicing using committed chord (or tentative during initial lag warmup)
-        const targetState = dec.committed ? dec.committed.state : dec.tentative_state;
-        const targetBass = dec.committed ? dec.committed.bass : dec.tentative_bass;
+        const stabilizedCommitted =
+          postDec !== null
+            ? {
+                frameIndex: postDec.frame_index,
+                state: postDec.state,
+                bass: postDec.bass,
+                symbol: postDec.symbol,
+                harte: stateBassToHarte(postDec.state, postDec.bass),
+              }
+            : rawCommitted
+              ? {
+                  frameIndex: rawCommitted.frame_index,
+                  state: rawCommitted.state,
+                  bass: rawCommitted.bass,
+                  symbol: rawCommitted.symbol,
+                  harte: stateBassToHarte(rawCommitted.state, rawCommitted.bass),
+                }
+              : null;
+
+        // Track ergonomic voicing using stabilized committed chord (or tentative during initial lag warmup)
+        const targetState = stabilizedCommitted ? stabilizedCommitted.state : dec.tentative_state;
+        const targetBass = stabilizedCommitted ? stabilizedCommitted.bass : dec.tentative_bass;
         let voicing: VoicingData | null = liveLastVoicing;
 
         if (targetState === NO_CHORD_STATE) {
@@ -593,15 +690,7 @@ async function drainLiveQueue(): Promise<void> {
           top2Bass: dec.top2_bass,
           top2Symbol: dec.top2_symbol,
           top2Confidence: dec.top2_confidence,
-          committed: dec.committed
-            ? {
-                frameIndex: dec.committed.frame_index,
-                state: dec.committed.state,
-                bass: dec.committed.bass,
-                symbol: dec.committed.symbol,
-                harte: stateBassToHarte(dec.committed.state, dec.committed.bass),
-              }
-            : null,
+          committed: stabilizedCommitted,
           voicing,
           tuningCents: fr.tuning_cents,
           tuningConfidence: fr.tuning_confidence,
@@ -617,6 +706,13 @@ async function drainLiveQueue(): Promise<void> {
           spectralFlatness: Number(gateDec.spectral_flatness.toFixed(3)),
           noiseFloorDb: Number(gateDec.noise_floor_db.toFixed(1)),
           gateOpenDb: Number(gateDec.open_db.toFixed(1)),
+          stabilityPreset: liveStabilitySettings.preset,
+          stabilityEnabled: liveStabilitySettings.enabled,
+          transientHoldActive: transientHold,
+          confirmStreak: postDec?.confirm_streak ?? 0,
+          smoothedMargin: Number((postDec?.smoothed_margin ?? 0).toFixed(3)),
+          spuriousFlipCount: postDec?.spurious_flip_count ?? 0,
+          suppressedFlickerCount: postDec?.suppressed_flicker_count ?? 0,
           dspMs: Number(dspPerFrame.toFixed(3)),
           inferMs: Number(inferMs.toFixed(3)),
           rtf: Number(rtf.toFixed(4)),

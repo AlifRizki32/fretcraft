@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use fretcraft_core::cqt::{CausalWindow, CqtConfig, CqtEngine as CoreCqtEngine};
+use fretcraft_core::live_smoother::{
+    LiveChordSmoother as CoreLiveChordSmoother, LiveSmootherConfig, LiveStabilityPreset,
+};
 use fretcraft_core::noise_gate::{
     LiveNoiseGate as CoreLiveNoiseGate, NoiseGateConfig, NoiseGatePreset,
 };
@@ -428,6 +431,8 @@ impl WasmLiveDecoder {
         min_chord_confidence: Option<f32>,
         live_no_chord_entry_prob: Option<f64>,
         live_no_chord_stay_prob: Option<f64>,
+        stay_bias: Option<f64>,
+        boundary_release_threshold: Option<f32>,
     ) -> Result<JsValue, JsValue> {
         let c_arr: [f32; NUM_CHORD_STATES] = chord_log_probs
             .try_into()
@@ -443,6 +448,9 @@ impl WasmLiveDecoder {
                 .unwrap_or(def.live_no_chord_entry_prob),
             live_no_chord_stay_prob: live_no_chord_stay_prob.unwrap_or(def.live_no_chord_stay_prob),
             closed_gate_n_boost: def.closed_gate_n_boost,
+            stay_bias: stay_bias.unwrap_or(def.stay_bias),
+            boundary_release_threshold: boundary_release_threshold
+                .unwrap_or(def.boundary_release_threshold),
         };
         let out = JsLiveDecision::from(self.inner.step_live_gated(
             &FrameEmission {
@@ -768,5 +776,93 @@ impl WasmLiveNoiseGate {
 
     pub fn reset(&mut self) {
         self.inner.reset();
+    }
+}
+
+/// Live Mic 4-Layer Smooth Chord Tracking Engine (`RFC-0007`).
+#[wasm_bindgen]
+pub struct WasmLiveSmoother {
+    inner: CoreLiveChordSmoother,
+}
+
+#[wasm_bindgen]
+impl WasmLiveSmoother {
+    #[wasm_bindgen(constructor)]
+    pub fn new(preset: Option<String>, enabled: Option<bool>) -> Self {
+        let p = preset
+            .as_deref()
+            .map(LiveStabilityPreset::from_name)
+            .unwrap_or(LiveStabilityPreset::Balanced);
+        let mut cfg = LiveSmootherConfig::from_preset(p);
+        if let Some(en) = enabled {
+            cfg.enabled = en;
+        }
+        Self {
+            inner: CoreLiveChordSmoother::new(cfg),
+        }
+    }
+
+    pub fn set_preset(&mut self, preset: &str, enabled: bool) {
+        let p = LiveStabilityPreset::from_name(preset);
+        let mut cfg = LiveSmootherConfig::from_preset(p);
+        cfg.enabled = enabled;
+        self.inner.set_config(cfg);
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn pre_decode(
+        &mut self,
+        raw_chord_log_probs: &[f32],
+        boundary_prob: f32,
+        raw_log_cqt: &[f32],
+        rms_db: f32,
+        harmonicity_score: f32,
+        spectral_flatness: f32,
+        gate_open: bool,
+        open_db: f32,
+    ) -> Result<JsValue, JsValue> {
+        if raw_chord_log_probs.len() != NUM_CHORD_STATES {
+            return Err(JsValue::from_str(
+                "raw_chord_log_probs length mismatch (expected 133)",
+            ));
+        }
+        if raw_log_cqt.len() != NUM_CQT_BINS {
+            return Err(JsValue::from_str(
+                "raw_log_cqt length mismatch (expected 144)",
+            ));
+        }
+        let out = self.inner.pre_decode(
+            raw_chord_log_probs,
+            boundary_prob,
+            raw_log_cqt,
+            rms_db,
+            harmonicity_score,
+            spectral_flatness,
+            gate_open,
+            open_db,
+        );
+        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn post_decode(
+        &mut self,
+        raw_state: usize,
+        raw_bass: Option<u8>,
+        frame_index: usize,
+        gate_open: bool,
+        transient_hold_active: bool,
+    ) -> Result<JsValue, JsValue> {
+        let dec = self.inner.post_decode(
+            raw_state,
+            raw_bass,
+            frame_index,
+            gate_open,
+            transient_hold_active,
+        );
+        serde_wasm_bindgen::to_value(&dec).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 }
