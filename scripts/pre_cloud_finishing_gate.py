@@ -109,6 +109,7 @@ def check_4_cloud_container_hazards() -> None:
         ("04B2_WINDOW_AND_PARETO_ABLATION", 12),
         ("04B3_TRACKB_HYBRID_VQT_6FOLD", 5),
         ("04B4_TRACKA_KD_6FOLD_AND_ABLATION", 11),
+        ("04B5_TRACKA_KD_T1_SPRINT", 5),
     ):
         cfgs = dispatch_gpu.build_configs_for_mode(mode_chk)
         if len(cfgs) != exp_n:
@@ -125,16 +126,20 @@ def check_4_cloud_container_hazards() -> None:
                 "04B2_WINDOW_AND_PARETO_ABLATION",
                 "04B3_TRACKB_HYBRID_VQT_6FOLD",
                 "04B4_TRACKA_KD_6FOLD_AND_ABLATION",
+                "04B5_TRACKA_KD_T1_SPRINT",
             ) and abs(c.synth_loss_weight - 0.5) > 1e-6:
                 raise RuntimeError(f"Config {c.run_id} must lock winning synth_loss_weight=0.5, got {c.synth_loss_weight}")
-            if mode_chk in ("04B2_WINDOW_AND_PARETO_ABLATION", "04B4_TRACKA_KD_6FOLD_AND_ABLATION") and tuple(c.live_lags) != (0, 1, 2, 4, 8):
+            if mode_chk in ("04B2_WINDOW_AND_PARETO_ABLATION", "04B4_TRACKA_KD_6FOLD_AND_ABLATION", "04B5_TRACKA_KD_T1_SPRINT") and tuple(c.live_lags) != (0, 1, 2, 4, 8):
                 raise RuntimeError(f"Config {c.run_id} must use live_lags=(0, 1, 2, 4, 8), got {c.live_lags}")
-            if mode_chk in ("04B3_TRACKB_HYBRID_VQT_6FOLD", "04B4_TRACKA_KD_6FOLD_AND_ABLATION"):
+            if mode_chk in ("04B3_TRACKB_HYBRID_VQT_6FOLD", "04B4_TRACKA_KD_6FOLD_AND_ABLATION", "04B5_TRACKA_KD_T1_SPRINT"):
                 if c.window_name != "hybrid_asym_vqt" or c.quality_class_weights != {"5": 1.35}:
                     raise RuntimeError(f"Config {c.run_id} must use hybrid_asym_vqt + quality_class_weights={{'5': 1.35}}, got {c.window_name}, {c.quality_class_weights}")
-            if mode_chk == "04B4_TRACKA_KD_6FOLD_AND_ABLATION":
+            if mode_chk in ("04B4_TRACKA_KD_6FOLD_AND_ABLATION", "04B5_TRACKA_KD_T1_SPRINT"):
                 if c.track != "A" or abs(c.kd_lambda_start - 0.5) > 1e-6 or abs(c.kd_lambda_end - 0.1) > 1e-6 or c.kd_on_unlabeled:
-                    raise RuntimeError(f"Config {c.run_id} invalid 04B4 Track A KD contract: track={c.track}, lambda={c.kd_lambda_start}->{c.kd_lambda_end}, kd_on_unlabeled={c.kd_on_unlabeled}")
+                    raise RuntimeError(f"Config {c.run_id} invalid Track A KD contract: track={c.track}, lambda={c.kd_lambda_start}->{c.kd_lambda_end}, kd_on_unlabeled={c.kd_on_unlabeled}")
+            if mode_chk == "04B5_TRACKA_KD_T1_SPRINT":
+                if abs(c.kd_temperature - 1.0) > 1e-6 or not str(c.hf_run_prefix).startswith("phase04b5_tracka_kd_t1/"):
+                    raise RuntimeError(f"Config {c.run_id} invalid 04B5 T=1.0 contract: T={c.kd_temperature}, prefix={c.hf_run_prefix}")
 
     bkp_src = inspect.getsource(trainer.backup_state_to_hf_private)
     if "max_retries" not in bkp_src or "stagger" not in bkp_src:
@@ -446,7 +451,59 @@ def check_5_two_subprocess_e2e_simulation() -> None:
             raise RuntimeError(f"Unexpected 04B4 artifacts: got {act_4b4}, expected {exp_4b4}")
         if any(out_4b4.rglob("*.safetensors")) or any(out_4b4.rglob("*.pt")) or any(out_4b4.rglob("*.npy")):
             raise RuntimeError("Found prohibited model weights/npy inside 04B4 /kaggle/working simulation output!")
-    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A, 04B1, 04B2, 04B3, & 04B4) completed cleanly (0 weights leaked).")
+
+        # Also validate 04B5_TRACKA_KD_T1_SPRINT in a FRESH isolated child subprocess
+        from tests.test_phase04b5_tracka_kd_t1 import _build_synthetic_04b5_bundle
+
+        b45 = _build_synthetic_04b5_bundle(tp / "b45_sim", frames_per_clip=48)
+        out_4b5 = tp / "kaggle_working_04b5"
+        work_4b5 = tp / "work_04b5"
+        child_script_4b5 = (
+            "import os, sys; from pathlib import Path\n"
+            "from train.kaggle.dispatch_gpu import run_04b5_tracka_kd_t1_sprint\n"
+            "assert str(Path(os.environ['PYTHONPATH']) / 'train' / 'eval') not in sys.path\n"
+            "s45 = run_04b5_tracka_kd_t1_sprint(\n"
+            f"    bundle_dir=Path({str(b45['bundle_dir'])!r}),\n"
+            f"    shards_dir=Path({str(b45['shards_dir'])!r}),\n"
+            f"    labels_dir=Path({str(b45['labels_dir'])!r}),\n"
+            f"    out_dir=Path({str(out_4b5)!r}),\n"
+            "    hf_guard_info={'blocked': False, 'hf_user': 'dryrun_gate', 'hf_role': 'write'},\n"
+            f"    work_root=Path({str(work_4b5)!r}),\n"
+            "    config_overrides={\n"
+            "        'epochs': 1, 'warmup_epochs': 1, 'batch_size': 16, 'eval_batch_size': 32,\n"
+            "        'max_steps_per_epoch': 1, 'enable_hf_backup': False, 'synthetic_dry_run': True,\n"
+            "    },\n"
+            f"    reused_local_ckpt_dirs={{'fold_00': Path({str(b45['reused_dirs']['fold_00'])!r}), 'fold_05': Path({str(b45['reused_dirs']['fold_05'])!r})}},\n"
+            "    force_parallel_subprocesses=True,\n"
+            ")\n"
+            "assert len(s45['p1_lopo_6fold']['mode_b_hsmm']['per_fold']) == 6\n"
+            "assert s45['p3_zero_shot']['p1_6fold_mean_std']['mode_b_hsmm']['mean']['eval_duration_sec'] > 0.0\n"
+            "assert {r['fold_id'] for r in s45['p1_comp_per_track_scores']['mode_b_hsmm']} == {'fold_00', 'fold_01', 'fold_02', 'fold_03', 'fold_04', 'fold_05'}\n"
+        )
+        proc_4b5 = subprocess.run(
+            [sys.executable, "-c", child_script_4b5],
+            cwd=str(tp),
+            env=clean_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_4b5.returncode != 0:
+            raise RuntimeError(
+                f"Isolated clean-PYTHONPATH 04B5 subprocess failed (rc={proc_4b5.returncode}):\n"
+                f"STDOUT:\n{proc_4b5.stdout}\nSTDERR:\n{proc_4b5.stderr}"
+            )
+        exp_4b5 = {
+            "phase04b5_tracka_kd_t1_summary.json",
+            "phase04b5_tracka_kd_t1_p1_table.csv",
+            "phase04b5_tracka_kd_t1_epoch_metrics.csv",
+        }
+        act_4b5 = {p.name for p in out_4b5.iterdir() if p.is_file()}
+        if act_4b5 != exp_4b5:
+            raise RuntimeError(f"Unexpected 04B5 artifacts: got {act_4b5}, expected {exp_4b5}")
+        if any(out_4b5.rglob("*.safetensors")) or any(out_4b5.rglob("*.pt")) or any(out_4b5.rglob("*.npy")):
+            raise RuntimeError("Found prohibited model weights/npy inside 04B5 /kaggle/working simulation output!")
+    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A..04B5) completed cleanly (0 weights leaked).")
 
 
 def check_6_bundle_dry_run() -> None:

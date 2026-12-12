@@ -1422,6 +1422,247 @@ def run_04b4_tracka_kd_6fold_and_ablation(
         shutil.rmtree(Path(tempfile.gettempdir()) / "fretcraft_work", ignore_errors=True)
 
 
+def run_04b5_tracka_kd_t1_sprint(
+    bundle_dir: Path,
+    shards_dir: Path,
+    labels_dir: Path,
+    out_dir: Path,
+    hf_guard_info: dict[str, Any],
+    work_root: Path | None = None,
+    config_overrides: dict[str, Any] | None = None,
+    reused_local_ckpt_dirs: dict[str, Path] | None = None,
+    force_parallel_subprocesses: bool = False,
+) -> dict[str, Any]:
+    """Tahap 04B-5: Jalur A Cross-Grid KD (`BTC-ISMIR19`, `T = 1.0`) 6-Fold Sprint + P2 LPO dengan reuse `fold_00` & `fold_05`."""
+    import dataclasses
+    import gc
+    import numpy as np
+    import torch
+    from train.distill.btc_teacher import (
+        extract_btc170_logits_cache_from_shard,
+        load_btc_ismir19_teacher_track_a,
+    )
+    from train.trainer import TrainConfig, reeval_existing_checkpoint, run_parallel_t4x2
+
+    os.environ["FRETCRAFT_SESSION_START_UNIX"] = str(time.time())
+    t0 = time.monotonic()
+    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    gpu_names = [torch.cuda.get_device_name(i) for i in range(n_gpus)] if n_gpus > 0 else ["cpu"]
+    synth_mode = bool((config_overrides or {}).get("synthetic_dry_run", False))
+
+    manifest_p = bundle_dir / "shared" / "split_manifest.json"
+    norm_p = shards_dir / "norm_stats.json"
+    if not norm_p.exists():
+        norm_p = bundle_dir / "shared" / "norm_stats.json"
+
+    active_work = Path(work_root) if work_root is not None else (Path(tempfile.gettempdir()) / "fretcraft_04b5_work")
+    shutil.rmtree(active_work, ignore_errors=True)
+    active_work.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # Langkah 0a: Ekstraksi Cache Logit BTC-ISMIR19 (170-kelas) ke RAM/tmp
+        print("=== TAHAP 04B-5 LANGKAH 0a: Ekstraksi Cache Logit BTC-ISMIR19 (`T=1.0` Sprint) ===", flush=True)
+        t_btc0 = time.monotonic()
+        btc_dev = "cuda:0" if n_gpus > 0 else "cpu"
+        teacher_bundle = load_btc_ismir19_teacher_track_a(
+            cache_dir=active_work / "_btc_repo",
+            device=btc_dev,
+            allow_download=not synth_mode,
+            allow_fallback=synth_mode,
+        )
+        cache_res = extract_btc170_logits_cache_from_shard(
+            teacher_bundle=teacher_bundle,
+            shards_dir=shards_dir,
+            device=btc_dev,
+            batch_windows=64,
+            convert_from_log1p=True,
+        )
+        logits_170_fp16 = cache_res["logits_170_fp16"]
+        t_btc_sec = float(time.monotonic() - t_btc0)
+        print(
+            f"[BTC-ISMIR19] extracted shape={tuple(logits_170_fp16.shape)} "
+            f"ram={cache_res['ram_mb']}MB official={cache_res['is_official_btc']} "
+            f"source={cache_res['source']} ({t_btc_sec:.2f}s)",
+            flush=True,
+        )
+        btc_npy_path = active_work / "btc170_logits_fp16.npy"
+        np.save(btc_npy_path, logits_170_fp16)
+
+        del teacher_bundle, logits_170_fp16
+        gc.collect()
+        if n_gpus > 0:
+            torch.cuda.empty_cache()
+
+        # Langkah 0b: Reuse & re-evaluasi checkpoint T=1.0 `fold_00` & `fold_05` dari Tahap 04B-4
+        print("=== TAHAP 04B-5 LANGKAH 0b: Re-evaluasi T=1.0 `fold_00` & `fold_05` dari HF 04B-4 ===", flush=True)
+        reuse_specs = (
+            ("fold_00", "phase04b4_tracka_kd/kd_temp_t10_fold00"),
+            ("fold_05", "phase04b4_tracka_kd/kd_temp_t10_fold05"),
+        )
+        q_weights = {"5": 1.35}
+        reused_summaries: dict[str, dict[str, Any]] = {}
+        for fid, src_prefix in reuse_specs:
+            r_cfg = TrainConfig(
+                run_id=fid,
+                track="A",
+                window_name="hybrid_asym_vqt",
+                window_len=32,
+                lookahead=2,
+                protocol="P1_LOPO",
+                fold_id=fid,
+                epochs=30,
+                warmup_epochs=3,
+                early_stopping_patience=7,
+                batch_size=256,
+                lr=1.5e-3,
+                weight_decay=1e-4,
+                synth_loss_weight=0.5,
+                quality_class_weights=dict(q_weights),
+                include_synth=True,
+                include_guitar_techs_masked=False,
+                kd_lambda_start=0.5,
+                kd_lambda_end=0.1,
+                kd_temperature=1.0,
+                kd_schedule="cosine",
+                kd_on_unlabeled=False,
+                augment_train=True,
+                gpu_augment=True,
+                preload_ram=True,
+                frame_stride=2,
+                random_stride_phase=True,
+                num_workers=0,
+                eval_batch_size=512,
+                safe_stop_minutes=675.0,
+                live_lags=(0, 1, 2, 4, 8),
+                hf_repo_id=HF_CHECKPOINT_REPO,
+                hf_run_prefix=f"phase04b5_tracka_kd_t1/{fid}",
+                enable_hf_backup=True,
+                run_final_full_eval=True,
+                keep_local_weights=False,
+                seed=42,
+            )
+            if config_overrides:
+                allowed = {
+                    k: v
+                    for k, v in config_overrides.items()
+                    if hasattr(r_cfg, k) and k != "teacher_logits_cache_path"
+                }
+                r_cfg = dataclasses.replace(r_cfg, **allowed)
+            local_src = reused_local_ckpt_dirs.get(fid) if reused_local_ckpt_dirs else None
+            reused_summaries[fid] = reeval_existing_checkpoint(
+                cfg=r_cfg,
+                shards_dir=shards_dir,
+                labels_dir=labels_dir,
+                manifest_path=manifest_p,
+                norm_stats_path=norm_p,
+                out_dir=active_work / fid,
+                source_hf_prefix=src_prefix,
+                local_source_dir=local_src,
+            )
+
+        # Langkah 1-3: Train sisa 4 Fold P1 (`fold_01..04`) + `P2_LPO/fold_00` pada `T = 1.0`
+        print("=== TAHAP 04B-5 LANGKAH 1-3: Training Jalur A Cross-Grid KD (`T=1.0`, 4 Fold + P2 LPO) ===", flush=True)
+        train_cfgs = build_configs_for_mode("04B5_TRACKA_KD_T1_SPRINT")
+        overrides_clean = dict(config_overrides or {})
+        overrides_clean["teacher_logits_cache_path"] = str(btc_npy_path)
+        train_cfgs = [
+            dataclasses.replace(c, **{k: v for k, v in overrides_clean.items() if hasattr(c, k)})
+            for c in train_cfgs
+        ]
+        trained_summaries = run_parallel_t4x2(
+            configs=train_cfgs,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            manifest_path=manifest_p,
+            norm_stats_path=norm_p,
+            out_root=active_work,
+            force_parallel_subprocesses=force_parallel_subprocesses,
+        )
+
+        by_id = {str(s["run_id"]): s for s in trained_summaries}
+        by_id["fold_00"] = reused_summaries["fold_00"]
+        by_id["fold_05"] = reused_summaries["fold_05"]
+        ordered_ids = ["fold_00", "fold_01", "fold_02", "fold_03", "fold_04", "fold_05", "p2_lpo_fold_00"]
+        all_summaries = [by_id[rid] for rid in ordered_ids if rid in by_id]
+
+        # Ekstrak skor per-trek 180 comp (fold_00..fold_05) untuk uji Wilcoxon Tahap 04B-5
+        p1_comp_per_track: dict[str, list[dict[str, Any]]] = {"mode_a_raw": [], "mode_b_hsmm": []}
+        for fid in ("fold_00", "fold_01", "fold_02", "fold_03", "fold_04", "fold_05"):
+            s = by_id.get(fid)
+            if not s:
+                continue
+            pts = s.get("final_full_eval", {}).get("per_track_scores", {})
+            for dec_k in ("mode_a_raw", "mode_b_hsmm"):
+                for tr in pts.get(dec_k, {}).get("comp", []):
+                    p1_comp_per_track[dec_k].append(
+                        {
+                            "fold_id": fid,
+                            "source_id": tr.get("source_id", ""),
+                            "root": round(float(tr["root"]), 6),
+                            "majmin": round(float(tr["majmin"]), 6),
+                            "mirex": round(float(tr["mirex"]), 6),
+                            "triads": round(float(tr["triads"]), 6),
+                            "sevenths": round(float(tr["sevenths"]), 6),
+                            "spurious_changes_per_min": round(float(tr["spurious_changes_per_min"]), 6),
+                            "eval_duration_sec": round(float(tr["eval_duration_sec"]), 4),
+                        }
+                    )
+
+        wall_sec = float(time.monotonic() - t0)
+        return _write_trackb_6fold_outputs(
+            all_summaries=all_summaries,
+            active_work=active_work,
+            out_dir=out_dir,
+            bundle_dir=bundle_dir,
+            hf_guard_info=hf_guard_info,
+            stage_name="04B5_TRACKA_KD_T1_SPRINT",
+            locked_config={
+                "track": "A",
+                "license": "CC BY-NC-SA 4.0 (Track A BTC-ISMIR19 Cross-Grid KD, T=1.0)",
+                "window_name": "hybrid_asym_vqt",
+                "window_len": 32,
+                "lookahead": 2,
+                "synth_loss_weight": 0.5,
+                "quality_class_weights": dict(q_weights),
+                "kd_temperature": 1.0,
+                "kd_lambda_start": 0.5,
+                "kd_lambda_end": 0.1,
+                "kd_schedule": "cosine",
+                "kd_on_unlabeled": False,
+                "batch_size": 256,
+                "lr": 1.5e-3,
+                "frame_stride": 2,
+                "random_stride_phase": True,
+                "gpu_augment": True,
+                "num_workers": 0,
+            },
+            wall_sec=wall_sec,
+            n_gpus=n_gpus,
+            gpu_names=gpu_names,
+            summary_filename="phase04b5_tracka_kd_t1_summary.json",
+            p1_table_filename="phase04b5_tracka_kd_t1_p1_table.csv",
+            epoch_csv_filename="phase04b5_tracka_kd_t1_epoch_metrics.csv",
+            include_power5_diag=True,
+            decoder_keys=("mode_a_raw", "live_lv0", "live_lv1", "live_lv2", "live_lv4", "live_lv8", "mode_b_hsmm"),
+            extra_summary_fields={
+                "license": "CC BY-NC-SA 4.0 (Track A BTC-ISMIR19 Cross-Grid KD, T=1.0)",
+                "teacher_extraction": {
+                    "is_official_btc": cache_res["is_official_btc"],
+                    "source": cache_res["source"],
+                    "ram_mb": cache_res["ram_mb"],
+                    "converted_from_log1p": cache_res["converted_from_log1p"],
+                    "extract_sec": round(t_btc_sec, 2),
+                },
+                "reused_from_04b4_t1": {fid: src_p for fid, src_p in reuse_specs},
+                "p1_comp_per_track_scores": p1_comp_per_track,
+            },
+        )
+    finally:
+        shutil.rmtree(active_work, ignore_errors=True)
+        shutil.rmtree(Path(tempfile.gettempdir()) / "fretcraft_work", ignore_errors=True)
+
+
 def window_group_delay_ms(window_name: str) -> float:
     """Returns exact theoretical Rust causal group delay in milliseconds at 22,050 Hz."""
     if window_name not in CAUSAL_GROUP_DELAY_SAMPLES:
@@ -2170,6 +2411,56 @@ def build_configs_for_mode(mode: str) -> list[TrainConfig]:
             )
             for rid, proto, fid, temp in specs
         ]
+    if m == "04B5_TRACKA_KD_T1_SPRINT":
+        specs_4b5 = [
+            ("fold_01", "P1_LOPO", "fold_01"),
+            ("fold_02", "P1_LOPO", "fold_02"),
+            ("fold_03", "P1_LOPO", "fold_03"),
+            ("fold_04", "P1_LOPO", "fold_04"),
+            ("p2_lpo_fold_00", "P2_LPO", "fold_00"),
+        ]
+        return [
+            TrainConfig(
+                run_id=rid,
+                track="A",
+                window_name="hybrid_asym_vqt",
+                window_len=32,
+                lookahead=2,
+                protocol=proto,
+                fold_id=fid,
+                epochs=30,
+                warmup_epochs=3,
+                early_stopping_patience=7,
+                batch_size=256,
+                lr=1.5e-3,
+                weight_decay=1e-4,
+                synth_loss_weight=0.5,
+                quality_class_weights={"5": 1.35},
+                include_synth=True,
+                include_guitar_techs_masked=False,
+                kd_lambda_start=0.5,
+                kd_lambda_end=0.1,
+                kd_temperature=1.0,
+                kd_schedule="cosine",
+                kd_on_unlabeled=False,
+                augment_train=True,
+                gpu_augment=True,
+                preload_ram=True,
+                frame_stride=2,
+                random_stride_phase=True,
+                num_workers=0,
+                eval_batch_size=512,
+                safe_stop_minutes=675.0,
+                live_lags=(0, 1, 2, 4, 8),
+                hf_repo_id=HF_CHECKPOINT_REPO,
+                hf_run_prefix=f"phase04b5_tracka_kd_t1/{rid}",
+                enable_hf_backup=True,
+                run_final_full_eval=True,
+                keep_local_weights=False,
+                seed=42,
+            )
+            for rid, proto, fid in specs_4b5
+        ]
     if m == "04_TRAIN_TRACK_B":
         return [
             TrainConfig(
@@ -2286,6 +2577,15 @@ def main() -> None:
         return
     if mode_u == "04B4_TRACKA_KD_6FOLD_AND_ABLATION":
         run_04b4_tracka_kd_6fold_and_ablation(
+            bundle_dir=args.bundle_dir,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            out_dir=args.out_dir,
+            hf_guard_info=hf_guard_info,
+        )
+        return
+    if mode_u == "04B5_TRACKA_KD_T1_SPRINT":
+        run_04b5_tracka_kd_t1_sprint(
             bundle_dir=args.bundle_dir,
             shards_dir=shards_dir,
             labels_dir=labels_dir,
