@@ -293,15 +293,23 @@ def require_hf_token_write_guard(repo_id: str = HF_CHECKPOINT_REPO, out_dir: Pat
     }
 
 
-def ensure_gpu_runtime_deps(bundle_dir: Path) -> None:
-    """Installs missing Python evaluation/HF deps and builds `fretcraft_core` PyO3 wheel once per session."""
+def ensure_gpu_runtime_deps(bundle_dir: Path, require_onnx: bool = False) -> None:
+    """Installs missing Python evaluation/HF/ONNX deps and builds `fretcraft_core` PyO3 wheel once per session."""
     needed: list[str] = []
-    for mod, pkg in (
+    deps: list[tuple[str, str]] = [
         ("mir_eval", "mir_eval>=0.8"),
         ("safetensors", "safetensors>=0.4"),
         ("huggingface_hub", "huggingface_hub>=0.25"),
         ("scipy", "scipy>=1.11"),
-    ):
+    ]
+    if require_onnx:
+        deps.extend(
+            [
+                ("onnx", "onnx>=1.16"),
+                ("onnxruntime", "onnxruntime>=1.18"),
+            ]
+        )
+    for mod, pkg in deps:
         try:
             __import__(mod)
         except ImportError:
@@ -1663,6 +1671,336 @@ def run_04b5_tracka_kd_t1_sprint(
         shutil.rmtree(Path(tempfile.gettempdir()) / "fretcraft_work", ignore_errors=True)
 
 
+def run_05_export_onnx_and_parity(
+    bundle_dir: Path,
+    shards_dir: Path,
+    labels_dir: Path,
+    out_dir: Path,
+    hf_guard_info: dict[str, Any],
+    work_root: Path | None = None,
+    local_ckpt_sources: dict[str, Path] | None = None,
+    upload_to_hf: bool = True,
+    synthetic_dry_run: bool = False,
+    batch_size: int = 256,
+) -> dict[str, Any]:
+    """Tahap 05 (CPU-safe, 0 jam GPU): Ekspor ONNX FP32/FP16/MatMul-INT8 (<8 MB), Paritas Real-Data, & Rilis HF CDN."""
+    import numpy as np
+    import torch
+    from train.data.shard_dataset import FretCraftShardDataset, NUM_CQT_BINS
+    from train.eval.decoder_priors import estimate_guitarset_train_priors
+    from train.export.export_onnx import (
+        build_cdn_bundle_dir,
+        convert_onnx_fp32_to_fp16_weights,
+        evaluate_onnx_vs_pytorch_parity,
+        export_fp32_onnx,
+        load_checkpoint_for_export,
+        quantize_onnx_matmul_only_int8,
+        upload_cdn_bundle_to_hf,
+    )
+
+    t0 = time.monotonic()
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    active_work = Path(work_root) if work_root is not None else (Path(tempfile.gettempdir()) / "fretcraft_05_work")
+    shutil.rmtree(active_work, ignore_errors=True)
+    active_work.mkdir(parents=True, exist_ok=True)
+
+    cuda_avail = bool(torch.cuda.is_available())
+    n_gpus = int(torch.cuda.device_count()) if cuda_avail else 0
+    print(f"=== TAHAP 05: Ekspor ONNX & Verifikasi Paritas (device=cpu | cuda_available={cuda_avail}) ===", flush=True)
+
+    try:
+        manifest_p = bundle_dir / "shared" / "split_manifest.json"
+        vocab_p = bundle_dir / "shared" / "chord_vocab.json"
+        norm_p = shards_dir / "norm_stats.json"
+        if not norm_p.exists():
+            norm_p = bundle_dir / "shared" / "norm_stats.json"
+
+        shards_index = json.loads((shards_dir / "shards_index.json").read_text(encoding="utf-8"))
+        manifest_obj = json.loads(manifest_p.read_text(encoding="utf-8"))
+        norm_obj = json.loads(norm_p.read_text(encoding="utf-8"))
+
+        lbl_file = shards_index.get("labels_file", "labels_i16.bin")
+        lbl_path = Path(labels_dir) / lbl_file
+        if not lbl_path.exists():
+            lbl_path = shards_dir / lbl_file
+        lbl_sha = _sha256_file(lbl_path)
+        if (not synthetic_dry_run) and (lbl_sha != LOCKED_LABELS_PERFORMED_SHA256):
+            raise ValueError(
+                f"labels_i16.bin SHA-256 mismatch: expected {LOCKED_LABELS_PERFORMED_SHA256}, got {lbl_sha}"
+            )
+
+        total_frames = int(shards_index["total_student_frames"])
+        vqt_path = shards_dir / shards_index["student_files"]["hybrid_asym_vqt"]
+        features_buf = np.frombuffer(vqt_path.read_bytes(), dtype="<f2").reshape(total_frames, NUM_CQT_BINS).copy()
+        labels_buf = np.frombuffer(lbl_path.read_bytes(), dtype="<i2").reshape(total_frames, 5).copy()
+        features_buf.setflags(write=False)
+        labels_buf.setflags(write=False)
+        shared_buf = {
+            "shards_index": shards_index,
+            "labels_sha256": lbl_sha,
+            "features": features_buf,
+            "labels": labels_buf,
+        }
+
+        priors_p2 = estimate_guitarset_train_priors(
+            shards_index=shards_index,
+            labels_array=labels_buf,
+            split_manifest=manifest_obj,
+            fold_id="fold_00",
+            protocol="P2_LPO",
+        )
+
+        p2_test_ds = FretCraftShardDataset(
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            split_manifest=manifest_obj,
+            norm_stats=norm_obj,
+            window_name="hybrid_asym_vqt",
+            protocol="P2_LPO",
+            fold_id="fold_00",
+            split="test",
+            window_len=32,
+            lookahead=2,
+            include_synth=False,
+            include_guitar_techs_masked=False,
+            augment=False,
+            preload_ram=True,
+            synthetic_dry_run=synthetic_dry_run,
+            shared_buffers=shared_buf,
+        )
+        p3_test_ds = None
+        if manifest_obj.get("protocols", {}).get("P3_ZeroShot", {}).get("isolated_guitar_chords"):
+            p3_test_ds = FretCraftShardDataset(
+                shards_dir=shards_dir,
+                labels_dir=labels_dir,
+                split_manifest=manifest_obj,
+                norm_stats=norm_obj,
+                window_name="hybrid_asym_vqt",
+                protocol="P3_ZeroShot",
+                fold_id="p3",
+                split="test",
+                window_len=32,
+                lookahead=2,
+                include_synth=False,
+                include_guitar_techs_masked=False,
+                augment=False,
+                preload_ram=True,
+                synthetic_dry_run=synthetic_dry_run,
+                norm_override=(p2_test_ds.norm_mean, p2_test_ds.norm_std),
+                shared_buffers=shared_buf,
+            )
+
+        p2_norm_dict = (
+            norm_obj.get("P2_LPO", {}).get("fold_00", {}).get("windows", {}).get("hybrid_asym_vqt")
+            or {
+                "mean": p2_test_ds.norm_mean.tolist(),
+                "std": p2_test_ds.norm_std.tolist(),
+            }
+        )
+
+        track_specs = [
+            {
+                "track": "B",
+                "license": "MIT",
+                "source_prefix": "phase04b3_trackb_vqt/p2_lpo_fold_00",
+                "public_repo": "Jamaludinnnnm/fretcraft-onnx",
+            },
+            {
+                "track": "A",
+                "license": "CC-BY-NC-SA-4.0",
+                "source_prefix": "phase04b5_tracka_kd_t1/p2_lpo_fold_00",
+                "public_repo": "Jamaludinnnnm/fretcraft-onnx-track-a-research",
+            },
+        ]
+
+        tracks_out: dict[str, Any] = {}
+        bench_rows: list[dict[str, Any]] = []
+        git_commit_p = bundle_dir / "git_commit.txt"
+        git_commit = git_commit_p.read_text(encoding="utf-8").strip() if git_commit_p.exists() else "unknown"
+
+        for spec in track_specs:
+            tr = spec["track"]
+            src_prefix = spec["source_prefix"]
+            pub_repo = spec["public_repo"]
+            tr_dir = active_work / f"track_{tr.lower()}"
+            ckpt_dir = tr_dir / "ckpt"
+            onnx_dir = tr_dir / "onnx"
+            cdn_dir = tr_dir / "cdn"
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            onnx_dir.mkdir(parents=True, exist_ok=True)
+
+            if local_ckpt_sources and tr in local_ckpt_sources:
+                src_local = Path(local_ckpt_sources[tr])
+                ckpt_file = src_local / "best_ckpt.safetensors"
+                audit_file = src_local / "audit_report.json"
+            else:
+                from huggingface_hub import hf_hub_download
+
+                tok = os.environ.get("HF_TOKEN", "").strip() or None
+                ckpt_file = Path(
+                    hf_hub_download(
+                        repo_id=HF_CHECKPOINT_REPO,
+                        filename=f"{src_prefix}/best_ckpt.safetensors",
+                        token=tok,
+                        local_dir=str(ckpt_dir),
+                    )
+                )
+                audit_file = Path(
+                    hf_hub_download(
+                        repo_id=HF_CHECKPOINT_REPO,
+                        filename=f"{src_prefix}/audit_report.json",
+                        token=tok,
+                        local_dir=str(ckpt_dir),
+                    )
+                )
+
+            print(f"[Stage 05 | Track {tr}] Loaded ckpt from {src_prefix} -> exporting FP32/FP16/MatMul-INT8...", flush=True)
+            pt_model, temps = load_checkpoint_for_export(ckpt_file, audit_file if audit_file.exists() else None, lookahead=2)
+            fp32_p = export_fp32_onnx(pt_model, onnx_dir / "fretnet-fp32.onnx", window_len=32, opset=17)
+            fp16_p = convert_onnx_fp32_to_fp16_weights(fp32_p, onnx_dir / "fretnet-fp16.onnx")
+            int8_p = quantize_onnx_matmul_only_int8(fp32_p, onnx_dir / "fretnet-int8.onnx")
+
+            onnx_paths = {"fp32": fp32_p, "fp16": fp16_p, "int8": int8_p}
+            parity = evaluate_onnx_vs_pytorch_parity(
+                pytorch_model=pt_model,
+                onnx_paths=onnx_paths,
+                p2_test_ds=p2_test_ds,
+                p3_test_ds=p3_test_ds,
+                priors_p2=priors_p2,
+                split_manifest=manifest_obj,
+                batch_size=int(batch_size),
+            )
+            print(
+                f"[Stage 05 | Track {tr}] INT8 size={parity['parity_vs_pytorch']['int8']['onnx_audit']['size_mb']:.3f}MB "
+                f"| state133_agr={parity['parity_vs_pytorch']['int8']['top1_agreement']['state_133']*100:.2f}% "
+                f"| max_dMaj={parity['parity_vs_pytorch']['int8']['delta_majmin_pp']['max_delta_pp']:.3f}pp "
+                f"| gates={parity['parity_vs_pytorch']['int8']['gates']['all_gates_passed']}",
+                flush=True,
+            )
+
+            cdn_manifest = build_cdn_bundle_dir(
+                cdn_dir=cdn_dir,
+                track=tr,
+                repo_id=pub_repo,
+                source_ckpt_prefix=src_prefix,
+                onnx_paths=onnx_paths,
+                chord_vocab_path=vocab_p,
+                norm_stats_p2_hybrid_vqt=p2_norm_dict,
+                priors_p2=priors_p2,
+                calibrated_temps=temps,
+                parity_report=parity,
+                benchmark_meta={"exported_at_stage": "05_EXPORT_ONNX_AND_PARITY", "git_commit": git_commit},
+            )
+
+            hf_rel: dict[str, Any] = {"uploaded": False, "repo_id": pub_repo, "commit_sha": None}
+            if upload_to_hf:
+                hf_rel = upload_cdn_bundle_to_hf(
+                    cdn_dir=cdn_dir,
+                    repo_id=pub_repo,
+                    commit_message=f"Release FretCraft-Net Tiny Track {tr} ONNX (Stage 05, commit {git_commit[:7]})",
+                )
+                hf_rel["uploaded"] = True
+                print(f"[Stage 05 | Track {tr}] Uploaded public CDN {pub_repo} @ {hf_rel['commit_sha']}", flush=True)
+
+            tracks_out[tr] = {
+                "track": tr,
+                "license": spec["license"],
+                "public_repo": pub_repo,
+                "source_ckpt_prefix": src_prefix,
+                "calibrated_temperatures": temps,
+                "models": cdn_manifest["models"],
+                "parity": parity,
+                "hf_release": hf_rel,
+            }
+
+            pt_var = parity["variants"]["pytorch_fp32"]
+            bench_rows.append(
+                {
+                    "track": tr,
+                    "license": spec["license"],
+                    "variant": "pytorch_fp32",
+                    "file": "best_ckpt.safetensors",
+                    "size_mb": round(ckpt_file.stat().st_size / (1024.0 * 1024.0), 4),
+                    "sha256": _sha256_file(ckpt_file),
+                    "top1_root": 1.0,
+                    "top1_quality": 1.0,
+                    "top1_bass": 1.0,
+                    "top1_state133": 1.0,
+                    "max_abs_diff": 0.0,
+                    "mean_cosine_quality": 1.0,
+                    "p2_comp_hsmm_majmin": round(float(pt_var["p2"]["mode_b_hsmm"]["comp"].get("majmin", 0.0)), 6),
+                    "p2_comp_lv2_majmin": round(float(pt_var["p2"]["live_lv2"]["comp"].get("majmin", 0.0)), 6),
+                    "p3_hsmm_majmin": round(float(pt_var["p3"].get("mode_b_hsmm", {}).get("majmin", 0.0)), 6),
+                    "max_delta_majmin_pp": 0.0,
+                    "all_gates_passed": True,
+                    "hf_commit_sha": hf_rel.get("commit_sha") or "",
+                }
+            )
+            for vk in ("fp32", "fp16", "int8"):
+                pv = parity["parity_vs_pytorch"][vk]
+                vv = parity["variants"][vk]
+                bench_rows.append(
+                    {
+                        "track": tr,
+                        "license": spec["license"],
+                        "variant": vk,
+                        "file": pv["onnx_audit"]["file"],
+                        "size_mb": pv["onnx_audit"]["size_mb"],
+                        "sha256": pv["onnx_audit"]["sha256"],
+                        "top1_root": pv["top1_agreement"]["root"],
+                        "top1_quality": pv["top1_agreement"]["quality"],
+                        "top1_bass": pv["top1_agreement"]["bass"],
+                        "top1_state133": pv["top1_agreement"]["state_133"],
+                        "max_abs_diff": pv["logit_diff"]["max_abs_diff"],
+                        "mean_cosine_quality": pv["logit_diff"]["mean_cosine_similarity_quality"],
+                        "p2_comp_hsmm_majmin": round(float(vv["p2"]["mode_b_hsmm"]["comp"].get("majmin", 0.0)), 6),
+                        "p2_comp_lv2_majmin": round(float(vv["p2"]["live_lv2"]["comp"].get("majmin", 0.0)), 6),
+                        "p3_hsmm_majmin": round(float(vv["p3"].get("mode_b_hsmm", {}).get("majmin", 0.0)), 6),
+                        "max_delta_majmin_pp": pv["delta_majmin_pp"]["max_delta_pp"],
+                        "all_gates_passed": pv["gates"]["all_gates_passed"],
+                        "hf_commit_sha": hf_rel.get("commit_sha") or "",
+                    }
+                )
+
+        all_ok = all(
+            tracks_out[tr]["parity"]["parity_vs_pytorch"][vk]["gates"]["all_gates_passed"]
+            for tr in ("B", "A")
+            for vk in ("fp32", "fp16", "int8")
+        )
+        wall_sec = round(float(time.monotonic() - t0), 2)
+        report = {
+            "schema_version": "1.2.0",
+            "stage": "05_EXPORT_ONNX_AND_PARITY",
+            "git_commit": git_commit,
+            "hardware": {
+                "device_used": "cpu",
+                "cuda_available": cuda_avail,
+                "cuda_device_count": n_gpus,
+            },
+            "hf_guard": hf_guard_info,
+            "labels_sha256": lbl_sha,
+            "wall_sec_total": wall_sec,
+            "all_gates_passed": all_ok,
+            "tracks": tracks_out,
+        }
+        (out_dir / "phase05_onnx_parity_report.json").write_text(
+            json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
+        if bench_rows:
+            cols = list(bench_rows[0].keys())
+            with (out_dir / "phase05_onnx_benchmark.csv").open("w", newline="", encoding="utf-8") as fh:
+                wr = csv.DictWriter(fh, fieldnames=cols)
+                wr.writeheader()
+                wr.writerows(bench_rows)
+
+        print(json.dumps({"stage": "05_EXPORT_ONNX_AND_PARITY", "wall_sec": wall_sec, "all_gates_passed": all_ok}, indent=2), flush=True)
+        return report
+    finally:
+        shutil.rmtree(active_work, ignore_errors=True)
+        shutil.rmtree(Path(tempfile.gettempdir()) / "fretcraft_work", ignore_errors=True)
+
+
 def window_group_delay_ms(window_name: str) -> float:
     """Returns exact theoretical Rust causal group delay in milliseconds at 22,050 Hz."""
     if window_name not in CAUSAL_GROUP_DELAY_SAMPLES:
@@ -2535,7 +2873,7 @@ def main() -> None:
         return
 
     hf_guard_info = require_hf_token_write_guard(HF_CHECKPOINT_REPO, args.out_dir)
-    ensure_gpu_runtime_deps(args.bundle_dir)
+    ensure_gpu_runtime_deps(args.bundle_dir, require_onnx=(mode_u == "05_EXPORT_ONNX_AND_PARITY"))
 
     shards_dir = find_mounted_dir("shards_index.json", "student_asym_dual_hann_fp16.bin")
     labels_dir = find_labels_dir()
@@ -2586,6 +2924,15 @@ def main() -> None:
         return
     if mode_u == "04B5_TRACKA_KD_T1_SPRINT":
         run_04b5_tracka_kd_t1_sprint(
+            bundle_dir=args.bundle_dir,
+            shards_dir=shards_dir,
+            labels_dir=labels_dir,
+            out_dir=args.out_dir,
+            hf_guard_info=hf_guard_info,
+        )
+        return
+    if mode_u == "05_EXPORT_ONNX_AND_PARITY":
+        run_05_export_onnx_and_parity(
             bundle_dir=args.bundle_dir,
             shards_dir=shards_dir,
             labels_dir=labels_dir,

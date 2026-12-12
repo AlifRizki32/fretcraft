@@ -155,13 +155,13 @@ def check_4_cloud_container_hazards() -> None:
     bare_stems = {
         "audit_gate", "decoder_priors", "shard_dataset", "fretcraft_net",
         "kd_loss", "trainer", "dispatch_gpu", "pcp_baseline",
-        "synth_cleanroom", "btc_teacher", "generate_paper_figures",
+        "synth_cleanroom", "btc_teacher", "generate_paper_figures", "export_onnx",
     }
     runtime_files = [
         ROOT / "train" / "kaggle" / "dispatch_gpu.py",
         ROOT / "train" / "trainer.py",
     ]
-    for sub in ("data", "models", "distill", "eval"):
+    for sub in ("data", "models", "distill", "eval", "export"):
         sub_dir = ROOT / "train" / sub
         if sub_dir.exists():
             runtime_files.extend(
@@ -503,7 +503,63 @@ def check_5_two_subprocess_e2e_simulation() -> None:
             raise RuntimeError(f"Unexpected 04B5 artifacts: got {act_4b5}, expected {exp_4b5}")
         if any(out_4b5.rglob("*.safetensors")) or any(out_4b5.rglob("*.pt")) or any(out_4b5.rglob("*.npy")):
             raise RuntimeError("Found prohibited model weights/npy inside 04B5 /kaggle/working simulation output!")
-    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A..04B5) completed cleanly (0 weights leaked).")
+
+        # Also validate 05_EXPORT_ONNX_AND_PARITY (CPU-safe) in a FRESH isolated child subprocess
+        b05 = _build_synthetic_04b4_bundle(tp / "b05_sim", frames_per_clip=48)
+        (b05["bundle_dir"] / "shared" / "chord_vocab.json").write_bytes((ROOT / "shared" / "chord_vocab.json").read_bytes())
+        ckpt_b05: dict[str, str] = {}
+        from train.models.fretcraft_net import FretCraftNetTiny
+        from train.trainer import save_checkpoint_safetensors
+
+        for tr in ("B", "A"):
+            ckd = tp / f"ckpt05_{tr}"
+            m05 = FretCraftNetTiny(lookahead=2)
+            save_checkpoint_safetensors(m05, {"run_id": "p2_lpo_fold_00", "status": "completed"}, ckd, ckpt_name="best_ckpt.safetensors")
+            (ckd / "audit_report.json").write_text('{"final_full_eval":{"calibrated_temperatures":{"root":1.0,"quality":1.0,"bass":1.0,"boundary":1.0}}}', encoding="utf-8")
+            ckpt_b05[tr] = str(ckd)
+
+        out_05 = tp / "kaggle_working_05"
+        work_05 = tp / "work_05"
+        child_script_05 = (
+            "import os, sys; from pathlib import Path\n"
+            "from train.kaggle.dispatch_gpu import run_05_export_onnx_and_parity\n"
+            "assert str(Path(os.environ['PYTHONPATH']) / 'train' / 'export') not in sys.path\n"
+            "rep05 = run_05_export_onnx_and_parity(\n"
+            f"    bundle_dir=Path({str(b05['bundle_dir'])!r}),\n"
+            f"    shards_dir=Path({str(b05['shards_dir'])!r}),\n"
+            f"    labels_dir=Path({str(b05['labels_dir'])!r}),\n"
+            f"    out_dir=Path({str(out_05)!r}),\n"
+            "    hf_guard_info={'blocked': False, 'hf_user': 'dryrun_gate', 'hf_role': 'write'},\n"
+            f"    work_root=Path({str(work_05)!r}),\n"
+            f"    local_ckpt_sources={{'B': Path({ckpt_b05['B']!r}), 'A': Path({ckpt_b05['A']!r})}},\n"
+            "    upload_to_hf=False,\n"
+            "    synthetic_dry_run=True,\n"
+            "    batch_size=32,\n"
+            ")\n"
+            "assert rep05['hardware']['device_used'] == 'cpu'\n"
+            "assert rep05['tracks']['B']['parity']['parity_vs_pytorch']['int8']['onnx_audit']['size_mb'] < 8.0\n"
+            "assert rep05['tracks']['A']['parity']['parity_vs_pytorch']['int8']['onnx_audit']['size_mb'] < 8.0\n"
+        )
+        proc_05 = subprocess.run(
+            [sys.executable, "-c", child_script_05],
+            cwd=str(tp),
+            env=clean_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_05.returncode != 0:
+            raise RuntimeError(
+                f"Isolated clean-PYTHONPATH 05 subprocess failed (rc={proc_05.returncode}):\n"
+                f"STDOUT:\n{proc_05.stdout}\nSTDERR:\n{proc_05.stderr}"
+            )
+        exp_05 = {"phase05_onnx_parity_report.json", "phase05_onnx_benchmark.csv"}
+        act_05 = {p.name for p in out_05.iterdir() if p.is_file()}
+        if act_05 != exp_05:
+            raise RuntimeError(f"Unexpected 05 artifacts: got {act_05}, expected {exp_05}")
+        if any(out_05.rglob("*.onnx")) or any(out_05.rglob("*.safetensors")) or any(out_05.rglob("*.pt")):
+            raise RuntimeError("Found prohibited model weights/onnx inside 05 /kaggle/working simulation output!")
+    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A..04B5 & 05) completed cleanly (0 weights leaked).")
 
 
 def check_6_bundle_dry_run() -> None:
