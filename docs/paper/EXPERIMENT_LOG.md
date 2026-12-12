@@ -286,6 +286,17 @@
     - **`Super Stabil` (`Ultra Stable`, `K=4`)**: **`spurious_changes_per_min = 5,48/min` (`-21,92/min`)**, **`spurious_flip_count = 0`**, `suppressed_flicker_count = 24`, `dsp_ms p50 = 0,60 ms`, `RTF p50 = 0,372×`, `latency_e2e_lv2 = 352,9 ms` (`+52,3 ms`).
 - **Pembaruan Figur & Gerbang**: [`fig7_web_studio_interface.{png,pdf}`](figures/fig7_web_studio_interface.png) dirender ulang menampilkan `C` aktif + status Gate & Stabilitas UI; `web/dist/` lulus audit Cloudflare Pages (`< 25 MiB`, `COOP_COEP=OFF`), `13/13` Stage-2 `LOCKS.json` utuh.
 
+## Tahap 06E — Overhaul Tema UI "Analog Brass & Obsidian" + Fitur Komposisi Nada Akor (`web/`)
+- **Tanggal**: `2026-12-13`
+- **Perubahan Desain & Arsitektur Frontend (*Zero-Retrain*, *0 Perubahan DSP/Model*)**:
+  1. **Sistem Desain Hardware Studio Analog ([`analog-studio.css`](../../web/src/styles/analog-studio.css))**: Menggantikan *Glass-Clay* terang (`#F4F6FB`) dengan latar obsidian/espresso gelap (`#0D0907` / `#130D0A`, garis perunggu `#3A2B1F`), **Brushed Brass Hardware Plates** bergradasi emas hangat (`#F6E2A5 -> #DFBE73 -> #C49B49`) + 4 baut sudut (*corner rivets*), **Recessed Console Bays** (`#16100C`), kontrol segmen gading/espresso (`#F7F3EA` / `#221810`), serif editorial **FretCraft Studio** + *eyebrow* `RUST WASM / ONNX EDGE STUDIO`, 4 ubin trapesium progresi gading miring (*bevelled progression tiles*), **Vinyl / Brass Chord Dial** ([`ChordDial.tsx`](../../web/src/components/ChordDial.tsx)) dengan cincin strobo & *tonearm* metalik, serta papan fret *rosewood* berkawat kuningan ([`FretboardSvg.tsx`](../../web/src/components/FretboardSvg.tsx)) bebas font eksternal (*system font stacks*, offline-safe).
+  2. **Fitur Baru Komposisi Nada Akor ([`chordTheory.ts`](../../web/src/lib/chordTheory.ts), [`ChordCompositionPanel.tsx`](../../web/src/components/ChordCompositionPanel.tsx))**: Parser & generator ejaan nada enharmonis akurat untuk seluruh `12 × 12` kualitas Harte `shared/chord_vocab.json` (`maj, min, 7, maj7, min7, hdim7, dim, aug, sus2, sus4, 5, N`) + akor *slash/inversi* (`C/G`, `D/F#`, `C/D`), lengkap dengan **pemetaan nada aktual + oktaf per senar (`S6..S1`)** tersinkron dengan `5` tuning (`EADGBE`, `Drop-D`, `Eb Standard`, `DADGAD`, `Open G`), DP Profil, dan Smart Auto-Capo (`0..7`), serta tombol rotasi label titik fret (`Nada` ↔ `Jari` ↔ `Interval`). Ekspor `.json` kini menyertakan `formula`, `notes`, `intervals`, dan `.txt` menyertakan kolom `TONES`, sedangkan `.lab` tetap murni format Harte standar.
+- **Verifikasi Penuh Tahap 06E**:
+  - `tsc --noEmit`: `0` error; `vitest run`: **`7` berkas, `25/25` unit test lulus** (termasuk `chordTheory.test.ts` & `exporters.test.ts`).
+  - `pnpm --dir web run build` + `audit_web_dist.py`: **`CLOUDFLARE_DIST_AUDIT=PASS`** (`11` berkas, **`15,25 MiB`** total, berkas terbesar `14,16 MiB < 25 MiB`, `COOP_COEP=OFF`).
+  - **Playwright E2E (`7/7 PASS`, `0` error konsol/halaman, `crossOriginIsolated === false`)**: Skenario File Studio & Live Mic memverifikasi panel Komposisi Nada Akor (`C -> C, E, G`) serta sinkronisasi real-time per-senar (`Drop-D S6 (D)`, `DADGAD S2 (A)`).
+  - **Figur Publikasi [`fig7_web_studio_interface.{png,pdf}`](figures/fig7_web_studio_interface.png)**: Dirender ulang (300 DPI PNG + vektor PDF) menampilkan tema **Analog Brass & Obsidian** pada mode Live Mic (akor `C` aktif + komposisi + gate + fret rosewood) dan File Studio; `13/13` Stage-2 `LOCKS.json` utuh & `0` bobot/audio lokal di Git.
+
 
 
 

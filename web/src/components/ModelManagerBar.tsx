@@ -41,7 +41,7 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
   })();
 
   return (
-    <section className="glass-card-compact model-bar" aria-label={t('model.title')}>
+    <section className="console-bay-compact model-bar" aria-label={t('model.title')}>
       <div className="model-bar-top">
         <div className="model-selectors">
           <div className="track-toggle" role="group" aria-label="Model Track">
@@ -68,7 +68,7 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
           <div className="pill-group" role="group" aria-label={t('model.precision')}>
             <button
               type="button"
-              className={`clay-btn clay-btn-sm ${status.precision === 'int8' ? 'selected' : ''}`}
+              className={`dark-btn ${status.precision === 'int8' ? 'selected' : ''}`}
               onClick={() => onSelectPrecision('int8')}
               disabled={status.loading}
             >
@@ -76,7 +76,7 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
             </button>
             <button
               type="button"
-              className={`clay-btn clay-btn-sm ${status.precision === 'fp16' ? 'selected' : ''}`}
+              className={`dark-btn ${status.precision === 'fp16' ? 'selected' : ''}`}
               onClick={() => onSelectPrecision('fp16')}
               disabled={status.loading}
             >
@@ -104,7 +104,7 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
           <span className="badge badge-neutral mono">{t('model.runtimeBadge')}</span>
           <button
             type="button"
-            className="clay-btn clay-btn-sm"
+            className="dark-btn"
             onClick={onClearCache}
             disabled={status.loading}
           >
@@ -133,7 +133,7 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
       {status.error && (
         <div className="error-banner" role="alert">
           <span>{status.error}</span>
-          <button type="button" className="clay-btn clay-btn-sm" onClick={onRetry}>
+          <button type="button" className="dark-btn" onClick={onRetry}>
             {t('model.retry')}
           </button>
         </div>

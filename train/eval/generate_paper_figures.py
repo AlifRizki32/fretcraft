@@ -1161,12 +1161,12 @@ def generate_fig7(
         }
     )
 
-    fig = plt.figure(figsize=(16.2, 6.8), dpi=300, facecolor="#FFFFFF")
-    gs = fig.add_gridspec(1, 2, wspace=0.07)
+    fig = plt.figure(figsize=(16.6, 7.6), dpi=300, facecolor="#FFFFFF")
+    gs = fig.add_gridspec(1, 2, wspace=0.06)
 
     panels = [
-        (gs[0, 0], img_live, "(a) Mode Live Mic — AudioWorklet, Fixed-Lag Viterbi (L_v=2) & Live Tuner"),
-        (gs[0, 1], img_studio, "(b) Mode File Studio — Factored HSMM, Waveform Timeline & Smart Auto-Capo"),
+        (gs[0, 0], img_live, "(a) Mode Live Mic — Vinyl Chord Dial, Composition & Anti-Noise/Stability"),
+        (gs[0, 1], img_studio, "(b) Mode File Studio — HSMM Progression Tiles, Auto-Capo & Fretboard"),
     ]
     for spec, img, title in panels:
         ax = fig.add_subplot(spec)
@@ -1175,18 +1175,18 @@ def generate_fig7(
         ax.set_yticks([])
         for spine in ax.spines.values():
             spine.set_visible(True)
-            spine.set_edgecolor("#CBD5E8")
-            spine.set_linewidth(1.4)
-        ax.set_title(title, pad=10, fontsize=9.2, fontweight="bold", color="#141B2D")
+            spine.set_edgecolor("#96722E")
+            spine.set_linewidth(1.5)
+        ax.set_title(title, pad=10, fontsize=9.2, fontweight="bold", color="#1A120B")
 
     fig.text(
         0.5,
         0.015,
-        "FretCraft Studio v1.2 — Glass-Clay Light (#F4F6FB) · Bilingual ID/EN · Track B MIT INT8 (1.38 MB, WebCrypto SHA-256) · Dedicated Module Worker (numThreads=1, COOP/COEP OFF)",
+        "FretCraft Studio v1.2 — Analog Brass & Obsidian (#0D0907) · Chord Tone Composition · Bilingual ID/EN · Track B MIT INT8 (1.38 MB, SHA-256) · COOP/COEP OFF",
         ha="center",
         va="bottom",
-        fontsize=8.3,
-        color="#4C5873",
+        fontsize=8.2,
+        color="#4B3513",
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)

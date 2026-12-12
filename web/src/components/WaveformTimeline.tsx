@@ -12,10 +12,10 @@ interface WaveformTimelineProps {
 }
 
 const CHORD_PALETTE = [
-  'rgba(59, 110, 246, 0.22)',
-  'rgba(18, 184, 154, 0.22)',
-  'rgba(108, 92, 231, 0.22)',
-  'rgba(229, 142, 26, 0.20)',
+  'rgba(223, 190, 115, 0.24)',
+  'rgba(44, 212, 146, 0.20)',
+  'rgba(185, 160, 255, 0.20)',
+  'rgba(245, 185, 66, 0.20)',
 ];
 
 export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
@@ -71,8 +71,8 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
             y={0}
             width={Math.max(2, loopX1 - loopX0)}
             height={totalHeight}
-            fill="rgba(18, 184, 154, 0.14)"
-            stroke="rgba(18, 184, 154, 0.7)"
+            fill="rgba(44, 212, 146, 0.14)"
+            stroke="rgba(44, 212, 146, 0.72)"
             strokeWidth={1.5}
             rx={4}
           />
@@ -93,7 +93,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
               width={Math.max(1, barW - 0.8)}
               height={h}
               rx={1}
-              fill={isPlayed ? '#3B6EF6' : '#B4C3DF'}
+              fill={isPlayed ? '#DFBE73' : '#4E3B2B'}
             />
           );
         })}
@@ -107,9 +107,9 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
             const isActive = currentTimeSec >= seg.startSec && currentTimeSec < seg.endSec;
             const bg =
               seg.symbol === 'N'
-                ? 'rgba(148, 163, 196, 0.18)'
+                ? 'rgba(182, 150, 99, 0.14)'
                 : isActive
-                  ? '#3B6EF6'
+                  ? '#DFBE73'
                   : CHORD_PALETTE[i % CHORD_PALETTE.length];
             return (
               <g key={seg.index}>
@@ -128,7 +128,7 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
                     textAnchor="middle"
                     fontSize="11.5"
                     fontWeight="800"
-                    fill={isActive ? '#FFFFFF' : '#141B2D'}
+                    fill={isActive ? '#1A120B' : '#F8F1E1'}
                   >
                     {seg.symbol}
                   </text>
@@ -144,10 +144,10 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
           y1={0}
           x2={playheadX}
           y2={totalHeight}
-          stroke="#E04457"
+          stroke="#EE5D6C"
           strokeWidth={2.2}
         />
-        <circle cx={playheadX} cy={5} r={4.5} fill="#E04457" />
+        <circle cx={playheadX} cy={5} r={4.5} fill="#EE5D6C" />
       </svg>
     </div>
   );

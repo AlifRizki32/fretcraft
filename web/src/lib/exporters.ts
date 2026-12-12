@@ -4,6 +4,7 @@
  */
 
 import { TUNING_META } from './chordMath';
+import { analyzeChordComposition } from './chordTheory';
 import type {
   ModelPrecision,
   StudioAnalysisResult,
@@ -83,27 +84,33 @@ export function buildJsonExport(
         objective: Number(c.objective.toFixed(4)),
       })),
     },
-    segments: result.segments.map((seg) => ({
-      index: seg.index,
-      start_sec: Number(seg.startSec.toFixed(4)),
-      end_sec: Number(seg.endSec.toFixed(4)),
-      duration_frames: seg.durationFrames,
-      state: seg.state,
-      bass: seg.bass,
-      symbol: seg.symbol,
-      harte: seg.harte,
-      voicing: seg.voicing
-        ? {
-            frets: seg.voicing.frets,
-            fingers: seg.voicing.fingers,
-            capo: seg.voicing.capo,
-            barre: seg.voicing.barre,
-            is_open_anchor: seg.voicing.is_open_anchor,
-            span_mm: Number(seg.voicing.span_mm.toFixed(2)),
-            cost_total: Number(seg.voicing.cost_total.toFixed(4)),
-          }
-        : null,
-    })),
+    segments: result.segments.map((seg) => {
+      const comp = analyzeChordComposition(seg.harte, seg.state, seg.bass);
+      return {
+        index: seg.index,
+        start_sec: Number(seg.startSec.toFixed(4)),
+        end_sec: Number(seg.endSec.toFixed(4)),
+        duration_frames: seg.durationFrames,
+        state: seg.state,
+        bass: seg.bass,
+        symbol: seg.symbol,
+        harte: seg.harte,
+        formula: comp.formula,
+        notes: comp.tones.map((t) => t.note),
+        intervals: comp.tones.map((t) => t.interval),
+        voicing: seg.voicing
+          ? {
+              frets: seg.voicing.frets,
+              fingers: seg.voicing.fingers,
+              capo: seg.voicing.capo,
+              barre: seg.voicing.barre,
+              is_open_anchor: seg.voicing.is_open_anchor,
+              span_mm: Number(seg.voicing.span_mm.toFixed(2)),
+              cost_total: Number(seg.voicing.cost_total.toFixed(4)),
+            }
+          : null,
+      };
+    }),
   };
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
@@ -128,16 +135,18 @@ export function buildTxtChordChartExport(
     `Detune Est.  : ${result.meanTuningCents >= 0 ? '+' : ''}${result.meanTuningCents.toFixed(1)} cents`,
     `Model        : Track ${meta.track} (${meta.precision.toUpperCase()}, ${meta.license}) @ ${meta.commitSha.slice(0, 10)}`,
     '--------------------------------------------------------------------',
-    '  TIME RANGE            CHORD       HARTE           FRETS (6->1)',
+    '  TIME RANGE            CHORD       HARTE           TONES            FRETS (6->1)',
     '--------------------------------------------------------------------',
   ];
 
   const rows = result.segments.map((seg) => {
+    const comp = analyzeChordComposition(seg.harte, seg.state, seg.bass);
     const timeCol = `${formatClock(seg.startSec)} - ${formatClock(seg.endSec)}`.padEnd(20, ' ');
     const symCol = seg.symbol.padEnd(11, ' ');
     const harteCol = seg.harte.padEnd(15, ' ');
+    const tonesCol = (comp.isNoChord ? '—' : comp.tones.map((t) => t.note).join(' ')).padEnd(16, ' ');
     const fretsCol = seg.symbol === 'N' ? '—' : formatFretsCompact(seg.voicing);
-    return `  ${timeCol}  ${symCol} ${harteCol} ${fretsCol}`;
+    return `  ${timeCol}  ${symCol} ${harteCol} ${tonesCol} ${fretsCol}`;
   });
 
   return `${[...header, ...rows, '===================================================================='].join('\n')}\n`;

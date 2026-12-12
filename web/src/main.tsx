@@ -1,7 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
-import './styles/glass-clay.css';
+import './styles/analog-studio.css';
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {

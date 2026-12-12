@@ -25,6 +25,8 @@ import type {
   TuningId,
   ViterbiLag,
 } from '../types/fretcraft';
+import { ChordCompositionPanel } from './ChordCompositionPanel';
+import { ChordDial } from './ChordDial';
 import { FretboardSvg } from './FretboardSvg';
 import { LiveTunerBadge } from './LiveTunerBadge';
 import { VuMeter } from './VuMeter';
@@ -85,6 +87,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   }));
   const [calibrating, setCalibrating] = useState(false);
   const [vuState, setVuState] = useState({ dbfs: -120, clipped: false });
+  const [recentChords, setRecentChords] = useState<Array<{ symbol: string; harte: string }>>([]);
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -129,7 +132,6 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     };
   }, [stopMicPipeline]);
 
-  // Apply adaptive room calibration result when worker finishes 2-second ambient capture
   useEffect(() => {
     if (calibrationResult) {
       setNoiseGate((prev) => ({
@@ -140,7 +142,6 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     }
   }, [calibrationResult]);
 
-  // Propagate live tuning / capo / profile / L_v / noise-gate / stability updates smoothly
   useEffect(() => {
     if (micActive) {
       onUpdateLiveConfig({ viterbiLag, tuning, capo, profile, noiseGate, stability });
@@ -169,6 +170,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const startMicPipeline = async () => {
     if (!modelReady) return;
     setMicError(null);
+    setRecentChords([]);
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -212,7 +214,6 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
       });
       workletNodeRef.current = worklet;
 
-      // Silent monitor sink keeps AudioWorklet active without speaker feedback
       const zeroGain = ctx.createGain();
       zeroGain.gain.value = 0;
       source.connect(worklet);
@@ -251,7 +252,6 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const committedSymbol = latestUpdate?.committed?.symbol ?? (micActive ? 'N' : '—');
   const committedHarte = latestUpdate?.committed?.harte ?? 'N';
   const tentativeSymbol = latestUpdate?.tentativeSymbol ?? (micActive ? 'N' : '—');
-  const tentativeHarte = latestUpdate?.tentativeHarte ?? 'N';
 
   useEffect(() => {
     if (micActive && tentativeSymbol !== '—') {
@@ -262,119 +262,169 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   useEffect(() => {
     if (micActive && committedSymbol !== '—') {
       recordDomChordPaint('committed', committedSymbol, viterbiLag);
+      if (committedSymbol !== 'N') {
+        setRecentChords((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.symbol === committedSymbol) return prev;
+          return [...prev.slice(-3), { symbol: committedSymbol, harte: committedHarte }];
+        });
+      }
     }
-  }, [micActive, committedSymbol, viterbiLag]);
+  }, [micActive, committedSymbol, committedHarte, viterbiLag]);
+
   const confidencePct = Math.round((latestUpdate?.tentativeConfidence ?? 0) * 100);
   const top2Symbol = latestUpdate?.top2Symbol ?? '—';
   const top2Pct = Math.round((latestUpdate?.top2Confidence ?? 0) * 100);
   const algoLatencyMs = computeAlgorithmicLatencyMs(viterbiLag);
+  const activeTileIdx = recentChords.length - 1;
+  const activeBass = latestUpdate?.committed?.bass ?? null;
+  const activeState = latestUpdate?.committed?.state ?? null;
 
   return (
-    <section className="glass-card" aria-label={t('live.heroTitle')}>
-      <div className="hero-header">
-        <div>
-          <h2 className="hero-title">{t('live.heroTitle')}</h2>
-          <p className="hero-sub">{t('live.heroSubtitle')}</p>
-        </div>
-
-        <button
-          type="button"
-          className={`clay-btn ${micActive ? 'clay-btn-danger' : 'clay-btn-primary'}`}
-          onClick={micActive ? stopMicPipeline : startMicPipeline}
-          disabled={!modelReady && !micActive}
-          data-testid="live-mic-toggle"
-        >
-          {micActive ? t('live.stopMic') : t('live.startMic')}
-        </button>
-      </div>
-
+    <section className="console-bay" aria-label={t('live.heroTitle')}>
       {micError && (
         <div className="error-banner" role="alert" style={{ marginBottom: 14 }}>
           <span>{micError}</span>
-          <button type="button" className="clay-btn clay-btn-sm" onClick={() => setMicError(null)}>
+          <button type="button" className="dark-btn" onClick={() => setMicError(null)}>
             {t('common.dismiss')}
           </button>
         </div>
       )}
 
-      <div className="live-grid">
-        {/* Left Column: Chords, Confidence, VU, Tuner, Controls */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Committed vs Tentative Chord Cards */}
-          <div className="chord-stage-grid">
-            <div className="chord-display-box chord-committed-box" data-testid="committed-chord-card">
-              <div className="conf-row" style={{ marginBottom: 0 }}>
-                <span className="badge badge-blue">{t('live.committed')}</span>
-                <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                  L_v={viterbiLag} · {algoLatencyMs} {t('common.ms')}
-                </span>
+      <div className="studio-hero-grid">
+        {/* Left Column: Analog Vinyl Chord Dial + Transport + LCD + VU/Tuner */}
+        <div className="dial-column">
+          <ChordDial
+            chordSymbol={committedSymbol}
+            eyebrow="FRETCRAFT · LIVE"
+            subtitle={
+              !micActive
+                ? TUNING_META[tuning].notes.join('-')
+                : `${committedHarte} · L_v=${viterbiLag}`
+            }
+            active={micActive}
+            spinning={Boolean(micActive && committedSymbol !== 'N' && committedSymbol !== '—')}
+            symbolTestId="committed-chord-symbol"
+            cardTestId="committed-chord-card"
+          />
+
+          <div className="transport-console">
+            <div className="transport-round-row">
+              <button
+                type="button"
+                className={`brass-round-btn lg ${micActive ? 'danger' : ''}`}
+                onClick={micActive ? stopMicPipeline : startMicPipeline}
+                disabled={!modelReady && !micActive}
+                title={micActive ? t('live.stopMic') : t('live.startMic')}
+                data-testid="live-mic-toggle"
+              >
+                {micActive ? '■' : '●'}
+              </button>
+
+              <button
+                type="button"
+                className={`brass-round-btn ${calibrating ? 'active-glow' : ''}`}
+                disabled={!micActive || calibrating || !noiseGate.gateEnabled}
+                onClick={handleCalibrateRoomNoise}
+                title={calibrating ? t('live.gateCalibrating') : t('live.gateCalibrate')}
+                data-testid="calibrate-noise-btn"
+              >
+                {calibrating ? '…' : '2s'}
+              </button>
+
+              <span className="badge badge-blue mono">
+                {micActive ? t('live.stopMic') : t('live.startMic')}
+              </span>
+            </div>
+
+            <div className="lcd-readout mono" data-testid="tentative-chord-card">
+              <span>
+                {t('live.tentative')}: <strong data-testid="tentative-chord-symbol">{tentativeSymbol}</strong>
+              </span>
+              <span>
+                {t('live.top2Hint')}: <strong>{top2Symbol}</strong> ({top2Pct}%)
+              </span>
+              <span>
+                {algoLatencyMs} {t('common.ms')}
+              </span>
+            </div>
+
+            <div className="console-bay-compact" style={{ width: '100%' }}>
+              <div className="conf-row">
+                <span className="micro-label-brass">{t('live.confidence')}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {latestUpdate?.soloLikely && micActive && (
+                    <span className="badge badge-amber">{t('live.soloBadge')}</span>
+                  )}
+                  <strong className="mono">{confidencePct}%</strong>
+                </div>
               </div>
-              <div className="chord-big" data-testid="committed-chord-symbol">
-                {committedSymbol === 'N' ? 'N' : committedSymbol}
-              </div>
-              <div className="chord-harte mono">
-                {committedSymbol === 'N' ? t('live.noChord') : committedHarte}
+              <div className="conf-bar-bg">
+                <div className="conf-bar-fill" style={{ width: `${confidencePct}%` }} />
               </div>
             </div>
 
-            <div className="chord-display-box chord-tentative-box" data-testid="tentative-chord-card">
-              <div className="conf-row" style={{ marginBottom: 0 }}>
-                <span className="badge badge-purple">{t('live.tentative')}</span>
-                <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                  {t('live.top2Hint')}: <strong>{top2Symbol}</strong> ({top2Pct}%)
-                </span>
-              </div>
-              <div className="chord-medium" data-testid="tentative-chord-symbol">
-                {tentativeSymbol}
-              </div>
-              <div className="chord-harte mono">
-                {!micActive
-                  ? t('live.waitingSignal')
-                  : tentativeSymbol === 'N'
-                    ? t('live.noChord')
-                    : tentativeHarte}
-              </div>
+            <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <VuMeter
+                dbfs={vuState.dbfs}
+                clipped={vuState.clipped}
+                active={micActive}
+                gateOpen={latestUpdate?.gateOpen ?? false}
+                gateEnabled={noiseGate.gateEnabled}
+              />
+              <LiveTunerBadge
+                cents={latestUpdate?.tuningCents ?? 0}
+                confidence={latestUpdate?.tuningConfidence ?? 0}
+                active={Boolean(micActive && latestUpdate?.tuningActive)}
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: 4 Trapezoidal Tiles + Brushed Brass Composition Plate + Console Controls */}
+        <div className="controls-column">
+          <div className="console-bay-compact">
+            <div className="conf-row" style={{ marginBottom: 8 }}>
+              <span className="micro-label-brass">{t('live.recentTiles')}</span>
+              <span className="mono" style={{ fontSize: '0.72rem', color: 'var(--brass-muted)' }}>
+                {TUNING_META[tuning].notes.join('-')} · Capo {capo}
+              </span>
+            </div>
+            <div className="prog-tiles-grid">
+              {[0, 1, 2, 3].map((idx) => {
+                const entry = recentChords[idx];
+                const isAct = idx === activeTileIdx && activeTileIdx >= 0;
+                return (
+                  <div key={idx} className={`prog-tile-wrap ${isAct ? 'active' : ''}`}>
+                    <div className="prog-tile">{entry ? entry.symbol : '—'}</div>
+                    <span className="prog-tile-caption">
+                      {t('live.stepLabel')} {idx + 1}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
-          {/* Confidence Meter & Solo / Uncertainty Indicator */}
-          <div className="glass-card-compact">
-            <div className="conf-row">
-              <strong>{t('live.confidence')}</strong>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {latestUpdate?.soloLikely && micActive && (
-                  <span className="badge badge-amber">{t('live.soloBadge')}</span>
-                )}
-                <span className="mono">
-                  <strong>{confidencePct}%</strong>
-                </span>
-              </div>
-            </div>
-            <div className="conf-bar-bg">
-              <div className="conf-bar-fill" style={{ width: `${confidencePct}%` }} />
-            </div>
-          </div>
+          {/* Brushed Brass Plate A: Chord Tone Composition & Per-String Mapping */}
+          <ChordCompositionPanel
+            harteOrSymbol={committedSymbol === '—' ? 'N' : committedHarte !== 'N' ? committedHarte : committedSymbol}
+            state={activeState}
+            bass={activeBass}
+            voicing={latestUpdate?.voicing ?? null}
+            tuning={tuning}
+            capo={capo}
+          />
 
-          {/* VU Meter + Live Tuner */}
-          <div className="sub-grid-2">
-            <VuMeter
-              dbfs={vuState.dbfs}
-              clipped={vuState.clipped}
-              active={micActive}
-              gateOpen={latestUpdate?.gateOpen ?? false}
-              gateEnabled={noiseGate.gateEnabled}
-            />
-            <LiveTunerBadge
-              cents={latestUpdate?.tuningCents ?? 0}
-              confidence={latestUpdate?.tuningConfidence ?? 0}
-              active={Boolean(micActive && latestUpdate?.tuningActive)}
-            />
-          </div>
+          {/* Brushed Brass Plate B: Anti-Noise Stack + Smooth Tracking + Tuning / L_v */}
+          <div className="brass-plate" data-testid="noise-gate-panel">
+            <span className="rivet rivet-tl" aria-hidden="true" />
+            <span className="rivet rivet-tr" aria-hidden="true" />
+            <span className="rivet rivet-bl" aria-hidden="true" />
+            <span className="rivet rivet-br" aria-hidden="true" />
 
-          {/* Anti-Noise & Log-HPS Harmonic Gate Panel */}
-          <div className="glass-card-compact" data-testid="noise-gate-panel">
             <div className="gate-panel-header">
-              <strong>{t('live.gateTitle')}</strong>
+              <span className="micro-label-dark">{t('live.gateTitle')}</span>
               <label className="clay-toggle-label">
                 <input
                   type="checkbox"
@@ -392,7 +442,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
               <div className="pill-group" role="group" aria-label="Noise gate presets">
                 <button
                   type="button"
-                  className={`clay-btn clay-btn-sm ${noiseGate.preset === 'quiet' ? 'selected' : ''}`}
+                  className={`ivory-btn ${noiseGate.preset === 'quiet' ? 'selected' : ''}`}
                   onClick={() => handleSelectPreset('quiet')}
                   data-testid="preset-quiet"
                 >
@@ -400,7 +450,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  className={`clay-btn clay-btn-sm ${noiseGate.preset === 'normal' ? 'selected' : ''}`}
+                  className={`ivory-btn ${noiseGate.preset === 'normal' ? 'selected' : ''}`}
                   onClick={() => handleSelectPreset('normal')}
                   data-testid="preset-normal"
                 >
@@ -408,7 +458,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  className={`clay-btn clay-btn-sm ${noiseGate.preset === 'noisy' ? 'selected' : ''}`}
+                  className={`ivory-btn ${noiseGate.preset === 'noisy' ? 'selected' : ''}`}
                   onClick={() => handleSelectPreset('noisy')}
                   data-testid="preset-noisy"
                 >
@@ -416,22 +466,20 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                 </button>
               </div>
 
-              <button
-                type="button"
-                className="clay-btn clay-btn-sm"
-                disabled={!micActive || calibrating || !noiseGate.gateEnabled}
-                onClick={handleCalibrateRoomNoise}
-                data-testid="calibrate-noise-btn"
-              >
-                {calibrating ? t('live.gateCalibrating') : t('live.gateCalibrate')}
-              </button>
+              <span className="mono" style={{ fontSize: '0.74rem', fontWeight: 700, color: '#3F2B11' }}>
+                {t('live.gateNoiseFloor')}:{' '}
+                {(calibrationResult
+                  ? calibrationResult.noiseFloorDb
+                  : (latestUpdate?.noiseFloorDb ?? noiseGate.openDb - 10)
+                ).toFixed(1)}{' '}
+                dBFS · Log-HPS: {(latestUpdate?.harmonicityScore ?? 0).toFixed(2)}
+              </span>
             </div>
 
             <div className="gate-controls-row">
               <div className="control-field">
                 <span className="control-label">
-                  {t('live.gateThreshold')}:{' '}
-                  <span className="mono">{noiseGate.openDb} dBFS</span>
+                  {t('live.gateThreshold')}: {noiseGate.openDb} dBFS
                 </span>
                 <input
                   type="range"
@@ -463,28 +511,15 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                 />
                 <span>{t('live.gateLogHpsToggle')}</span>
               </label>
-
-              <div className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-                {t('live.gateNoiseFloor')}:{' '}
-                <strong>
-                  {calibrationResult
-                    ? `${calibrationResult.noiseFloorDb.toFixed(1)}`
-                    : (latestUpdate?.noiseFloorDb ?? noiseGate.openDb - 10).toFixed(1)}{' '}
-                  dBFS
-                </strong>
-                {' · '}
-                Log-HPS:{' '}
-                <strong>{(latestUpdate?.harmonicityScore ?? 0).toFixed(2)}</strong>
-              </div>
             </div>
 
-            {/* RFC-0007 Smooth Live Chord Tracking Stack */}
+            {/* Smooth Tracking Stack (RFC-0007) */}
             <div className="stability-divider" data-testid="stability-panel">
-              <div className="gate-panel-header" style={{ marginBottom: 8 }}>
+              <div className="gate-panel-header" style={{ marginBottom: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <strong>{t('live.stabilityTitle')}</strong>
+                  <span className="micro-label-dark">{t('live.stabilityTitle')}</span>
                   {micActive && latestUpdate?.transientHoldActive && (
-                    <span className="badge badge-amber" data-testid="transient-hold-badge">
+                    <span className="badge badge-dark-solid" data-testid="transient-hold-badge">
                       {t('live.stabilityHoldActive')}
                     </span>
                   )}
@@ -507,7 +542,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                   <button
                     type="button"
                     disabled={!stability.enabled}
-                    className={`clay-btn clay-btn-sm ${stability.preset === 'responsive' ? 'selected' : ''}`}
+                    className={`ivory-btn ${stability.preset === 'responsive' ? 'selected' : ''}`}
                     onClick={() => handleSelectStabilityPreset('responsive')}
                     data-testid="stability-responsive"
                   >
@@ -516,7 +551,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                   <button
                     type="button"
                     disabled={!stability.enabled}
-                    className={`clay-btn clay-btn-sm ${stability.preset === 'balanced' ? 'selected' : ''}`}
+                    className={`ivory-btn ${stability.preset === 'balanced' ? 'selected' : ''}`}
                     onClick={() => handleSelectStabilityPreset('balanced')}
                     data-testid="stability-balanced"
                   >
@@ -525,7 +560,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                   <button
                     type="button"
                     disabled={!stability.enabled}
-                    className={`clay-btn clay-btn-sm ${stability.preset === 'ultra_stable' ? 'selected' : ''}`}
+                    className={`ivory-btn ${stability.preset === 'ultra_stable' ? 'selected' : ''}`}
                     onClick={() => handleSelectStabilityPreset('ultra_stable')}
                     data-testid="stability-ultra"
                   >
@@ -533,116 +568,115 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                   </button>
                 </div>
 
-                <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                <span className="mono" style={{ fontSize: '0.73rem', fontWeight: 700, color: '#3F2B11' }}>
                   {t('live.stabilitySuppressed')}:{' '}
                   <strong>{latestUpdate?.suppressedFlickerCount ?? 0}</strong>
                 </span>
               </div>
             </div>
-          </div>
 
-          {/* Live Controls: L_v, Tuning, Capo, DP Profile */}
-          <div className="glass-card-compact">
-            <div className="controls-grid" style={{ marginTop: 0 }}>
-              <div className="control-field">
-                <span className="control-label">
-                  {t('live.lagLabel')} ({algoLatencyMs} {t('common.ms')})
-                </span>
-                <div className="pill-group" role="group" aria-label={t('live.lagLabel')}>
-                  {ALLOWED_VITERBI_LAGS.map((lag) => (
-                    <button
-                      key={lag}
-                      type="button"
-                      className={`clay-btn clay-btn-sm ${viterbiLag === lag ? 'selected' : ''}`}
-                      onClick={() => onChangeViterbiLag(lag)}
-                      data-testid={`lag-btn-${lag}`}
-                    >
-                      {lag}
-                    </button>
-                  ))}
+            <div className="stability-divider">
+              <div className="controls-grid" style={{ marginTop: 0 }}>
+                <div className="control-field">
+                  <span className="control-label">
+                    {t('live.lagLabel')} ({algoLatencyMs} {t('common.ms')})
+                  </span>
+                  <div className="pill-group" role="group" aria-label={t('live.lagLabel')}>
+                    {ALLOWED_VITERBI_LAGS.map((lag) => (
+                      <button
+                        key={lag}
+                        type="button"
+                        className={`ivory-btn ${viterbiLag === lag ? 'selected' : ''}`}
+                        onClick={() => onChangeViterbiLag(lag)}
+                        data-testid={`lag-btn-${lag}`}
+                      >
+                        {lag}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
 
-              <div className="control-field">
-                <label className="control-label" htmlFor="live-tuning-select">
-                  {t('live.tuningLabel')}
-                </label>
-                <select
-                  id="live-tuning-select"
-                  className="clay-select"
-                  value={tuning}
-                  onChange={(e) => setTuning(e.target.value as TuningId)}
-                >
-                  {(Object.keys(TUNING_META) as TuningId[]).map((tid) => (
-                    <option key={tid} value={tid}>
-                      {TUNING_META[tid].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                <div className="control-field">
+                  <label className="control-label" htmlFor="live-tuning-select">
+                    {t('live.tuningLabel')}
+                  </label>
+                  <select
+                    id="live-tuning-select"
+                    className="clay-select"
+                    value={tuning}
+                    onChange={(e) => setTuning(e.target.value as TuningId)}
+                  >
+                    {(Object.keys(TUNING_META) as TuningId[]).map((tid) => (
+                      <option key={tid} value={tid}>
+                        {TUNING_META[tid].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-              <div className="control-field">
-                <label className="control-label" htmlFor="live-profile-select">
-                  {t('live.profileLabel')}
-                </label>
-                <select
-                  id="live-profile-select"
-                  className="clay-select"
-                  value={profile}
-                  onChange={(e) => setProfile(e.target.value as OptimizationProfileId)}
-                >
-                  <option value="beginner">{t('studio.profileBeginner')}</option>
-                  <option value="intermediate_advanced">{t('studio.profileAdvanced')}</option>
-                </select>
-              </div>
+                <div className="control-field">
+                  <label className="control-label" htmlFor="live-profile-select">
+                    {t('live.profileLabel')}
+                  </label>
+                  <select
+                    id="live-profile-select"
+                    className="clay-select"
+                    value={profile}
+                    onChange={(e) => setProfile(e.target.value as OptimizationProfileId)}
+                  >
+                    <option value="beginner">{t('studio.profileBeginner')}</option>
+                    <option value="intermediate_advanced">{t('studio.profileAdvanced')}</option>
+                  </select>
+                </div>
 
-              <div className="control-field">
-                <label className="control-label" htmlFor="live-capo-select">
-                  {t('live.capoLabel')}
-                </label>
-                <select
-                  id="live-capo-select"
-                  className="clay-select"
-                  value={capo}
-                  onChange={(e) => setCapo(Number(e.target.value))}
-                >
-                  {Array.from({ length: 8 }, (_, c) => (
-                    <option key={c} value={c}>
-                      {c === 0 ? t('common.capoNone') : `${t('common.fret')} ${c}`}
-                    </option>
-                  ))}
-                </select>
+                <div className="control-field">
+                  <label className="control-label" htmlFor="live-capo-select">
+                    {t('live.capoLabel')}
+                  </label>
+                  <select
+                    id="live-capo-select"
+                    className="clay-select"
+                    value={capo}
+                    onChange={(e) => setCapo(Number(e.target.value))}
+                  >
+                    {Array.from({ length: 8 }, (_, c) => (
+                      <option key={c} value={c}>
+                        {c === 0 ? t('common.capoNone') : `${t('common.fret')} ${c}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </div>
           </div>
-
-          {/* Real-Time Worker Telemetry Strip */}
-          <div className="telemetry-strip mono" data-testid="live-telemetry-strip">
-            <span>
-              <strong>{t('live.telemetryTitle')}:</strong>
-            </span>
-            <span>RTF: {(latestUpdate?.rtf ?? 0).toFixed(3)}x</span>
-            <span>DSP: {(latestUpdate?.dspMs ?? 0).toFixed(2)} ms</span>
-            <span>ONNX: {(latestUpdate?.inferMs ?? 0).toFixed(2)} ms</span>
-            <span>Queue: {latestUpdate?.queueDepth ?? 0}</span>
-            <span>Algo Latency: {algoLatencyMs} ms</span>
-          </div>
-
-          {!micActive && (
-            <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              {t('live.micPermissionHint')}
-            </p>
-          )}
         </div>
+      </div>
 
-        {/* Right Column: Real-Time Ergonomic Fretboard SVG */}
-        <div className="glass-card-compact">
+      {/* Bottom Recessed Console Dock: Rosewood Fretboard + Worker Telemetry */}
+      <div className="console-bay-compact" style={{ marginTop: 16 }}>
+        <div className="bottom-dock-grid">
           <FretboardSvg
             voicing={latestUpdate?.voicing ?? null}
             chordSymbol={committedSymbol === '—' ? tentativeSymbol : committedSymbol}
+            harteLabel={committedHarte}
             tuning={tuning}
             capo={capo}
           />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="telemetry-strip mono" data-testid="live-telemetry-strip">
+              <span>
+                <strong>{t('live.telemetryTitle')}:</strong>
+              </span>
+              <span>RTF: {(latestUpdate?.rtf ?? 0).toFixed(3)}x</span>
+              <span>DSP: {(latestUpdate?.dspMs ?? 0).toFixed(2)} ms</span>
+              <span>ONNX: {(latestUpdate?.inferMs ?? 0).toFixed(2)} ms</span>
+              <span>Queue: {latestUpdate?.queueDepth ?? 0}</span>
+              <span>Algo Latency: {algoLatencyMs} ms</span>
+            </div>
+            <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--brass-muted)' }}>
+              {t('live.micPermissionHint')}
+            </p>
+          </div>
         </div>
       </div>
     </section>

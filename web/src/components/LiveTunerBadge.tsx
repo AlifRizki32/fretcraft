@@ -18,9 +18,9 @@ export const LiveTunerBadge: React.FC<LiveTunerBadgeProps> = ({
   const inTune = Math.abs(clampedCents) <= 6;
 
   return (
-    <div className="glass-card-compact">
+    <div className="console-bay-compact">
       <div className="conf-row">
-        <strong>{t('live.tunerTitle')}</strong>
+        <span className="micro-label-brass">{t('live.tunerTitle')}</span>
         <span className={`badge ${active ? (inTune ? 'badge-teal' : 'badge-amber') : 'badge-neutral'}`}>
           {active ? t('live.tunerActive') : t('live.tunerHold')}
         </span>
@@ -32,12 +32,15 @@ export const LiveTunerBadge: React.FC<LiveTunerBadgeProps> = ({
       </div>
 
       <div className="conf-row" style={{ marginBottom: 0 }}>
-        <span className="mono">-50¢</span>
-        <strong className="mono" style={{ color: inTune ? '#0B7A66' : 'var(--text-primary)' }}>
+        <span className="mono" style={{ color: 'var(--brass-muted)' }}>-50¢</span>
+        <strong
+          className="mono"
+          style={{ color: inTune ? 'var(--accent-emerald)' : 'var(--ivory)' }}
+        >
           {clampedCents >= 0 ? '+' : ''}
           {clampedCents.toFixed(1)} {t('common.cents')} (|z|={confidence.toFixed(2)})
         </strong>
-        <span className="mono">+50¢</span>
+        <span className="mono" style={{ color: 'var(--brass-muted)' }}>+50¢</span>
       </div>
     </div>
   );

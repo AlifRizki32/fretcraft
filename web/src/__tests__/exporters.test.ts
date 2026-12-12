@@ -123,17 +123,21 @@ describe('exporters — .lab, .json, .txt', () => {
     expect(parsed.guitar.capo_objectives).toHaveLength(8);
     expect(parsed.segments).toHaveLength(3);
     expect(parsed.segments[1].harte).toBe('D:maj/3');
+    expect(parsed.segments[1].notes).toEqual(['D', 'F#', 'A']);
+    expect(parsed.segments[1].intervals).toEqual(['R', '3', '5']);
     expect(parsed.segments[1].voicing.frets).toEqual([2, 0, 0, 2, 3, 2]);
     expect(parsed.segments[2].voicing).toBeNull();
   });
 
-  it('generates readable .txt guitar chord chart with fret shapes and capo info', () => {
+  it('generates readable .txt guitar chord chart with fret shapes, tones, and capo info', () => {
     const txt = buildTxtChordChartExport(MOCK_RESULT, MOCK_META);
     expect(txt).toContain('FretCraft Studio v1.2');
     expect(txt).toContain('Capo         : Fret 2 (Auto-Capo Best: Fret 2)');
     expect(txt).toContain('C:maj');
+    expect(txt).toContain('C E G');
     expect(txt).toContain('x-3-2-0-1-0');
     expect(txt).toContain('D/F#');
+    expect(txt).toContain('D F# A');
     expect(txt).toContain('2-0-0-2-3-2');
   });
 

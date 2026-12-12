@@ -11,62 +11,73 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({ mode, onNavigate, modelStatus }) => {
   const { locale, toggleLocale, t } = useI18n();
 
+  const statusText = modelStatus.error
+    ? t('app.aiError')
+    : modelStatus.ready
+      ? t('app.aiReady')
+      : t('app.aiLoading');
+
+  const dotClass = modelStatus.error ? 'error' : modelStatus.ready ? '' : 'loading';
+
   return (
-    <header className="glass-card-compact navbar">
+    <header className="studio-navbar">
       <button
         type="button"
-        className="brand-group"
+        className="brand-lockup"
         onClick={() => onNavigate('live')}
         aria-label={t('app.brand')}
       >
-        <img src="/favicon.svg" alt="FretCraft" className="brand-logo" />
-        <div>
-          <h1 className="brand-title">{t('app.brand')}</h1>
-          <p className="brand-sub">{t('app.tagline')}</p>
+        <span className="brand-eyebrow">{t('app.eyebrow')}</span>
+        <div className="brand-title-row">
+          <img src="/favicon.svg" alt="FretCraft" className="brand-logo" />
+          <h1 className="brand-serif-title">{t('app.brand')}</h1>
         </div>
       </button>
 
-      <nav className="nav-tabs" aria-label="Primary Navigation">
+      <nav className="navbar-pills" aria-label="Primary Navigation">
         <button
           type="button"
-          className={`nav-tab ${mode === 'live' ? 'active' : ''}`}
+          className={`console-pill-btn ${mode === 'live' ? 'active' : ''}`}
           onClick={() => onNavigate('live')}
           data-testid="nav-tab-live"
         >
           {t('nav.live')}
         </button>
+
         <button
           type="button"
-          className={`nav-tab ${mode === 'studio' ? 'active' : ''}`}
+          className={`console-pill-btn ${mode === 'studio' ? 'active' : ''}`}
           onClick={() => onNavigate('studio')}
           data-testid="nav-tab-studio"
         >
           {t('nav.studio')}
         </button>
+
+        <span className="ai-status-pill" title={modelStatus.repoId}>
+          <span className={`status-dot ${dotClass}`} aria-hidden="true" />
+          <span>{statusText}</span>
+        </span>
+
         <button
           type="button"
-          className={`nav-tab ${mode === 'credits' ? 'active' : ''}`}
+          className="locale-coin-btn"
+          onClick={toggleLocale}
+          title={locale === 'id' ? 'Switch to English' : 'Ganti ke Bahasa Indonesia'}
+          data-testid="locale-toggle"
+        >
+          <span className={`locale-coin-item ${locale === 'id' ? 'active' : ''}`}>ID</span>
+          <span className={`locale-coin-item ${locale === 'en' ? 'active' : ''}`}>EN</span>
+        </button>
+
+        <button
+          type="button"
+          className={`console-pill-btn ${mode === 'credits' ? 'active' : ''}`}
           onClick={() => onNavigate('credits')}
           data-testid="nav-tab-credits"
         >
           {t('nav.credits')}
         </button>
       </nav>
-
-      <div className="nav-actions">
-        <span className={`badge ${modelStatus.btcFree ? 'badge-teal' : 'badge-purple'}`}>
-          {modelStatus.track === 'B' ? 'Track B · MIT' : 'Track A · CC BY-NC-SA'}
-        </span>
-        <button
-          type="button"
-          className="clay-btn clay-btn-sm"
-          onClick={toggleLocale}
-          title={locale === 'id' ? 'Switch to English' : 'Ganti ke Bahasa Indonesia'}
-          data-testid="locale-toggle"
-        >
-          {locale.toUpperCase()} → {t('nav.langToggle')}
-        </button>
-      </div>
     </header>
   );
 };

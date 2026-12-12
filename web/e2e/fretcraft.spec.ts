@@ -360,8 +360,12 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
     // Wait until Factored HSMM + Voicing finishes and export buttons appear
     await expect(page.getByTestId('studio-export-lab')).toBeVisible({ timeout: 90_000 });
 
-    // Verify SVG fretboard rendered and chord segments detected
+    // Verify SVG fretboard rendered, chord segments detected, and Chord Tone Composition panel populated
     await expect(page.locator('svg[aria-label*="fretboard diagram"]')).toBeVisible();
+    await expect(page.getByTestId('chord-composition-panel')).toBeVisible();
+    await expect(page.getByTestId('composition-tones')).toContainText('C');
+    await expect(page.getByTestId('composition-tones')).toContainText('E');
+    await expect(page.getByTestId('composition-tones')).toContainText('G');
     const segCount = await page.locator('.segment-chip').count();
     expect(segCount).toBeGreaterThanOrEqual(3);
 
@@ -382,19 +386,21 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
         fs.mkdirSync(fig7Dir, { recursive: true });
         await hiPage.screenshot({
           path: path.join(fig7Dir, 'fig7_studio.png'),
-          fullPage: false,
+          fullPage: true,
         });
       } finally {
         await hiDpiCtx.close();
       }
     }
 
-    // Switch tunings: EADGBE -> Drop-D -> DADGAD
+    // Switch tunings: EADGBE -> Drop-D -> DADGAD (verify fretboard & composition strings update)
     const tuningSelect = page.locator('#studio-tuning-select');
     await tuningSelect.selectOption('drop_d');
     await expect(page.locator('.fretboard-card')).toContainText('D-A-D-G-B-e');
+    await expect(page.getByTestId('composition-strings')).toContainText('S6 (D)');
     await tuningSelect.selectOption('dadgad');
     await expect(page.locator('.fretboard-card')).toContainText('D-A-D-G-A-d');
+    await expect(page.getByTestId('composition-strings')).toContainText('S2 (A)');
     await tuningSelect.selectOption('eadgbe');
 
     // Switch DP profile: Beginner -> Intermediate/Advanced
@@ -430,6 +436,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
     expect(jsonDl.suggestedFilename()).toMatch(/\.json$/);
     expect(jsonParsed.schema).toBe('fretcraft.studio.export.v1.2');
     expect(jsonParsed.segments.length).toBe(segCount);
+    const firstMusicSeg = jsonParsed.segments.find((s: { symbol: string }) => s.symbol === 'C');
+    expect(firstMusicSeg?.notes).toEqual(['C', 'E', 'G']);
 
     const [txtDl] = await Promise.all([
       page.waitForEvent('download'),
@@ -484,7 +492,12 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
 
       // Phase A: Default L_v = 2 (measures Tentative + Committed L_v = 2 + steady-state RTF)
       await page.getByTestId('live-mic-toggle').click();
-      await page.waitForTimeout(10_200);
+      await expect(page.getByTestId('committed-chord-symbol')).toHaveText(/^(C|G|Am|F)$/, {
+        timeout: 15_000,
+      });
+      await expect(page.getByTestId('chord-composition-panel')).toBeVisible();
+      await expect(page.getByTestId('composition-tones')).toContainText(/[A-G]/);
+      await page.waitForTimeout(8_800);
       const snapLv2 = await readTelemetry(page);
 
       // Phase B: Switch to L_v = 1 and collect another full ~9.5s cycle
@@ -511,11 +524,13 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
           await expect(hiPage.getByTestId('committed-chord-symbol')).toHaveText(/^(C|G|Am|F)$/, {
             timeout: 15_000,
           });
-          await hiPage.waitForTimeout(220);
+          await expect(hiPage.getByTestId('composition-tones')).toContainText(/[A-G]/, {
+            timeout: 5_000,
+          });
           fs.mkdirSync(fig7Dir, { recursive: true });
           await hiPage.screenshot({
             path: path.join(fig7Dir, 'fig7_live_mic.png'),
-            fullPage: false,
+            fullPage: true,
           });
           await hiPage.getByTestId('live-mic-toggle').click();
         } finally {

@@ -104,7 +104,7 @@ const LIBRARY_CREDITS = [
     name: 'React, Vite & wasm-bindgen',
     license: 'MIT / Apache-2.0',
     track: 'Web Frontend',
-    notes: 'Zero-server Glass-Clay Studio SPA compiled cleanly for Cloudflare Pages (< 25 MiB per file).',
+    notes: 'Zero-server Analog Brass & Obsidian Studio SPA compiled cleanly for Cloudflare Pages (< 25 MiB per file).',
   },
 ];
 
@@ -112,46 +112,46 @@ export const CreditsView: React.FC<CreditsViewProps> = ({ onBack }) => {
   const { t } = useI18n();
 
   return (
-    <section className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <div className="hero-header" style={{ marginBottom: 0 }}>
+    <section className="console-bay" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="model-bar-top" style={{ marginBottom: 0 }}>
         <div>
-          <h2 className="hero-title">{t('credits.title')}</h2>
-          <p className="hero-sub">{t('credits.subtitle')}</p>
+          <h2 className="brand-serif-title" style={{ fontSize: '1.45rem' }}>{t('credits.title')}</h2>
+          <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: 'var(--brass-muted)' }}>{t('credits.subtitle')}</p>
         </div>
-        <button type="button" className="clay-btn clay-btn-sm" onClick={onBack}>
+        <button type="button" className="dark-btn" onClick={onBack}>
           ← {t('credits.backToStudio')}
         </button>
       </div>
 
       {/* Dual-Track License Separation */}
       <div className="sub-grid-2">
-        <div className="glass-card-compact">
+        <div className="console-bay-compact">
           <span className="badge badge-teal" style={{ marginBottom: 8 }}>
             Track B · {TRACK_PINS.B.license} (Default Web Production)
           </span>
           <p style={{ margin: '4px 0', fontSize: '0.86rem' }}>
             <strong>{TRACK_PINS.B.repoId}</strong>
           </p>
-          <p className="mono" style={{ margin: '0 0 8px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+          <p className="mono" style={{ margin: '0 0 8px', fontSize: '0.75rem', color: 'var(--brass-muted)' }}>
             Commit: {TRACK_PINS.B.commitSha}
           </p>
-          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ivory-muted)' }}>
             {TRACK_PINS.B.role}. Trained strictly from scratch on permissive audio corpora &amp; CC0/MIT
             SoundFonts without BTC-ISMIR19 teacher logits.
           </p>
         </div>
 
-        <div className="glass-card-compact">
+        <div className="console-bay-compact">
           <span className="badge badge-purple" style={{ marginBottom: 8 }}>
             Track A · {TRACK_PINS.A.license} (Research / Non-Commercial Demo)
           </span>
           <p style={{ margin: '4px 0', fontSize: '0.86rem' }}>
             <strong>{TRACK_PINS.A.repoId}</strong>
           </p>
-          <p className="mono" style={{ margin: '0 0 8px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+          <p className="mono" style={{ margin: '0 0 8px', fontSize: '0.75rem', color: 'var(--brass-muted)' }}>
             Commit: {TRACK_PINS.A.commitSha}
           </p>
-          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ivory-muted)' }}>
             {TRACK_PINS.A.role}. Distributed strictly under CC BY-NC-SA 4.0 with explicit attribution to
             jayg996/BTC-ISMIR19 and isolated on a separate HF CDN repository.
           </p>
@@ -165,8 +165,8 @@ export const CreditsView: React.FC<CreditsViewProps> = ({ onBack }) => {
       </div>
 
       {/* Datasets & SoundFonts Table */}
-      <div className="glass-card-compact">
-        <h3 style={{ margin: '0 0 10px', fontSize: '1rem' }}>{t('credits.datasetsTitle')}</h3>
+      <div className="console-bay-compact">
+        <h3 style={{ margin: '0 0 10px', fontSize: '0.96rem', color: 'var(--brass-light)' }}>{t('credits.datasetsTitle')}</h3>
         <div className="credits-table-wrap">
           <table className="credits-table">
             <thead>
@@ -187,7 +187,7 @@ export const CreditsView: React.FC<CreditsViewProps> = ({ onBack }) => {
                     <span className="badge badge-neutral">{row.license}</span>
                   </td>
                   <td>{row.track}</td>
-                  <td style={{ color: 'var(--text-secondary)' }}>{row.notes}</td>
+                  <td style={{ color: 'var(--ivory-muted)' }}>{row.notes}</td>
                 </tr>
               ))}
             </tbody>
@@ -196,8 +196,8 @@ export const CreditsView: React.FC<CreditsViewProps> = ({ onBack }) => {
       </div>
 
       {/* Runtime Libraries Table */}
-      <div className="glass-card-compact">
-        <h3 style={{ margin: '0 0 10px', fontSize: '1rem' }}>{t('credits.librariesTitle')}</h3>
+      <div className="console-bay-compact">
+        <h3 style={{ margin: '0 0 10px', fontSize: '0.96rem', color: 'var(--brass-light)' }}>{t('credits.librariesTitle')}</h3>
         <div className="credits-table-wrap">
           <table className="credits-table">
             <thead>
@@ -218,7 +218,7 @@ export const CreditsView: React.FC<CreditsViewProps> = ({ onBack }) => {
                     <span className="badge badge-blue">{row.license}</span>
                   </td>
                   <td>{row.track}</td>
-                  <td style={{ color: 'var(--text-secondary)' }}>{row.notes}</td>
+                  <td style={{ color: 'var(--ivory-muted)' }}>{row.notes}</td>
                 </tr>
               ))}
             </tbody>

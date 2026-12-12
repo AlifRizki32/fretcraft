@@ -18,7 +18,6 @@ export const VuMeter: React.FC<VuMeterProps> = ({
 }) => {
   const { t } = useI18n();
   const segments = 24;
-  // Map [-60 dBFS .. 0 dBFS] -> [0 .. 24]
   const normalized = active ? Math.max(0, Math.min(1, (dbfs + 60) / 60)) : 0;
   const litCount = Math.round(normalized * segments);
 
@@ -30,11 +29,11 @@ export const VuMeter: React.FC<VuMeterProps> = ({
   })();
 
   return (
-    <div className="glass-card-compact">
+    <div className="console-bay-compact">
       <div className="conf-row" style={{ flexWrap: 'wrap', gap: 6 }}>
-        <strong>{t('live.vuTitle')}</strong>
+        <span className="micro-label-brass">{t('live.vuTitle')}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <span className="mono" style={{ fontSize: '0.78rem' }}>
+          <span className="mono" style={{ fontSize: '0.75rem', color: 'var(--ivory)' }}>
             {active ? `${dbfs.toFixed(1)} dBFS` : '— dBFS'}
           </span>
           <span className={`badge ${statusInfo.cls}`}>{statusInfo.text}</span>
