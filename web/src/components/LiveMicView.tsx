@@ -5,10 +5,17 @@ import {
   computeAlgorithmicLatencyMs,
   TUNING_META,
 } from '../lib/chordMath';
+import {
+  applyNoiseGatePreset,
+  DEFAULT_NOISE_GATE_SETTINGS,
+} from '../lib/noiseGatePresets';
 import { recordAudioChunkLevel, recordDomChordPaint } from '../lib/telemetry';
 import type {
   LiveChordUpdate,
+  LiveNoiseGateSettings,
+  NoiseGatePresetId,
   OptimizationProfileId,
+  RoomCalibrationSummary,
   TuningId,
   ViterbiLag,
 } from '../types/fretcraft';
@@ -21,20 +28,25 @@ interface LiveMicViewProps {
   viterbiLag: ViterbiLag;
   onChangeViterbiLag: (lag: ViterbiLag) => void;
   latestUpdate: LiveChordUpdate | null;
+  calibrationResult: RoomCalibrationSummary | null;
   onStartLive: (params: {
     inputSampleRate: number;
     viterbiLag: ViterbiLag;
     tuning: TuningId;
     capo: number;
     profile: OptimizationProfileId;
+    noiseGate: LiveNoiseGateSettings;
   }) => void;
   onUpdateLiveConfig: (params: {
     viterbiLag: ViterbiLag;
     tuning: TuningId;
     capo: number;
     profile: OptimizationProfileId;
+    noiseGate: LiveNoiseGateSettings;
   }) => void;
   onPushPcm: (samples: Float32Array) => void;
+  onCalibrateStart: () => void;
+  onCalibrateFinish: () => void;
   onStopLive: () => void;
 }
 
@@ -43,9 +55,12 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   viterbiLag,
   onChangeViterbiLag,
   latestUpdate,
+  calibrationResult,
   onStartLive,
   onUpdateLiveConfig,
   onPushPcm,
+  onCalibrateStart,
+  onCalibrateFinish,
   onStopLive,
 }) => {
   const { t } = useI18n();
@@ -54,13 +69,23 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const [tuning, setTuning] = useState<TuningId>('eadgbe');
   const [capo, setCapo] = useState<number>(0);
   const [profile, setProfile] = useState<OptimizationProfileId>('beginner');
+  const [noiseGate, setNoiseGate] = useState<LiveNoiseGateSettings>(() => ({
+    ...DEFAULT_NOISE_GATE_SETTINGS,
+  }));
+  const [calibrating, setCalibrating] = useState(false);
   const [vuState, setVuState] = useState({ dbfs: -120, clipped: false });
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const calTimerRef = useRef<number | null>(null);
 
   const stopMicPipeline = useCallback(() => {
+    if (calTimerRef.current !== null) {
+      window.clearTimeout(calTimerRef.current);
+      calTimerRef.current = null;
+    }
+    setCalibrating(false);
     if (workletNodeRef.current) {
       try {
         workletNodeRef.current.port.postMessage({ type: 'stop' });
@@ -93,12 +118,38 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     };
   }, [stopMicPipeline]);
 
-  // Propagate live tuning / capo / profile / L_v updates smoothly without restarting mic
+  // Apply adaptive room calibration result when worker finishes 2-second ambient capture
+  useEffect(() => {
+    if (calibrationResult) {
+      setNoiseGate((prev) => ({
+        ...prev,
+        openDb: calibrationResult.adaptedOpenDb,
+        minHarmonicity: calibrationResult.adaptedMinHarmonicity,
+      }));
+    }
+  }, [calibrationResult]);
+
+  // Propagate live tuning / capo / profile / L_v / noise-gate updates smoothly without restarting mic
   useEffect(() => {
     if (micActive) {
-      onUpdateLiveConfig({ viterbiLag, tuning, capo, profile });
+      onUpdateLiveConfig({ viterbiLag, tuning, capo, profile, noiseGate });
     }
-  }, [micActive, viterbiLag, tuning, capo, profile, onUpdateLiveConfig]);
+  }, [micActive, viterbiLag, tuning, capo, profile, noiseGate, onUpdateLiveConfig]);
+
+  const handleSelectPreset = (preset: NoiseGatePresetId) => {
+    setNoiseGate((prev) => applyNoiseGatePreset(preset, prev));
+  };
+
+  const handleCalibrateRoomNoise = () => {
+    if (!micActive || calibrating) return;
+    setCalibrating(true);
+    onCalibrateStart();
+    calTimerRef.current = window.setTimeout(() => {
+      calTimerRef.current = null;
+      setCalibrating(false);
+      onCalibrateFinish();
+    }, 2000);
+  };
 
   const startMicPipeline = async () => {
     if (!modelReady) return;
@@ -160,6 +211,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         tuning,
         capo,
         profile,
+        noiseGate,
       });
 
       worklet.port.onmessage = (ev: MessageEvent) => {
@@ -289,12 +341,126 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
 
           {/* VU Meter + Live Tuner */}
           <div className="sub-grid-2">
-            <VuMeter dbfs={vuState.dbfs} clipped={vuState.clipped} active={micActive} />
+            <VuMeter
+              dbfs={vuState.dbfs}
+              clipped={vuState.clipped}
+              active={micActive}
+              gateOpen={latestUpdate?.gateOpen ?? false}
+              gateEnabled={noiseGate.gateEnabled}
+            />
             <LiveTunerBadge
               cents={latestUpdate?.tuningCents ?? 0}
               confidence={latestUpdate?.tuningConfidence ?? 0}
               active={Boolean(micActive && latestUpdate?.tuningActive)}
             />
+          </div>
+
+          {/* Anti-Noise & Log-HPS Harmonic Gate Panel */}
+          <div className="glass-card-compact" data-testid="noise-gate-panel">
+            <div className="gate-panel-header">
+              <strong>{t('live.gateTitle')}</strong>
+              <label className="clay-toggle-label">
+                <input
+                  type="checkbox"
+                  checked={noiseGate.gateEnabled}
+                  onChange={(e) =>
+                    setNoiseGate((prev) => ({ ...prev, gateEnabled: e.target.checked }))
+                  }
+                  data-testid="noise-gate-master-toggle"
+                />
+                <span>{t('live.gateMasterToggle')}</span>
+              </label>
+            </div>
+
+            <div className="pill-group" style={{ justifyContent: 'space-between' }}>
+              <div className="pill-group" role="group" aria-label="Noise gate presets">
+                <button
+                  type="button"
+                  className={`clay-btn clay-btn-sm ${noiseGate.preset === 'quiet' ? 'selected' : ''}`}
+                  onClick={() => handleSelectPreset('quiet')}
+                  data-testid="preset-quiet"
+                >
+                  {t('live.gatePresetQuiet')}
+                </button>
+                <button
+                  type="button"
+                  className={`clay-btn clay-btn-sm ${noiseGate.preset === 'normal' ? 'selected' : ''}`}
+                  onClick={() => handleSelectPreset('normal')}
+                  data-testid="preset-normal"
+                >
+                  {t('live.gatePresetNormal')}
+                </button>
+                <button
+                  type="button"
+                  className={`clay-btn clay-btn-sm ${noiseGate.preset === 'noisy' ? 'selected' : ''}`}
+                  onClick={() => handleSelectPreset('noisy')}
+                  data-testid="preset-noisy"
+                >
+                  {t('live.gatePresetNoisy')}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="clay-btn clay-btn-sm"
+                disabled={!micActive || calibrating || !noiseGate.gateEnabled}
+                onClick={handleCalibrateRoomNoise}
+                data-testid="calibrate-noise-btn"
+              >
+                {calibrating ? t('live.gateCalibrating') : t('live.gateCalibrate')}
+              </button>
+            </div>
+
+            <div className="gate-controls-row">
+              <div className="control-field">
+                <span className="control-label">
+                  {t('live.gateThreshold')}:{' '}
+                  <span className="mono">{noiseGate.openDb} dBFS</span>
+                </span>
+                <input
+                  type="range"
+                  min={-60}
+                  max={-20}
+                  step={1}
+                  value={noiseGate.openDb}
+                  disabled={!noiseGate.gateEnabled}
+                  onChange={(e) =>
+                    setNoiseGate((prev) => ({ ...prev, openDb: Number(e.target.value) }))
+                  }
+                  className="clay-range"
+                  data-testid="gate-threshold-slider"
+                />
+              </div>
+
+              <label className="clay-toggle-label">
+                <input
+                  type="checkbox"
+                  checked={noiseGate.harmonicGateEnabled}
+                  disabled={!noiseGate.gateEnabled}
+                  onChange={(e) =>
+                    setNoiseGate((prev) => ({
+                      ...prev,
+                      harmonicGateEnabled: e.target.checked,
+                    }))
+                  }
+                  data-testid="log-hps-toggle"
+                />
+                <span>{t('live.gateLogHpsToggle')}</span>
+              </label>
+
+              <div className="mono" style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                {t('live.gateNoiseFloor')}:{' '}
+                <strong>
+                  {calibrationResult
+                    ? `${calibrationResult.noiseFloorDb.toFixed(1)}`
+                    : (latestUpdate?.noiseFloorDb ?? noiseGate.openDb - 10).toFixed(1)}{' '}
+                  dBFS
+                </strong>
+                {' · '}
+                Log-HPS:{' '}
+                <strong>{(latestUpdate?.harmonicityScore ?? 0).toFixed(2)}</strong>
+              </div>
+            </div>
           </div>
 
           {/* Live Controls: L_v, Tuning, Capo, DP Profile */}

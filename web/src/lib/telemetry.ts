@@ -1,7 +1,7 @@
 /**
  * Lightweight runtime telemetry hook (`window.__FRETCRAFT_TELEMETRY__`) exposing live
- * RTF, DSP/ONNX latency, queue depth, audio onset arrival timestamps, and chord transition
- * DOM timestamps for Stage 06B Playwright E2E benchmarks (`latency_e2e_ms` & Mobile 4x).
+ * RTF, DSP/ONNX latency, queue depth, Anti-Noise Log-HPS gate metrics, audio onset arrival
+ * timestamps, and chord transition DOM timestamps for Stage 06B/06C Playwright E2E benchmarks.
  */
 
 import type { LiveChordUpdate, LoadedModelStatus, ViterbiLag } from '../types/fretcraft';
@@ -28,6 +28,22 @@ export interface DomChordPaintEvent {
   viterbiLag: ViterbiLag;
 }
 
+export interface FretCraftTelemetrySample {
+  perf_ms: number;
+  frame_index: number;
+  timestamp_sec: number;
+  rtf: number;
+  infer_ms: number;
+  dsp_ms: number;
+  queue_depth: number;
+  gate_open: boolean;
+  rms_db: number;
+  harmonicity_score: number;
+  spectral_flatness: number;
+  tentative_symbol: string;
+  committed_symbol: string;
+}
+
 export interface FretCraftTelemetryState {
   version: string;
   modelReady: boolean;
@@ -44,17 +60,16 @@ export interface FretCraftTelemetryState {
     dsp_ms: number;
     queue_depth: number;
     tuning_cents: number;
+    gate_open: boolean;
+    rms_db: number;
+    harmonicity_score: number;
+    spectral_flatness: number;
+    noise_floor_db: number;
     tentative_symbol: string;
     committed_symbol: string;
     updated_at_perf_ms: number;
   };
-  samples: Array<{
-    perf_ms: number;
-    rtf: number;
-    infer_ms: number;
-    dsp_ms: number;
-    queue_depth: number;
-  }>;
+  samples: FretCraftTelemetrySample[];
   audioOnsets: AudioOnsetEvent[];
   chordChanges: ChordTransitionEvent[];
   domUpdates: DomChordPaintEvent[];
@@ -67,8 +82,8 @@ declare global {
   }
 }
 
-const MAX_SAMPLES = 600;
-const MAX_EVENTS = 250;
+const MAX_SAMPLES = 900;
+const MAX_EVENTS = 300;
 
 let lastTentativeSymbol = 'N';
 let lastCommittedSymbol = 'N';
@@ -96,6 +111,11 @@ export function initTelemetryHook(): FretCraftTelemetryState {
         dsp_ms: 0,
         queue_depth: 0,
         tuning_cents: 0,
+        gate_open: false,
+        rms_db: -120,
+        harmonicity_score: 0,
+        spectral_flatness: 1,
+        noise_floor_db: -54,
         tentative_symbol: 'N',
         committed_symbol: 'N',
         updated_at_perf_ms: 0,
@@ -183,6 +203,11 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
   t.latest.dsp_ms = update.dspMs;
   t.latest.queue_depth = update.queueDepth;
   t.latest.tuning_cents = update.tuningCents;
+  t.latest.gate_open = update.gateOpen;
+  t.latest.rms_db = update.rmsDb;
+  t.latest.harmonicity_score = update.harmonicityScore;
+  t.latest.spectral_flatness = update.spectralFlatness;
+  t.latest.noise_floor_db = update.noiseFloorDb;
   t.latest.tentative_symbol = update.tentativeSymbol;
   if (update.committed) {
     t.latest.committed_symbol = update.committed.symbol;
@@ -191,10 +216,18 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
 
   t.samples.push({
     perf_ms: now,
+    frame_index: update.frameIndex,
+    timestamp_sec: update.timestampSec,
     rtf: update.rtf,
     infer_ms: update.inferMs,
     dsp_ms: update.dspMs,
     queue_depth: update.queueDepth,
+    gate_open: update.gateOpen,
+    rms_db: update.rmsDb,
+    harmonicity_score: update.harmonicityScore,
+    spectral_flatness: update.spectralFlatness,
+    tentative_symbol: update.tentativeSymbol,
+    committed_symbol: update.committed?.symbol ?? t.latest.committed_symbol,
   });
   if (t.samples.length > MAX_SAMPLES) {
     t.samples.splice(0, t.samples.length - MAX_SAMPLES);

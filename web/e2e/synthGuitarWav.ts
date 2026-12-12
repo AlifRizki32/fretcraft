@@ -184,3 +184,144 @@ export function createTempSynthGuitarWav(): TempSynthWavHandle {
     },
   };
 }
+
+/**
+ * Generates a 14.0 s 48 kHz mono WAV containing:
+ * - [0.00 s .. 3.20 s]: Noise Segment 1 — 50 Hz electrical mains hum (-35 dBFS) + Paul Kellet
+ *   pink noise (-32 dBFS) + 2 non-harmonic percussive knocks (t=1.0 s, 2.2 s)
+ * - [3.20 s .. 11.20 s]: Active Guitar Chords (C -> G -> Am -> F, -18 dBFS over light -46 dBFS floor)
+ * - [11.20 s .. 14.00 s]: Noise Segment 2 — 50 Hz hum (-35 dBFS) + pink noise (-32 dBFS)
+ *
+ * Strictly written to `os.tmpdir()` and cleaned up after Playwright finishes.
+ */
+export function createTempNoisyRoomGuitarWav(): TempSynthWavHandle {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fretcraft-e2e-noisy-'));
+  const wavPath = path.join(tempDir, 'noisy_room_hum_pink_cgamf_48k.wav');
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(14.0 * sr);
+  const noisePcm = new Float32Array(totalSamples);
+  const rng = mulberry32(99117);
+
+  // Build continuous 50 Hz hum (-35 dBFS) + Paul Kellet pink noise (-32 dBFS)
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  const pinkRaw = new Float32Array(totalSamples);
+  let pinkSq = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    const w = rng() * 2 - 1;
+    b0 = 0.99765 * b0 + w * 0.099046;
+    b1 = 0.963 * b1 + w * 0.2965164;
+    b2 = 0.57 * b2 + w * 1.0526913;
+    const p = b0 + b1 + b2 + w * 0.1848;
+    pinkRaw[i] = p;
+    pinkSq += p * p;
+  }
+  const pinkRms = Math.sqrt(pinkSq / totalSamples);
+  const pinkGainNoise = Math.pow(10, -32 / 20) / Math.max(pinkRms, 1e-6);
+  const pinkGainQuiet = Math.pow(10, -46 / 20) / Math.max(pinkRms, 1e-6);
+  const humAmpNoise = Math.pow(10, -35 / 20) * Math.SQRT2;
+  const humAmpQuiet = Math.pow(10, -48 / 20) * Math.SQRT2;
+
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / sr;
+    const inChordZone = t >= 3.2 && t < 11.2;
+    const hum = Math.sin(2 * Math.PI * 50 * t) * (inChordZone ? humAmpQuiet : humAmpNoise);
+    const pink = pinkRaw[i] * (inChordZone ? pinkGainQuiet : pinkGainNoise);
+    noisePcm[i] = hum + pink;
+  }
+
+  // Inject 2 non-harmonic percussive knocks inside Noise Segment 1 (t=1.0s & t=2.2s)
+  for (const knockSec of [1.0, 2.2]) {
+    const kStart = Math.round(knockSec * sr);
+    const kLen = Math.round(0.03 * sr);
+    for (let j = 0; j < kLen && kStart + j < totalSamples; j++) {
+      const env = Math.exp(-j / (0.004 * sr));
+      noisePcm[kStart + j] += (rng() * 2 - 1) * env * 0.22;
+    }
+  }
+
+  // Synthesize crisp polyphonic C -> G -> Am -> F chords inside [3.20 s .. 11.20 s]
+  const chordPcm = new Float32Array(totalSamples);
+  const chords: Array<{ midiNotes: number[]; startSec: number; endSec: number }> = [
+    { midiNotes: [48, 52, 55, 60, 64], startSec: 3.2, endSec: 5.2 },
+    { midiNotes: [43, 47, 50, 55, 59, 67], startSec: 5.2, endSec: 7.2 },
+    { midiNotes: [45, 52, 57, 60, 64], startSec: 7.2, endSec: 9.2 },
+    { midiNotes: [41, 48, 53, 57, 60, 65], startSec: 9.2, endSec: 11.2 },
+  ];
+  for (const c of chords) {
+    const s0 = Math.round(c.startSec * sr);
+    const s1 = Math.round(c.endSec * sr);
+    const dur = s1 - s0;
+    const perStrGain = 0.7 / Math.sqrt(c.midiNotes.length);
+    c.midiNotes.forEach((midi, sIdx) => {
+      const strumOff = Math.round(sIdx * 0.0035 * sr);
+      renderPluckedString(
+        chordPcm,
+        sr,
+        midiToHz(midi),
+        s0 + strumOff,
+        Math.max(1024, dur - strumOff),
+        perStrGain,
+        rng
+      );
+    });
+    const reStrum = s0 + Math.round(0.95 * sr);
+    c.midiNotes.forEach((midi, sIdx) => {
+      const strumOff = Math.round(sIdx * 0.003 * sr);
+      renderPluckedString(
+        chordPcm,
+        sr,
+        midiToHz(midi),
+        reStrum + strumOff,
+        Math.max(1024, s1 - (reStrum + strumOff)),
+        perStrGain * 0.65,
+        rng
+      );
+    });
+  }
+
+  // Scale active chord region cleanly to -18 dBFS
+  const cStartIdx = Math.round(3.2 * sr);
+  const cEndIdx = Math.round(11.2 * sr);
+  let chordSq = 0;
+  for (let i = cStartIdx; i < cEndIdx; i++) {
+    chordSq += chordPcm[i] * chordPcm[i];
+  }
+  const chordRms = Math.sqrt(chordSq / Math.max(1, cEndIdx - cStartIdx));
+  const chordGain = Math.pow(10, -18 / 20) / Math.max(chordRms, 1e-6);
+
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    mixed[i] = Math.max(-0.98, Math.min(0.98, noisePcm[i] + chordPcm[i] * chordGain));
+  }
+
+  // Write un-normalized PCM16 WAV directly so target dBFS levels (-35 hum, -32 pink, -18 chord) are preserved!
+  const dataBytes = totalSamples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sr, 24);
+  buf.writeUInt32LE(sr * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < totalSamples; i++) {
+    buf.writeInt16LE(Math.round(mixed[i] * 32767), 44 + i * 2);
+  }
+  fs.writeFileSync(wavPath, buf);
+
+  return {
+    tempDir,
+    wavPath,
+    cleanup() {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    },
+  };
+}

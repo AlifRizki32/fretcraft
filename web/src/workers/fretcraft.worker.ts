@@ -2,8 +2,9 @@
  * FretCraft v1.2 Dedicated Module Worker
  *
  * Runs 100% of DSP (`crates/fretcraft-wasm`), ONNX inference (`onnxruntime-web/wasm`),
- * temporal decoding (`WasmLiveDecoder` / `WasmFactoredHsmm`), and biomechanical voicing
- * optimization (`WasmVoicingSolver` / `WasmLiveVoicingTracker`) off the main thread.
+ * adaptive anti-noise + Log-HPS harmonic gating (`WasmLiveNoiseGate`), temporal decoding
+ * (`WasmLiveDecoder::step_live_gated` / `WasmFactoredHsmm`), and biomechanical voicing optimization
+ * (`WasmVoicingSolver` / `WasmLiveVoicingTracker`) off the main thread.
  *
  * Locked runtime invariants:
  * - `ort.env.wasm.numThreads = 1`
@@ -17,6 +18,7 @@ import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import initWasm, {
   WasmFactoredHsmm,
   WasmLiveDecoder,
+  WasmLiveNoiseGate,
   WasmLiveVoicingTracker,
   WasmStreamProcessor,
   WasmVoicingSolver,
@@ -34,11 +36,13 @@ import {
   stateBassToHarte,
   stateBassToSymbol,
 } from '../lib/chordMath';
+import { DEFAULT_NOISE_GATE_SETTINGS } from '../lib/noiseGatePresets';
 import { fetchVerifiedPinnedAsset } from '../lib/modelCache';
 import type {
   AutoCapoSummary,
   CacheSource,
   LiveChordUpdate,
+  LiveNoiseGateSettings,
   ModelManifestJson,
   ModelPrecision,
   OptimizationProfileId,
@@ -59,6 +63,24 @@ interface WasmStreamFrameJs {
   tuned_log_cqt: number[];
   tuning_cents: number;
   tuning_confidence: number;
+  rms_db: number;
+}
+
+interface WasmNoiseGateDecisionJs {
+  gate_open: boolean;
+  rms_db: number;
+  harmonicity_score: number;
+  spectral_flatness: number;
+  open_db: number;
+  noise_floor_db: number;
+}
+
+interface WasmCalibrationResultJs {
+  noise_floor_db: number;
+  ambient_harmonicity_p90: number;
+  adapted_open_db: number;
+  adapted_min_harmonicity: number;
+  frames_measured: number;
 }
 
 interface WasmLiveDecisionJs {
@@ -124,10 +146,12 @@ let voicingSolver: WasmVoicingSolver | null = null;
 let liveActive = false;
 let streamProc: WasmStreamProcessor | null = null;
 let liveDecoder: WasmLiveDecoder | null = null;
+let liveNoiseGate: WasmLiveNoiseGate | null = null;
 let liveVoicingTracker: WasmLiveVoicingTracker | null = null;
 let liveRingBuffer: Float32Array[] = [];
 let liveLastVoicingKey = '';
 let liveLastVoicing: VoicingData | null = null;
+let liveNoiseSettings: LiveNoiseGateSettings = { ...DEFAULT_NOISE_GATE_SETTINGS };
 let liveConfig = {
   viterbiLag: DSP_CONTRACT.liveViterbiLagDefault as ViterbiLag,
   tuning: 'eadgbe' as TuningId,
@@ -327,6 +351,10 @@ function resetLiveObjects(): void {
     liveDecoder.free();
     liveDecoder = null;
   }
+  if (liveNoiseGate) {
+    liveNoiseGate.free();
+    liveNoiseGate = null;
+  }
   if (liveVoicingTracker) {
     liveVoicingTracker.free();
     liveVoicingTracker = null;
@@ -344,6 +372,9 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
   }
   resetLiveObjects();
   const dsp = getDspParams();
+  liveNoiseSettings = { ...req.noiseGate };
+  const hpfOn = Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled);
+
   streamProc = new WasmStreamProcessor(
     req.inputSampleRate,
     dsp.windowName,
@@ -352,7 +383,8 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     null,
     dsp.gamma,
     dsp.hopSize,
-    req.enableTuningCompensation
+    req.enableTuningCompensation,
+    hpfOn
   );
   liveConfig = {
     viterbiLag: req.viterbiLag,
@@ -361,6 +393,20 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     profile: req.profile,
   };
   liveDecoder = buildLiveDecoderForLag(req.viterbiLag);
+  liveNoiseGate = new WasmLiveNoiseGate(
+    liveNoiseSettings.preset,
+    liveNoiseSettings.openDb,
+    liveNoiseSettings.minHarmonicity,
+    liveNoiseSettings.harmonicGateEnabled,
+    liveNoiseSettings.gateEnabled
+  );
+  liveNoiseGate.update_config(
+    liveNoiseSettings.openDb,
+    liveNoiseSettings.minHarmonicity,
+    liveNoiseSettings.maxSpectralFlatness,
+    liveNoiseSettings.harmonicGateEnabled,
+    liveNoiseSettings.gateEnabled
+  );
   liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
 
   // Initialize rolling ring buffer of W zero raw log1p frames
@@ -381,7 +427,20 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
     capo: req.capo,
     profile: req.profile,
   };
+  liveNoiseSettings = { ...req.noiseGate };
 
+  if (liveActive && streamProc) {
+    streamProc.set_live_hpf(Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled));
+  }
+  if (liveActive && liveNoiseGate) {
+    liveNoiseGate.update_config(
+      liveNoiseSettings.openDb,
+      liveNoiseSettings.minHarmonicity,
+      liveNoiseSettings.maxSpectralFlatness,
+      liveNoiseSettings.harmonicGateEnabled,
+      liveNoiseSettings.gateEnabled
+    );
+  }
   if (liveActive && lagChanged) {
     if (liveDecoder) liveDecoder.free();
     liveDecoder = buildLiveDecoderForLag(req.viterbiLag);
@@ -410,7 +469,14 @@ async function drainLiveQueue(): Promise<void> {
     const chordLp = new Float32Array(NUM_CHORD_STATES);
     const bassLp = new Float32Array(NUM_BASS_CLASSES);
 
-    while (liveActive && livePcmQueue.length > 0 && session && streamProc && liveDecoder && liveVoicingTracker) {
+    while (
+      liveActive &&
+      livePcmQueue.length > 0 &&
+      session &&
+      streamProc &&
+      liveDecoder &&
+      liveVoicingTracker
+    ) {
       const item = livePcmQueue.shift()!;
       const qDepth = livePcmQueue.length;
 
@@ -429,16 +495,23 @@ async function drainLiveQueue(): Promise<void> {
         const fr = frames[fIdx];
         if (!liveActive || !session || !liveDecoder || !liveVoicingTracker) break;
 
-        // Always update rolling causal ring buffer so CQT context stays continuous
+        // Always update rolling causal ring buffer & noise gate state so context + hangover stay continuous
         liveRingBuffer.shift();
         liveRingBuffer.push(Float32Array.from(fr.tuned_log_cqt));
 
-        // Under severe CPU throttling (e.g. Mobile 4x with >2 hops = >=10 chunks backlog),
-        // coalesce backlog to latest frame so live E2E stays bounded instead of drifting seconds behind.
-        if (livePcmQueue.length >= 10 && fIdx === frames.length - 1) {
-          continue;
-        }
-        if (fIdx < frames.length - 1 && livePcmQueue.length >= 10) {
+        const gateDec: WasmNoiseGateDecisionJs = liveNoiseGate
+          ? (liveNoiseGate.process_frame(fr.rms_db, fr.raw_log_cqt) as WasmNoiseGateDecisionJs)
+          : {
+              gate_open: true,
+              rms_db: fr.rms_db,
+              harmonicity_score: 0,
+              spectral_flatness: 0,
+              open_db: liveNoiseSettings.openDb,
+              noise_floor_db: liveNoiseSettings.openDb - 10,
+            };
+
+        // Under severe CPU throttling (e.g. Mobile 4x with >=10 chunks backlog), coalesce backlog
+        if (livePcmQueue.length >= 10) {
           continue;
         }
 
@@ -470,7 +543,17 @@ async function drainLiveQueue(): Promise<void> {
         outputs.bass_logits.dispose();
         outputs.boundary_prob.dispose();
 
-        const dec = liveDecoder.step(chordLp, bassLp, bndProb) as WasmLiveDecisionJs;
+        const dec: WasmLiveDecisionJs = liveNoiseSettings.gateEnabled
+          ? (liveDecoder.step_live_gated(
+              chordLp,
+              bassLp,
+              bndProb,
+              gateDec.gate_open,
+              liveNoiseSettings.minChordConfidence,
+              0.06,
+              0.94
+            ) as WasmLiveDecisionJs)
+          : (liveDecoder.step(chordLp, bassLp, bndProb) as WasmLiveDecisionJs);
         const tInf1 = performance.now();
         const inferMs = tInf1 - tInf0;
 
@@ -528,6 +611,12 @@ async function drainLiveQueue(): Promise<void> {
             dec.top2_confidence,
             dec.tentative_state
           ),
+          gateOpen: gateDec.gate_open,
+          rmsDb: Number(gateDec.rms_db.toFixed(1)),
+          harmonicityScore: Number(gateDec.harmonicity_score.toFixed(2)),
+          spectralFlatness: Number(gateDec.spectral_flatness.toFixed(3)),
+          noiseFloorDb: Number(gateDec.noise_floor_db.toFixed(1)),
+          gateOpenDb: Number(gateDec.open_db.toFixed(1)),
           dspMs: Number(dspPerFrame.toFixed(3)),
           inferMs: Number(inferMs.toFixed(3)),
           rtf: Number(rtf.toFixed(4)),
@@ -640,7 +729,7 @@ async function handleStudioAnalyze(
   const tStart = performance.now();
   const dsp = getDspParams();
 
-  // Stage 1: Streaming-parity WASM DSP (rubato -> Hybrid Asym-VQT -> tuning Lanczos-3)
+  // Stage 1: Streaming-parity WASM DSP (live_hpf_enabled=false to preserve exact P1/P2/P3 parity)
   post({ type: 'studio_progress', requestId: req.requestId, stage: 'dsp', percent: 2 });
   const tDsp0 = performance.now();
   const proc = new WasmStreamProcessor(
@@ -651,7 +740,8 @@ async function handleStudioAnalyze(
     null,
     dsp.gamma,
     dsp.hopSize,
-    true
+    true,
+    false
   );
 
   const rawFrames: Float32Array[] = [];
@@ -731,6 +821,12 @@ async function handleStudioAnalyze(
       );
       logSoftmaxInto(bData, i * NUM_BASS_CLASSES, NUM_BASS_CLASSES, bassLpFlat, frameIdx * NUM_BASS_CLASSES);
     }
+
+    inputTensor.dispose();
+    outputs.root_logits.dispose();
+    outputs.quality_logits.dispose();
+    outputs.bass_logits.dispose();
+    outputs.boundary_prob.dispose();
 
     const frac = Math.min(1, (s0 + bLen) / Math.max(1, numFrames));
     post({
@@ -857,9 +953,31 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       case 'live_config':
         handleLiveConfig(req);
         break;
+      case 'live_calibrate_start':
+        liveNoiseGate?.begin_calibration();
+        break;
+      case 'live_calibrate_finish':
+        if (liveNoiseGate) {
+          const cal = liveNoiseGate.finish_calibration() as WasmCalibrationResultJs;
+          liveNoiseSettings = {
+            ...liveNoiseSettings,
+            openDb: Math.round(cal.adapted_open_db),
+            minHarmonicity: Number(cal.adapted_min_harmonicity.toFixed(2)),
+          };
+          post({
+            type: 'live_calibration_result',
+            result: {
+              noiseFloorDb: Number(cal.noise_floor_db.toFixed(1)),
+              ambientHarmonicityP90: Number(cal.ambient_harmonicity_p90.toFixed(2)),
+              adaptedOpenDb: Math.round(cal.adapted_open_db),
+              adaptedMinHarmonicity: Number(cal.adapted_min_harmonicity.toFixed(2)),
+              framesMeasured: cal.frames_measured,
+            },
+          });
+        }
+        break;
       case 'live_pcm':
         if (liveActive) {
-          // Bound queue depth gracefully under severe CPU throttling without losing continuity
           if (livePcmQueue.length > 24) {
             livePcmQueue.shift();
           }

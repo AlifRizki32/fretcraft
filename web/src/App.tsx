@@ -20,9 +20,11 @@ import {
 import type {
   AppMode,
   LiveChordUpdate,
+  LiveNoiseGateSettings,
   LoadedModelStatus,
   ModelPrecision,
   OptimizationProfileId,
+  RoomCalibrationSummary,
   StudioAnalysisResult,
   TrackId,
   TuningId,
@@ -74,6 +76,7 @@ const FretCraftShell: React.FC = () => {
     buildInitialModelStatus(DEFAULT_PRODUCTION_TRACK, DEFAULT_MODEL_PRECISION)
   );
   const [latestLive, setLatestLive] = useState<LiveChordUpdate | null>(null);
+  const [calibrationResult, setCalibrationResult] = useState<RoomCalibrationSummary | null>(null);
   const [studioResult, setStudioResult] = useState<StudioAnalysisResult | null>(null);
   const [studioProgress, setStudioProgress] = useState<{
     stage: 'dsp' | 'inference' | 'hsmm' | 'voicing';
@@ -166,6 +169,9 @@ const FretCraftShell: React.FC = () => {
           setLatestLive(msg.update);
           recordLiveTelemetry(msg.update);
           break;
+        case 'live_calibration_result':
+          setCalibrationResult(msg.result);
+          break;
         case 'studio_progress':
           if (msg.requestId === activeReqIdRef.current) {
             setStudioProgress({ stage: msg.stage, percent: msg.percent });
@@ -246,8 +252,10 @@ const FretCraftShell: React.FC = () => {
       tuning: TuningId;
       capo: number;
       profile: OptimizationProfileId;
+      noiseGate: LiveNoiseGateSettings;
     }) => {
       window.__FRETCRAFT_TELEMETRY__?.reset();
+      setCalibrationResult(null);
       postToWorker({
         type: 'live_start',
         inputSampleRate: params.inputSampleRate,
@@ -256,6 +264,7 @@ const FretCraftShell: React.FC = () => {
         capo: params.capo,
         profile: params.profile,
         enableTuningCompensation: true,
+        noiseGate: params.noiseGate,
       });
     },
     [postToWorker]
@@ -267,6 +276,7 @@ const FretCraftShell: React.FC = () => {
       tuning: TuningId;
       capo: number;
       profile: OptimizationProfileId;
+      noiseGate: LiveNoiseGateSettings;
     }) => {
       postToWorker({
         type: 'live_config',
@@ -274,10 +284,19 @@ const FretCraftShell: React.FC = () => {
         tuning: params.tuning,
         capo: params.capo,
         profile: params.profile,
+        noiseGate: params.noiseGate,
       });
     },
     [postToWorker]
   );
+
+  const handleCalibrateStart = useCallback(() => {
+    postToWorker({ type: 'live_calibrate_start' });
+  }, [postToWorker]);
+
+  const handleCalibrateFinish = useCallback(() => {
+    postToWorker({ type: 'live_calibrate_finish' });
+  }, [postToWorker]);
 
   const handlePushPcm = useCallback(
     (samples: Float32Array) => {
@@ -375,9 +394,12 @@ const FretCraftShell: React.FC = () => {
             viterbiLag={viterbiLag}
             onChangeViterbiLag={setViterbiLag}
             latestUpdate={latestLive}
+            calibrationResult={calibrationResult}
             onStartLive={handleStartLive}
             onUpdateLiveConfig={handleUpdateLiveConfig}
             onPushPcm={handlePushPcm}
+            onCalibrateStart={handleCalibrateStart}
+            onCalibrateFinish={handleCalibrateFinish}
             onStopLive={handleStopLive}
           />
         )}

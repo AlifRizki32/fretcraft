@@ -1,0 +1,137 @@
+{
+  "schema_version": "1.2.0",
+  "rfc": "RFC-0006",
+  "generated_at": "2026-12-12T20:26:44.820Z",
+  "signal_spec": {
+    "sample_rate_hz": 48000,
+    "duration_sec": 14,
+    "noise_segments": "50 Hz hum (-35 dBFS) + Paul Kellet pink noise (-32 dBFS) + 2 percussive knocks",
+    "chord_progression": "C -> G -> Am -> F (-18 dBFS over -46 dBFS ambient)"
+  },
+  "gate_off": {
+    "total_frames": 304,
+    "noise_frames": 101,
+    "chord_frames": 157,
+    "noise_fp_committed_pct": 16.83,
+    "noise_fp_tentative_pct": 16.83,
+    "noise_gate_open_pct": 100,
+    "chord_active_committed_pct": 91.72,
+    "chord_gate_open_pct": 100,
+    "detected_chord_symbols": [
+      "C",
+      "G",
+      "Am",
+      "F5",
+      "F"
+    ],
+    "dsp_ms": {
+      "count": 299,
+      "p50": 0.6,
+      "p95": 1,
+      "mean": 0.643,
+      "min": 0.4,
+      "max": 8.3
+    },
+    "infer_ms": {
+      "count": 299,
+      "p50": 15.4,
+      "p95": 25.4,
+      "mean": 16.532,
+      "min": 8.8,
+      "max": 55.3
+    },
+    "rtf": {
+      "count": 299,
+      "p50": 0.344,
+      "p95": 0.562,
+      "mean": 0.37,
+      "min": 0.2,
+      "max": 1.204
+    },
+    "latency_e2e_tentative_ms": {
+      "count": 1,
+      "p50": 177.4,
+      "p95": 177.4,
+      "mean": 177.4,
+      "min": 177.4,
+      "max": 177.4
+    },
+    "latency_e2e_lv2_ms": {
+      "count": 1,
+      "p50": 234.8,
+      "p95": 234.8,
+      "mean": 234.8,
+      "min": 234.8,
+      "max": 234.8
+    }
+  },
+  "gate_on": {
+    "total_frames": 305,
+    "noise_frames": 101,
+    "chord_frames": 157,
+    "noise_fp_committed_pct": 0,
+    "noise_fp_tentative_pct": 0,
+    "noise_gate_open_pct": 0,
+    "chord_active_committed_pct": 85.35,
+    "chord_gate_open_pct": 100,
+    "detected_chord_symbols": [
+      "C",
+      "G",
+      "Am",
+      "F5",
+      "F"
+    ],
+    "dsp_ms": {
+      "count": 300,
+      "p50": 0.6,
+      "p95": 1,
+      "mean": 0.65,
+      "min": 0.4,
+      "max": 3.8
+    },
+    "infer_ms": {
+      "count": 300,
+      "p50": 15.8,
+      "p95": 26.4,
+      "mean": 17.19,
+      "min": 9.8,
+      "max": 81
+    },
+    "rtf": {
+      "count": 300,
+      "p50": 0.355,
+      "p95": 0.586,
+      "mean": 0.384,
+      "min": 0.22,
+      "max": 1.781
+    },
+    "latency_e2e_tentative_ms": {
+      "count": 1,
+      "p50": 287.8,
+      "p95": 287.8,
+      "mean": 287.8,
+      "min": 287.8,
+      "max": 287.8
+    },
+    "latency_e2e_lv2_ms": {
+      "count": 1,
+      "p50": 358.2,
+      "p95": 358.2,
+      "mean": 358.2,
+      "min": 358.2,
+      "max": 358.2
+    }
+  },
+  "comparison": {
+    "committed_fp_reduction_pp": 16.83,
+    "tentative_fp_reduction_pp": 16.83,
+    "dsp_p50_delta_ms": 0,
+    "rtf_p50_delta": 0.011,
+    "target_chords_detected_with_gate_on": [
+      "C",
+      "G",
+      "Am",
+      "F"
+    ]
+  }
+}

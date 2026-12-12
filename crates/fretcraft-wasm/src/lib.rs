@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use fretcraft_core::cqt::{CausalWindow, CqtConfig, CqtEngine as CoreCqtEngine};
+use fretcraft_core::noise_gate::{
+    LiveNoiseGate as CoreLiveNoiseGate, NoiseGateConfig, NoiseGatePreset,
+};
 use fretcraft_core::resample::{
     resample_batch as core_resample_batch, AudioResampler as CoreResampler,
 };
@@ -11,7 +14,7 @@ use fretcraft_core::stream::{Frame, StreamConfig, StreamProcessor as CoreStreamP
 use fretcraft_core::tuning::TuningConfig;
 use fretcraft_core::viterbi::{
     ChordLabel, ChordSegment, FactoredHsmm as CoreFactoredHsmm, FrameEmission,
-    LiveDecoder as CoreLiveDecoder, LiveDecoderConfig, LiveFrameDecision,
+    LiveDecoder as CoreLiveDecoder, LiveDecoderConfig, LiveFrameDecision, LiveGatingOptions,
 };
 use fretcraft_core::voicing::{
     BarreType, ChordsDbAnchorSet, LiveVoicingTracker as CoreLiveVoicingTracker,
@@ -82,6 +85,7 @@ struct JsFrame {
     tuned_log_cqt: Vec<f32>,
     tuning_cents: f32,
     tuning_confidence: f32,
+    rms_db: f32,
 }
 
 impl From<Frame> for JsFrame {
@@ -93,6 +97,7 @@ impl From<Frame> for JsFrame {
             tuned_log_cqt: f.tuned_log_cqt.to_vec(),
             tuning_cents: f.tuning_cents,
             tuning_confidence: f.tuning_confidence,
+            rms_db: f.rms_db,
         }
     }
 }
@@ -320,6 +325,7 @@ impl WasmStreamProcessor {
         gamma_hz: Option<f64>,
         hop_size: Option<usize>,
         enable_tuning_compensation: Option<bool>,
+        live_hpf_enabled: Option<bool>,
     ) -> Result<Self, JsValue> {
         let win = parse_window(window, rho, m, p, gamma_hz)?;
         let cfg = StreamConfig {
@@ -331,8 +337,15 @@ impl WasmStreamProcessor {
             tuning: TuningConfig::default(),
             enable_tuning_compensation: enable_tuning_compensation.unwrap_or(true),
         };
-        let inner = CoreStreamProcessor::new(cfg).map_err(to_js_err)?;
+        let mut inner = CoreStreamProcessor::new(cfg).map_err(to_js_err)?;
+        if live_hpf_enabled.unwrap_or(false) {
+            inner.set_live_hpf(true);
+        }
         Ok(Self { inner })
+    }
+
+    pub fn set_live_hpf(&mut self, enabled: bool) {
+        self.inner.set_live_hpf(enabled);
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Result<JsValue, JsValue> {
@@ -402,6 +415,43 @@ impl WasmLiveDecoder {
             bass_log_probs: b_arr,
             boundary_prob,
         }));
+        serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_live_gated(
+        &mut self,
+        chord_log_probs: &[f32],
+        bass_log_probs: &[f32],
+        boundary_prob: f32,
+        gate_open: bool,
+        min_chord_confidence: Option<f32>,
+        live_no_chord_entry_prob: Option<f64>,
+        live_no_chord_stay_prob: Option<f64>,
+    ) -> Result<JsValue, JsValue> {
+        let c_arr: [f32; NUM_CHORD_STATES] = chord_log_probs
+            .try_into()
+            .map_err(|_| JsValue::from_str("chord_log_probs length mismatch"))?;
+        let b_arr: [f32; NUM_BASS_CLASSES] = bass_log_probs
+            .try_into()
+            .map_err(|_| JsValue::from_str("bass_log_probs length mismatch"))?;
+        let def = LiveGatingOptions::default();
+        let opts = LiveGatingOptions {
+            gate_open,
+            min_chord_confidence: min_chord_confidence.unwrap_or(def.min_chord_confidence),
+            live_no_chord_entry_prob: live_no_chord_entry_prob
+                .unwrap_or(def.live_no_chord_entry_prob),
+            live_no_chord_stay_prob: live_no_chord_stay_prob.unwrap_or(def.live_no_chord_stay_prob),
+            closed_gate_n_boost: def.closed_gate_n_boost,
+        };
+        let out = JsLiveDecision::from(self.inner.step_live_gated(
+            &FrameEmission {
+                chord_log_probs: c_arr,
+                bass_log_probs: b_arr,
+                boundary_prob,
+            },
+            &opts,
+        ));
         serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
@@ -626,6 +676,94 @@ impl WasmLiveVoicingTracker {
             .map_err(to_js_err)?;
         let out = JsVoicing::from(&v);
         serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+}
+
+fn parse_noise_preset(preset: &str) -> Result<NoiseGatePreset, JsValue> {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "quiet" | "studio" | "tenang" => Ok(NoiseGatePreset::Quiet),
+        "normal" | "default" => Ok(NoiseGatePreset::Normal),
+        "noisy" | "bising" => Ok(NoiseGatePreset::Noisy),
+        other => Err(JsValue::from_str(&format!(
+            "unknown noise gate preset '{other}'"
+        ))),
+    }
+}
+
+/// Live Mic Adaptive RMS + Log-HPS Harmonicity Gate (`RFC-0006`).
+#[wasm_bindgen]
+pub struct WasmLiveNoiseGate {
+    inner: CoreLiveNoiseGate,
+}
+
+#[wasm_bindgen]
+impl WasmLiveNoiseGate {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        preset: Option<String>,
+        open_db: Option<f32>,
+        min_harmonicity: Option<f32>,
+        harmonic_gate_enabled: Option<bool>,
+        enabled: Option<bool>,
+    ) -> Result<Self, JsValue> {
+        let p = match preset {
+            Some(ref s) => parse_noise_preset(s)?,
+            None => NoiseGatePreset::Normal,
+        };
+        let mut cfg = NoiseGateConfig::from_preset(p);
+        if let Some(db) = open_db {
+            cfg.open_db = db;
+        }
+        if let Some(mh) = min_harmonicity {
+            cfg.min_harmonicity = mh;
+        }
+        if let Some(hg) = harmonic_gate_enabled {
+            cfg.harmonic_gate_enabled = hg;
+        }
+        if let Some(en) = enabled {
+            cfg.enabled = en;
+        }
+        Ok(Self {
+            inner: CoreLiveNoiseGate::new(cfg),
+        })
+    }
+
+    pub fn update_config(
+        &mut self,
+        open_db: f32,
+        min_harmonicity: f32,
+        max_spectral_flatness: f32,
+        harmonic_gate_enabled: bool,
+        enabled: bool,
+    ) {
+        let mut cfg = self.inner.config();
+        cfg.open_db = open_db;
+        cfg.min_harmonicity = min_harmonicity;
+        cfg.max_spectral_flatness = max_spectral_flatness;
+        cfg.harmonic_gate_enabled = harmonic_gate_enabled;
+        cfg.enabled = enabled;
+        self.inner.set_config(cfg);
+    }
+
+    pub fn process_frame(&mut self, rms_db: f32, raw_log_cqt: &[f32]) -> Result<JsValue, JsValue> {
+        let arr: [f32; NUM_CQT_BINS] = raw_log_cqt
+            .try_into()
+            .map_err(|_| JsValue::from_str("raw_log_cqt length mismatch (expected 144)"))?;
+        let dec = self.inner.process_frame(rms_db, &arr);
+        serde_wasm_bindgen::to_value(&dec).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn begin_calibration(&mut self) {
+        self.inner.begin_calibration();
+    }
+
+    pub fn finish_calibration(&mut self) -> Result<JsValue, JsValue> {
+        let res = self.inner.finish_calibration();
+        serde_wasm_bindgen::to_value(&res).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     pub fn reset(&mut self) {

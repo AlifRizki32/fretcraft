@@ -317,6 +317,36 @@ pub struct LiveFrameDecision {
 /// Allowed fixed-lag Viterbi `L_v` values locked by FretCraft v1.2.
 pub const ALLOWED_VITERBI_LAGS: [usize; 5] = [0, 1, 2, 4, 8];
 
+/// Live-mode `N`-prior balancing and soft emission clamping options (`RFC-0006`).
+///
+/// Compensates for GuitarSet having `0.0 s` of No-Chord (`N`) frames so Live Mic Viterbi returns
+/// cleanly to `N` during silence or room noise without touching offline P1/P2/P3 evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LiveGatingOptions {
+    /// Whether the upstream adaptive RMS + Log-HPS gate is open for this frame.
+    pub gate_open: bool,
+    /// Minimum forward posterior confidence required for a non-`N` tentative/committed chord.
+    pub min_chord_confidence: f32,
+    /// Healthy live transition floor from any active chord into `N` (default `0.06`).
+    pub live_no_chord_entry_prob: f64,
+    /// Live self-transition probability for remaining in `N` (default `0.94`).
+    pub live_no_chord_stay_prob: f64,
+    /// Soft emission clamping boost (in nats) applied to state `N` when `gate_open == false`.
+    pub closed_gate_n_boost: f32,
+}
+
+impl Default for LiveGatingOptions {
+    fn default() -> Self {
+        Self {
+            gate_open: true,
+            min_chord_confidence: 0.42,
+            live_no_chord_entry_prob: 0.06,
+            live_no_chord_stay_prob: 0.94,
+            closed_gate_n_boost: 6.0,
+        }
+    }
+}
+
 /// Real-time dual-path chord decoder: forward filtering (tentative) + fixed-lag Viterbi
 /// (committed) with boundary-gated self-transition.
 #[derive(Debug, Clone)]
@@ -518,6 +548,237 @@ impl LiveDecoder {
             frame_index: frame_idx,
             tentative,
             tentative_confidence: top1_a.exp() as f32,
+            top2_hint,
+            committed,
+        }
+    }
+
+    /// Live-Mic gated decoding step (`RFC-0006`): applies healthy `N`-state transition floors,
+    /// soft emission clamping when `gate_open == false`, and `min_chord_confidence` suppression.
+    ///
+    /// Leaves [`LiveDecoder::step`] bit-for-bit untouched for Golden Vectors & offline benchmarks.
+    pub fn step_live_gated(
+        &mut self,
+        emission: &FrameEmission,
+        opts: &LiveGatingOptions,
+    ) -> LiveFrameDecision {
+        // 1. Prepare softly clamped emissions when the acoustic/harmonic gate is closed.
+        let mut clamped_lp = emission.chord_log_probs;
+        let eff_boundary = if opts.gate_open {
+            emission.boundary_prob.clamp(0.0, 1.0)
+        } else {
+            let boost = opts.closed_gate_n_boost.clamp(1.0, 14.0);
+            for (s, lp) in clamped_lp.iter_mut().enumerate() {
+                if s == NO_CHORD_STATE {
+                    *lp = 0.0;
+                } else {
+                    *lp = (*lp - boost).min(-boost);
+                }
+            }
+            let mut tmp64 = [0.0_f64; NUM_CHORD_STATES];
+            for (i, &v) in clamped_lp.iter().enumerate() {
+                tmp64[i] = f64::from(v);
+            }
+            let lse = log_sum_exp(&tmp64);
+            for (i, lp) in clamped_lp.iter_mut().enumerate() {
+                *lp = (tmp64[i] - lse) as f32;
+            }
+            // Lift boundary gate so Viterbi drops promptly from stale chord -> N.
+            emission.boundary_prob.clamp(0.0, 1.0).max(0.85)
+        };
+
+        // 2. Apply healthy live N-state transition balance in forward + Viterbi recurrences.
+        let frame_idx = self.frame_count;
+        let b = f64::from(eff_boundary);
+        let p_self = self.config.self_transition_min
+            + (self.config.self_transition_max - self.config.self_transition_min) * (1.0 - b);
+        let p_n_entry = opts.live_no_chord_entry_prob.clamp(0.005, 0.45);
+        let p_n_stay = opts.live_no_chord_stay_prob.clamp(0.50, 0.99);
+
+        let p_chord_self = (p_self * (1.0 - p_n_entry)).clamp(0.05, 0.98);
+        let p_chord_switch =
+            ((1.0 - p_chord_self - p_n_entry) / (NUM_CHORD_STATES - 2) as f64).max(1e-7);
+        let p_n_exit = ((1.0 - p_n_stay) / (NUM_CHORD_STATES - 1) as f64).max(1e-7);
+
+        let log_chord_self = p_chord_self.ln();
+        let log_chord_switch = p_chord_switch.ln();
+        let log_to_n = p_n_entry.ln();
+        let log_n_stay = p_n_stay.ln();
+        let log_from_n = p_n_exit.ln();
+
+        let mut next_alpha = [0.0_f64; NUM_CHORD_STATES];
+        let mut next_vit = [0.0_f64; NUM_CHORD_STATES];
+        let mut bp = [0_u16; NUM_CHORD_STATES];
+
+        if frame_idx == 0 {
+            let log_prior = -(NUM_CHORD_STATES as f64).ln();
+            for s in 0..NUM_CHORD_STATES {
+                let e = f64::from(clamped_lp[s]);
+                next_alpha[s] = log_prior + e;
+                next_vit[s] = log_prior + e;
+                bp[s] = s as u16;
+            }
+        } else {
+            let max_a = self.alpha.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let mut sum_exp_chords = 0.0_f64;
+            for &a in &self.alpha[..NO_CHORD_STATE] {
+                sum_exp_chords += (a - max_a).exp();
+            }
+            let alpha_n = self.alpha[NO_CHORD_STATE];
+
+            let (mut best1_s, mut best1_v) = (0_usize, f64::NEG_INFINITY);
+            let (mut best2_s, mut best2_v) = (1_usize, f64::NEG_INFINITY);
+            for (s, &v) in self.viterbi[..NO_CHORD_STATE].iter().enumerate() {
+                if v > best1_v {
+                    best2_s = best1_s;
+                    best2_v = best1_v;
+                    best1_s = s;
+                    best1_v = v;
+                } else if v > best2_v {
+                    best2_s = s;
+                    best2_v = v;
+                }
+            }
+            let vit_n = self.viterbi[NO_CHORD_STATE];
+
+            for s in 0..NO_CHORD_STATE {
+                let e = f64::from(clamped_lp[s]);
+                let exp_self = (self.alpha[s] - max_a).exp();
+                let exp_other_chords = (sum_exp_chords - exp_self).max(0.0);
+
+                let a_stay = self.alpha[s] + log_chord_self;
+                let a_other = if exp_other_chords > 0.0 {
+                    max_a + exp_other_chords.ln() + log_chord_switch
+                } else {
+                    f64::NEG_INFINITY
+                };
+                let a_from_n = alpha_n + log_from_n;
+                next_alpha[s] = e + log_add_exp(log_add_exp(a_stay, a_other), a_from_n);
+
+                let v_stay = self.viterbi[s] + log_chord_self;
+                let (other_s, other_v) = if s == best1_s {
+                    (best2_s, best2_v)
+                } else {
+                    (best1_s, best1_v)
+                };
+                let v_other = other_v + log_chord_switch;
+                let v_from_n = vit_n + log_from_n;
+
+                let (mut win_v, mut win_p) = (v_stay, s);
+                if v_other > win_v {
+                    win_v = v_other;
+                    win_p = other_s;
+                }
+                if v_from_n > win_v {
+                    win_v = v_from_n;
+                    win_p = NO_CHORD_STATE;
+                }
+                next_vit[s] = e + win_v;
+                bp[s] = win_p as u16;
+            }
+
+            let e_n = f64::from(clamped_lp[NO_CHORD_STATE]);
+            let a_n_stay = alpha_n + log_n_stay;
+            let a_n_from_chords = if sum_exp_chords > 0.0 {
+                max_a + sum_exp_chords.ln() + log_to_n
+            } else {
+                f64::NEG_INFINITY
+            };
+            next_alpha[NO_CHORD_STATE] = e_n + log_add_exp(a_n_stay, a_n_from_chords);
+
+            let v_n_stay = vit_n + log_n_stay;
+            let v_n_from_chord = best1_v + log_to_n;
+            if v_n_stay >= v_n_from_chord {
+                next_vit[NO_CHORD_STATE] = e_n + v_n_stay;
+                bp[NO_CHORD_STATE] = NO_CHORD_STATE as u16;
+            } else {
+                next_vit[NO_CHORD_STATE] = e_n + v_n_from_chord;
+                bp[NO_CHORD_STATE] = best1_s as u16;
+            }
+        }
+
+        let lse_alpha = log_sum_exp(&next_alpha);
+        for a in &mut next_alpha {
+            *a -= lse_alpha;
+        }
+        let max_v = next_vit.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        for v in &mut next_vit {
+            *v -= max_v;
+        }
+
+        self.alpha = next_alpha;
+        self.viterbi = next_vit;
+        self.frame_count += 1;
+
+        let (mut top1_s, mut top1_a) = (0_usize, f64::NEG_INFINITY);
+        let (mut top2_s, mut top2_a) = (1_usize, f64::NEG_INFINITY);
+        for (s, &a) in self.alpha.iter().enumerate() {
+            if a > top1_a {
+                top2_s = top1_s;
+                top2_a = top1_a;
+                top1_s = s;
+                top1_a = a;
+            } else if a > top2_a {
+                top2_s = s;
+                top2_a = a;
+            }
+        }
+
+        let top1_prob = top1_a.exp() as f32;
+        let min_conf = opts.min_chord_confidence.clamp(0.0, 0.95);
+        let gated_tent_s = if top1_s != NO_CHORD_STATE && (!opts.gate_open || top1_prob < min_conf)
+        {
+            NO_CHORD_STATE
+        } else {
+            top1_s
+        };
+        let tent_conf = if gated_tent_s == NO_CHORD_STATE && top1_s != NO_CHORD_STATE {
+            self.alpha[NO_CHORD_STATE].exp() as f32
+        } else {
+            top1_prob
+        };
+
+        let tent_bass = decode_conditioned_bass(gated_tent_s, &emission.bass_log_probs);
+        let top2_bass = decode_conditioned_bass(top2_s, &emission.bass_log_probs);
+        let tentative = ChordLabel::from_state(gated_tent_s, tent_bass);
+        let top2_hint = (
+            ChordLabel::from_state(top2_s, top2_bass),
+            top2_a.exp() as f32,
+        );
+
+        self.backpointers.push(bp);
+        self.pending_bass.push(emission.bass_log_probs);
+        self.pending_indices.push(frame_idx);
+
+        let committed = if self.pending_indices.len() > self.config.lag {
+            let mut cur_s = argmax_f64(&self.viterbi);
+            for step_back in 0..self.config.lag {
+                let bp_idx = self.backpointers.len() - 1 - step_back;
+                cur_s = usize::from(self.backpointers[bp_idx][cur_s]);
+            }
+            let commit_idx = self.pending_indices.remove(0);
+            let commit_bass_lp = self.pending_bass.remove(0);
+            self.backpointers.remove(0);
+
+            // If gate is closed and latest Viterbi already prefers N, suppress stale chord hold
+            let final_commit_s = if !opts.gate_open && argmax_f64(&self.viterbi) == NO_CHORD_STATE {
+                NO_CHORD_STATE
+            } else {
+                cur_s
+            };
+            let commit_bass = decode_conditioned_bass(final_commit_s, &commit_bass_lp);
+            Some(CommittedFrame {
+                frame_index: commit_idx,
+                chord: ChordLabel::from_state(final_commit_s, commit_bass),
+            })
+        } else {
+            None
+        };
+
+        LiveFrameDecision {
+            frame_index: frame_idx,
+            tentative,
+            tentative_confidence: tent_conf,
             top2_hint,
             committed,
         }
@@ -1232,5 +1493,66 @@ mod tests {
                 c.frame_index, c.chord
             );
         }
+    }
+
+    #[test]
+    fn live_decoder_step_live_gated_drops_to_n_on_closed_gate_and_preserves_chords() {
+        let g_maj = encode_chord_state(7, ChordQuality::Maj);
+        let hallucinated_c = encode_chord_state(0, ChordQuality::Maj);
+        let mut dec = LiveDecoder::new(LiveDecoderConfig {
+            lag: 2,
+            ..Default::default()
+        })
+        .unwrap();
+
+        let mut bass_g = [-5.0_f32; NUM_BASS_CLASSES];
+        bass_g[7] = -0.05;
+
+        // 6 frames of genuine G:maj with gate_open=true -> must detect & commit G:maj
+        for _ in 0..6 {
+            let mut lp = [-8.0_f32; NUM_CHORD_STATES];
+            lp[g_maj] = -0.05;
+            let res = dec.step_live_gated(
+                &FrameEmission {
+                    chord_log_probs: lp,
+                    bass_log_probs: bass_g,
+                    boundary_prob: 0.1,
+                },
+                &LiveGatingOptions {
+                    gate_open: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(res.tentative.state, g_maj);
+        }
+
+        // Next 6 frames: room noise where raw neural net weakly hallucinates C:maj, gate_open=false
+        let mut dropped_frame = None;
+        for t in 0..6 {
+            let mut lp = [-6.0_f32; NUM_CHORD_STATES];
+            lp[hallucinated_c] = -0.25;
+            lp[NO_CHORD_STATE] = -3.2;
+            let res = dec.step_live_gated(
+                &FrameEmission {
+                    chord_log_probs: lp,
+                    bass_log_probs: [-2.5_f32; NUM_BASS_CLASSES],
+                    boundary_prob: 0.15,
+                },
+                &LiveGatingOptions {
+                    gate_open: false,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(res.tentative.state, NO_CHORD_STATE);
+            if let Some(c) = res.committed {
+                if c.chord.state == NO_CHORD_STATE && dropped_frame.is_none() {
+                    dropped_frame = Some(t);
+                }
+            }
+        }
+        assert!(
+            dropped_frame.is_some() && dropped_frame.unwrap() <= 2,
+            "LiveDecoder::step_live_gated must drop to N within <=2 frames on closed gate, got {dropped_frame:?}"
+        );
     }
 }

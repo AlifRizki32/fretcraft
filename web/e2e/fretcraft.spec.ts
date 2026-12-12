@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect, test, type Page } from '@playwright/test';
-import { createTempSynthGuitarWav, type TempSynthWavHandle } from './synthGuitarWav';
+import {
+  createTempNoisyRoomGuitarWav,
+  createTempSynthGuitarWav,
+  type TempSynthWavHandle,
+} from './synthGuitarWav';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -31,10 +35,18 @@ interface TelemetrySnapshot {
   };
   samples: Array<{
     perf_ms: number;
+    frame_index: number;
+    timestamp_sec: number;
     rtf: number;
     infer_ms: number;
     dsp_ms: number;
     queue_depth: number;
+    gate_open: boolean;
+    rms_db: number;
+    harmonicity_score: number;
+    spectral_flatness: number;
+    tentative_symbol: string;
+    committed_symbol: string;
   }>;
   audioOnsets: Array<{ perfMs: number; dbfs: number }>;
   chordChanges: Array<{
@@ -160,15 +172,20 @@ const benchmarkRecord: Record<string, unknown> = {
 };
 
 let wavHandle: TempSynthWavHandle;
+let noisyWavHandle: TempSynthWavHandle;
 
-test.describe.serial('FretCraft Studio v1.2 — Stage 06B Playwright E2E & Benchmarks', () => {
+test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C Playwright E2E & Benchmarks', () => {
   test.beforeAll(() => {
     wavHandle = createTempSynthGuitarWav();
+    noisyWavHandle = createTempNoisyRoomGuitarWav();
   });
 
   test.afterAll(() => {
     if (wavHandle) {
       wavHandle.cleanup();
+    }
+    if (noisyWavHandle) {
+      noisyWavHandle.cleanup();
     }
     if (process.env.FRETCRAFT_WRITE_BENCH === '1') {
       fs.mkdirSync(BENCH_DIR, { recursive: true });
@@ -705,5 +722,147 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B Playwright E2E & Bench
       console_errors: consoleErrors.length,
       page_errors: pageErrors.length,
     };
+  });
+
+  test('Scenario 6: Anti-Noise Stack E2E (Gate OFF vs Gate ON on 50Hz Hum, Pink Noise, Knocks & Chords)', async () => {
+    const runNoisyRoomPass = async (gateOn: boolean) => {
+      const browser = await chromium.launch({
+        headless: true,
+        args: [
+          '--use-fake-ui-for-media-stream',
+          '--use-fake-device-for-media-stream',
+          `--use-file-for-fake-audio-capture=${noisyWavHandle.wavPath}`,
+        ],
+      });
+      try {
+        const context = await browser.newContext({
+          viewport: { width: 1280, height: 920 },
+          permissions: ['microphone'],
+        });
+        const page = await context.newPage();
+        const { consoleErrors, pageErrors } = attachErrorGuards(page);
+
+        await page.goto('http://127.0.0.1:4173/');
+        await waitForModelReady(page);
+
+        const masterToggle = page.getByTestId('noise-gate-master-toggle');
+        const isChecked = await masterToggle.isChecked();
+        if (gateOn && !isChecked) await masterToggle.click();
+        if (!gateOn && isChecked) await masterToggle.click();
+
+        // Ensure default Normal preset when Gate is ON
+        if (gateOn) {
+          await page.getByTestId('preset-normal').click();
+        }
+
+        await page.getByTestId('live-mic-toggle').click();
+        // Verify Gate Status indicator updates live when mic runs
+        await expect(page.getByTestId('gate-status-badge')).toBeVisible({ timeout: 15_000 });
+        await page.waitForTimeout(14_200);
+        const snap = await readTelemetry(page);
+        await page.getByTestId('live-mic-toggle').click();
+
+        expect(consoleErrors).toEqual([]);
+        expect(pageErrors).toEqual([]);
+        return snap;
+      } finally {
+        await browser.close();
+      }
+    };
+
+    const analyzePass = (snap: TelemetrySnapshot) => {
+      // Partition strictly by AudioContext stream timestamp inside the 14.0s noisy WAV:
+      // Noise segments: [0.45s..2.95s] & [11.55s..13.70s]; Active chords: [3.65s..10.95s]
+      const noiseSamples = snap.samples.filter(
+        (s) =>
+          (s.timestamp_sec >= 0.45 && s.timestamp_sec <= 2.95) ||
+          (s.timestamp_sec >= 11.55 && s.timestamp_sec <= 13.70)
+      );
+      const chordSamples = snap.samples.filter(
+        (s) => s.timestamp_sec >= 3.65 && s.timestamp_sec <= 10.95
+      );
+      const allSteady = snap.samples.slice(5);
+
+      const nNoise = Math.max(noiseSamples.length, 1);
+      const nChord = Math.max(chordSamples.length, 1);
+      const noiseFpCommitted = noiseSamples.filter((s) => s.committed_symbol !== 'N' && s.committed_symbol !== '—').length;
+      const noiseFpTentative = noiseSamples.filter((s) => s.tentative_symbol !== 'N' && s.tentative_symbol !== '—').length;
+      const noiseGateOpen = noiseSamples.filter((s) => s.gate_open).length;
+
+      const chordActiveCommitted = chordSamples.filter((s) => s.committed_symbol !== 'N' && s.committed_symbol !== '—').length;
+      const chordGateOpen = chordSamples.filter((s) => s.gate_open).length;
+      const detectedChords = [...new Set(chordSamples.map((s) => s.committed_symbol).filter((sym) => sym !== 'N' && sym !== '—'))];
+
+      const e2eTent = summarize(computeEmpiricalE2eLatencies(snap, 'tentative'));
+      const e2eLv2 = summarize(computeEmpiricalE2eLatencies(snap, 'committed', 2));
+
+      return {
+        total_frames: snap.samples.length,
+        noise_frames: noiseSamples.length,
+        chord_frames: chordSamples.length,
+        noise_fp_committed_pct: Number(((noiseFpCommitted / nNoise) * 100).toFixed(2)),
+        noise_fp_tentative_pct: Number(((noiseFpTentative / nNoise) * 100).toFixed(2)),
+        noise_gate_open_pct: Number(((noiseGateOpen / nNoise) * 100).toFixed(2)),
+        chord_active_committed_pct: Number(((chordActiveCommitted / nChord) * 100).toFixed(2)),
+        chord_gate_open_pct: Number(((chordGateOpen / nChord) * 100).toFixed(2)),
+        detected_chord_symbols: detectedChords,
+        dsp_ms: summarize(allSteady.map((s) => s.dsp_ms)),
+        infer_ms: summarize(allSteady.map((s) => s.infer_ms)),
+        rtf: summarize(allSteady.map((s) => s.rtf)),
+        latency_e2e_tentative_ms: e2eTent,
+        latency_e2e_lv2_ms: e2eLv2,
+      };
+    };
+
+    const snapOff = await runNoisyRoomPass(false);
+    const snapOn = await runNoisyRoomPass(true);
+
+    const resOff = analyzePass(snapOff);
+    const resOn = analyzePass(snapOn);
+
+    // Gate ON must crush noise false positives and preserve C, G, Am, F chord detection
+    expect(resOff.noise_frames).toBeGreaterThanOrEqual(40);
+    expect(resOn.noise_frames).toBeGreaterThanOrEqual(40);
+    expect(resOn.noise_fp_committed_pct).toBeLessThan(10.0);
+    expect(resOn.noise_fp_tentative_pct).toBeLessThan(10.0);
+    expect(resOn.noise_fp_committed_pct).toBeLessThan(resOff.noise_fp_committed_pct);
+    expect(resOn.chord_gate_open_pct).toBeGreaterThanOrEqual(75.0);
+    const targetRootsFound = ['C', 'G', 'Am', 'F'].filter((sym) =>
+      resOn.detected_chord_symbols.includes(sym)
+    );
+    expect(targetRootsFound.length).toBeGreaterThanOrEqual(3);
+
+    if (process.env.FRETCRAFT_WRITE_06C_BENCH === '1') {
+      fs.mkdirSync(BENCH_DIR, { recursive: true });
+      const evalObj = {
+        schema_version: '1.2.0',
+        rfc: 'RFC-0006',
+        generated_at: new Date().toISOString(),
+        signal_spec: {
+          sample_rate_hz: 48000,
+          duration_sec: 14.0,
+          noise_segments: '50 Hz hum (-35 dBFS) + Paul Kellet pink noise (-32 dBFS) + 2 percussive knocks',
+          chord_progression: 'C -> G -> Am -> F (-18 dBFS over -46 dBFS ambient)',
+        },
+        gate_off: resOff,
+        gate_on: resOn,
+        comparison: {
+          committed_fp_reduction_pp: Number(
+            (resOff.noise_fp_committed_pct - resOn.noise_fp_committed_pct).toFixed(2)
+          ),
+          tentative_fp_reduction_pp: Number(
+            (resOff.noise_fp_tentative_pct - resOn.noise_fp_tentative_pct).toFixed(2)
+          ),
+          dsp_p50_delta_ms: Number((resOn.dsp_ms.p50 - resOff.dsp_ms.p50).toFixed(3)),
+          rtf_p50_delta: Number((resOn.rtf.p50 - resOff.rtf.p50).toFixed(4)),
+          target_chords_detected_with_gate_on: targetRootsFound,
+        },
+      };
+      fs.writeFileSync(
+        path.join(BENCH_DIR, 'phase06c_noise_gate_eval.json'),
+        `${JSON.stringify(evalObj, null, 2)}\n`,
+        'utf-8'
+      );
+    }
   });
 });

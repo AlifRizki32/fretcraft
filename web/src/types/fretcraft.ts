@@ -115,6 +115,27 @@ export interface VoicingData {
   cost_total: number;
 }
 
+export type NoiseGatePresetId = 'quiet' | 'normal' | 'noisy';
+
+export interface LiveNoiseGateSettings {
+  preset: NoiseGatePresetId;
+  openDb: number;
+  minHarmonicity: number;
+  maxSpectralFlatness: number;
+  minChordConfidence: number;
+  hpfEnabled: boolean;
+  harmonicGateEnabled: boolean;
+  gateEnabled: boolean;
+}
+
+export interface RoomCalibrationSummary {
+  noiseFloorDb: number;
+  ambientHarmonicityP90: number;
+  adaptedOpenDb: number;
+  adaptedMinHarmonicity: number;
+  framesMeasured: number;
+}
+
 export interface LiveChordUpdate {
   frameIndex: number;
   timestampSec: number;
@@ -139,6 +160,12 @@ export interface LiveChordUpdate {
   tuningConfidence: number;
   tuningActive: boolean;
   soloLikely: boolean;
+  gateOpen: boolean;
+  rmsDb: number;
+  harmonicityScore: number;
+  spectralFlatness: number;
+  noiseFloorDb: number;
+  gateOpenDb: number;
   dspMs: number;
   inferMs: number;
   rtf: number;
@@ -237,6 +264,7 @@ export type WorkerRequest =
       capo: number;
       profile: OptimizationProfileId;
       enableTuningCompensation: boolean;
+      noiseGate: LiveNoiseGateSettings;
     }
   | {
       type: 'live_config';
@@ -244,6 +272,13 @@ export type WorkerRequest =
       tuning: TuningId;
       capo: number;
       profile: OptimizationProfileId;
+      noiseGate: LiveNoiseGateSettings;
+    }
+  | {
+      type: 'live_calibrate_start';
+    }
+  | {
+      type: 'live_calibrate_finish';
     }
   | {
       type: 'live_pcm';
@@ -298,6 +333,10 @@ export type WorkerResponse =
   | {
       type: 'live_update';
       update: LiveChordUpdate;
+    }
+  | {
+      type: 'live_calibration_result';
+      result: RoomCalibrationSummary;
     }
   | {
       type: 'studio_progress';

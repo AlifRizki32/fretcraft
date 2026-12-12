@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cqt::{linear_to_log1p, CqtConfig, CqtEngine};
+use crate::noise_gate::{compute_rms_db, BiquadHpf60};
 use crate::resample::AudioResampler;
 use crate::tuning::{TuningConfig, TuningTracker};
 use crate::{FretCraftError, NUM_CQT_BINS, TARGET_SAMPLE_RATE};
@@ -52,6 +53,8 @@ pub struct Frame {
     pub tuning_cents: f32,
     /// Tuning tracker circular resultant confidence `|z|` in `[0, 1]`.
     pub tuning_confidence: f32,
+    /// Post-HPF frame RMS level in dBFS (`[-120, 0]`) for Live Mic noise gating.
+    pub rms_db: f32,
 }
 
 /// Persistent streaming DSP processor delivering exact parity with batch processing.
@@ -60,6 +63,9 @@ pub struct StreamProcessor {
     resampler: AudioResampler,
     cqt: CqtEngine,
     tuning: TuningTracker,
+    hpf_60hz: BiquadHpf60,
+    live_hpf_enabled: bool,
+    rms_ring: Vec<f32>,
     next_frame_index: usize,
 }
 
@@ -76,8 +82,28 @@ impl StreamProcessor {
             resampler,
             cqt,
             tuning,
+            hpf_60hz: BiquadHpf60::new_default_60hz(),
+            live_hpf_enabled: false,
+            rms_ring: Vec::with_capacity(config.cqt.hop_size * 2),
             next_frame_index: 0,
         })
+    }
+
+    /// Enables or disables the optional 60 Hz 2nd-order Butterworth HPF (`RFC-0006`).
+    ///
+    /// Keep `false` (default) for Golden Vectors and offline P1/P2/P3 evaluation to preserve 100%
+    /// bit-exact parity; enable (`true`) on Live Mic microphone streams.
+    pub fn set_live_hpf(&mut self, enabled: bool) {
+        if self.live_hpf_enabled != enabled {
+            self.live_hpf_enabled = enabled;
+            self.hpf_60hz.reset();
+        }
+    }
+
+    /// Returns whether the 60 Hz Live Mic HPF is currently enabled.
+    #[must_use]
+    pub const fn live_hpf_enabled(&self) -> bool {
+        self.live_hpf_enabled
     }
 
     /// Returns the active [`StreamConfig`].
@@ -86,11 +112,13 @@ impl StreamProcessor {
         self.config
     }
 
-    /// Resets resampler, CQT decimators/ring-buffers, tuning tracker, and frame counter.
+    /// Resets resampler, CQT decimators/ring-buffers, tuning tracker, HPF, and frame counter.
     pub fn reset(&mut self) {
         self.resampler.reset();
         self.cqt.reset();
         self.tuning.reset();
+        self.hpf_60hz.reset();
+        self.rms_ring.clear();
         self.next_frame_index = 0;
     }
 
@@ -125,11 +153,27 @@ impl StreamProcessor {
     }
 
     fn ingest_22k(&mut self, mono_22k: &[f32]) -> Vec<Frame> {
-        let linear_frames = self.cqt.push_linear_frames(mono_22k);
+        let filtered_buf;
+        let active_pcm: &[f32] = if self.live_hpf_enabled {
+            filtered_buf = self.hpf_60hz.process_slice(mono_22k);
+            &filtered_buf
+        } else {
+            mono_22k
+        };
+
+        self.rms_ring.extend_from_slice(active_pcm);
+        let hop = self.config.cqt.hop_size.max(1);
+        let mut hop_rms_dbs = Vec::new();
+        while self.rms_ring.len() >= hop {
+            hop_rms_dbs.push(compute_rms_db(&self.rms_ring[..hop]));
+            self.rms_ring.drain(..hop);
+        }
+
+        let linear_frames = self.cqt.push_linear_frames(active_pcm);
         let hop_sec = self.config.cqt.hop_size as f64 / f64::from(TARGET_SAMPLE_RATE);
         let mut out = Vec::with_capacity(linear_frames.len());
 
-        for linear in linear_frames {
+        for (i, linear) in linear_frames.into_iter().enumerate() {
             let raw_log_cqt = linear_to_log1p(linear);
             let (tuned_log_cqt, est) = if self.config.enable_tuning_compensation {
                 self.tuning.process_frame(&linear)
@@ -137,6 +181,11 @@ impl StreamProcessor {
                 let est = self.tuning.update(&linear);
                 (raw_log_cqt, est)
             };
+
+            let rms_db = hop_rms_dbs
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| compute_rms_db(active_pcm));
 
             let frame_index = self.next_frame_index;
             self.next_frame_index += 1;
@@ -147,6 +196,7 @@ impl StreamProcessor {
                 tuned_log_cqt,
                 tuning_cents: est.cents,
                 tuning_confidence: est.confidence,
+                rms_db,
             });
         }
         out
