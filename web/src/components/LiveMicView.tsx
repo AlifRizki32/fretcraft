@@ -390,11 +390,14 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
           {/* Right Column: Recent Chords + Chord Notes + Guitar Setup */}
           <div className="controls-column">
             <div className="calm-card">
-              <div className="conf-row" style={{ marginBottom: 10 }}>
+              <div className="conf-row" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
                 <span className="micro-label">{t('live.recentTiles')}</span>
-                <span className="mono" style={{ fontSize: '0.72rem', color: 'var(--ivory-muted)' }}>
+                <span
+                  className="mono"
+                  style={{ fontSize: '0.72rem', color: 'var(--ivory-muted)', whiteSpace: 'nowrap' }}
+                >
                   {TUNING_META[tuning].notes.join('-')}
-                  {capo > 0 ? ` · Capo ${capo}` : ''}
+                  {capo > 0 ? ` · Capo\u00A0${capo}` : ''}
                 </span>
               </div>
               <div className="prog-tiles-grid">
@@ -566,7 +569,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                 </div>
 
                 <div className="slider-row">
-                  <span className="control-label" style={{ minWidth: 80 }}>
+                  <span className="control-label slider-label">
                     {t('live.gateThreshold')}
                   </span>
                   <input
@@ -583,10 +586,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                     aria-label={t('live.gateThreshold')}
                     data-testid="gate-threshold-slider"
                   />
-                  <span
-                    className="mono"
-                    style={{ fontSize: '0.73rem', color: 'var(--ivory-muted)', minWidth: 46, textAlign: 'right' }}
-                  >
+                  <span className="mono slider-value">
                     {noiseGate.openDb} dB
                   </span>
                 </div>
@@ -647,7 +647,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                     </button>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <div className="lag-row">
                     <span className="control-label">{t('live.lagLabel')}</span>
                     <div className="seg-group" role="group" aria-label={t('live.lagLabel')}>
                       {ALLOWED_VITERBI_LAGS.map((lag) => (

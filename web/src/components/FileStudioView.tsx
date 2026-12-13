@@ -242,7 +242,10 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
     if (!activeSegment || activeSegment.symbol === 'N') return t('live.noChord');
     const comp = analyzeChordComposition(activeSegment.harte, activeSegment.state, activeSegment.bass);
     const quality = locale === 'id' ? comp.qualityNameId : comp.qualityNameEn;
-    const capoSuffix = studioResult && studioResult.activeCapo > 0 ? ` · Capo ${studioResult.activeCapo}` : '';
+    const capoSuffix =
+      studioResult && studioResult.activeCapo > 0
+        ? ` · Capo\u00A0${studioResult.activeCapo}`
+        : '';
     return `${quality}${capoSuffix}`;
   }, [activeSegment, studioResult, locale, t]);
 
@@ -496,9 +499,12 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
               {/* Right Column: Progression Flow + Chord Notes + Tuning & Smart Capo */}
               <div className="controls-column">
                 <div className="calm-card">
-                  <div className="conf-row" style={{ marginBottom: 10 }}>
+                  <div className="conf-row" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
                     <span className="micro-label">{t('studio.tileWindow')}</span>
-                    <span className="mono" style={{ fontSize: '0.73rem', color: 'var(--ivory-muted)' }}>
+                    <span
+                      className="mono"
+                      style={{ fontSize: '0.73rem', color: 'var(--ivory-muted)', whiteSpace: 'nowrap' }}
+                    >
                       {TUNING_META[studioResult.tuning].notes.join('-')}
                     </span>
                   </div>

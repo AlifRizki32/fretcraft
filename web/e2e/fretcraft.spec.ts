@@ -393,6 +393,32 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
       }
     }
 
+    const mobileDir = process.env.FRETCRAFT_CAPTURE_MOBILE_DIR;
+    if (mobileDir) {
+      const mobCtx = await page.context().browser()!.newContext({
+        viewport: { width: 390, height: 844 },
+        deviceScaleFactor: 2,
+        isMobile: true,
+        hasTouch: true,
+        permissions: ['microphone'],
+      });
+      try {
+        const mobPage = await mobCtx.newPage();
+        await mobPage.goto('http://127.0.0.1:4173/studio');
+        await waitForModelReady(mobPage);
+        await mobPage.getByTestId('studio-file-input').setInputFiles(wavHandle.wavPath);
+        await expect(mobPage.getByTestId('studio-export-lab')).toBeVisible({ timeout: 90_000 });
+        await mobPage.waitForTimeout(350);
+        fs.mkdirSync(mobileDir, { recursive: true });
+        await mobPage.screenshot({
+          path: path.join(mobileDir, 'mobile_studio.png'),
+          fullPage: true,
+        });
+      } finally {
+        await mobCtx.close();
+      }
+    }
+
     // Switch tunings: EADGBE -> Drop-D -> DADGAD (verify fretboard & composition strings update)
     const tuningSelect = page.locator('#studio-tuning-select');
     await tuningSelect.selectOption('drop_d');
@@ -524,17 +550,53 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
           await expect(hiPage.getByTestId('committed-chord-symbol')).toHaveText(/^(C|G|Am|F)$/, {
             timeout: 15_000,
           });
-          await expect(hiPage.getByTestId('composition-tones')).toContainText(/[A-G]/, {
-            timeout: 5_000,
+          // Wait briefly for chord stability, confirm still active chord (not rest gap), then capture immediately
+          await hiPage.waitForTimeout(180);
+          await expect(hiPage.getByTestId('committed-chord-symbol')).toHaveText(/^(C|G|Am|F)$/, {
+            timeout: 10_000,
           });
           fs.mkdirSync(fig7Dir, { recursive: true });
           await hiPage.screenshot({
             path: path.join(fig7Dir, 'fig7_live_mic.png'),
             fullPage: true,
           });
+          await expect(hiPage.getByTestId('composition-tones')).toContainText(/[A-G]/, {
+            timeout: 5_000,
+          });
           await hiPage.getByTestId('live-mic-toggle').click();
         } finally {
           await hiCtx.close();
+        }
+      }
+
+      const mobileDir = process.env.FRETCRAFT_CAPTURE_MOBILE_DIR;
+      if (mobileDir) {
+        const mobCtx = await browser.newContext({
+          viewport: { width: 390, height: 844 },
+          deviceScaleFactor: 2,
+          isMobile: true,
+          hasTouch: true,
+          permissions: ['microphone'],
+        });
+        try {
+          const mobPage = await mobCtx.newPage();
+          await mobPage.goto('http://127.0.0.1:4173/');
+          await waitForModelReady(mobPage);
+          await mobPage.getByTestId('live-mic-toggle').click();
+          await expect(mobPage.getByTestId('committed-chord-symbol')).toHaveText(/^(C|G|Am|F)$/, {
+            timeout: 15_000,
+          });
+          await expect(mobPage.getByTestId('composition-tones')).toContainText(/[A-G]/, {
+            timeout: 5_000,
+          });
+          fs.mkdirSync(mobileDir, { recursive: true });
+          await mobPage.screenshot({
+            path: path.join(mobileDir, 'mobile_live.png'),
+            fullPage: true,
+          });
+          await mobPage.getByTestId('live-mic-toggle').click();
+        } finally {
+          await mobCtx.close();
         }
       }
 
@@ -611,6 +673,10 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
 
       await page.goto('http://127.0.0.1:4173/');
       await waitForModelReady(page);
+      const ovInitial = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      expect(ovInitial).toBeLessThanOrEqual(1);
 
       // Engage Chrome DevTools Protocol 4x CPU throttling on BOTH page and Dedicated Module Worker
       const cdp = await context.newCDPSession(page);
@@ -649,6 +715,10 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
       await page.evaluate(() => window.__FRETCRAFT_TELEMETRY__?.reset());
       await page.waitForTimeout(7500);
       const snapLv1 = await readTelemetry(page);
+      const ovRunning = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      expect(ovRunning).toBeLessThanOrEqual(1);
 
       await page.getByTestId('live-mic-toggle').click();
       await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });

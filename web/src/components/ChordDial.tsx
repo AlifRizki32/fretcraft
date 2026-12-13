@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useCallback, useLayoutEffect, useRef } from 'react';
+import { chordFontScale } from '../lib/dialFit';
 
 interface ChordDialProps {
   chordSymbol: string;
@@ -11,7 +12,9 @@ interface ChordDialProps {
 }
 
 /**
- * Minimalist Analog Vinyl & Satin Champagne Brass Chord Dial centerpiece.
+ * Luxury Analog Vinyl & Satin Champagne Brass Chord Dial centerpiece.
+ * Scales dynamically via `--dial-size` and guarantees any chord symbol (up to 9+ chars)
+ * fits cleanly inside the center medallion without truncation or ellipsis.
  */
 export const ChordDial: React.FC<ChordDialProps> = ({
   chordSymbol,
@@ -22,55 +25,93 @@ export const ChordDial: React.FC<ChordDialProps> = ({
   symbolTestId,
   cardTestId,
 }) => {
+  const labelRef = useRef<HTMLDivElement | null>(null);
+  const symbolRef = useRef<HTMLDivElement | null>(null);
+
+  const fitSymbol = useCallback(() => {
+    const el = symbolRef.current;
+    if (!el) return;
+    el.style.transform = '';
+    const cw = el.clientWidth;
+    const sw = el.scrollWidth;
+    if (cw > 0 && sw > cw) {
+      const ratio = Math.max(0.45, (cw / sw) * 0.98);
+      el.style.transform = `scale(${ratio.toFixed(4)})`;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    fitSymbol();
+    const labelEl = labelRef.current;
+    if (!labelEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      fitSymbol();
+    });
+    observer.observe(labelEl);
+    return () => observer.disconnect();
+  }, [chordSymbol, fitSymbol]);
+
+  const fontScale = chordFontScale(chordSymbol);
+
   return (
-    <div
-      className={`vinyl-stage ${active ? 'active' : ''} ${spinning ? 'spinning' : ''}`}
-      data-testid={cardTestId}
-    >
-      <div className="vinyl-strobe-ring">
-        <div className="vinyl-disc" />
-      </div>
-
-      {/* Subtle Satin Gold Tonearm Accent */}
-      <svg className="vinyl-tonearm" viewBox="0 0 80 170" aria-hidden="true">
-        <circle cx="58" cy="18" r="11" fill="#221912" stroke="#DDBB74" strokeWidth="2.2" />
-        <circle cx="58" cy="18" r="4.5" fill="#F3DFAC" />
-        <path
-          d="M58 22 L46 112 L34 134"
-          fill="none"
-          stroke="url(#brassArmGrad)"
-          strokeWidth="4.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <rect
-          x="25"
-          y="130"
-          width="13"
-          height="19"
-          rx="3"
-          transform="rotate(24 32 140)"
-          fill="#1E1712"
-          stroke="#DDBB74"
-          strokeWidth="1.5"
-        />
-        <circle cx="30" cy="145" r="2.2" fill="#38CFA0" />
-        <defs>
-          <linearGradient id="brassArmGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#F6E5B6" />
-            <stop offset="50%" stopColor="#DDBB74" />
-            <stop offset="100%" stopColor="#8F6E2E" />
-          </linearGradient>
-        </defs>
-      </svg>
-
-      {/* Satin Champagne Brass Center Medallion */}
-      <div className="vinyl-center-label">
-        <span className="vinyl-label-eyebrow">{eyebrow}</span>
-        <div className="vinyl-chord-big" data-testid={symbolTestId}>
-          {chordSymbol}
+    <div className="vinyl-plinth">
+      <div
+        className={`vinyl-stage ${active ? 'active' : ''} ${spinning ? 'spinning' : ''}`}
+        data-testid={cardTestId}
+      >
+        <div className="vinyl-platter-ring" aria-hidden="true" />
+        <div className="vinyl-strobe-ring" aria-hidden="true">
+          <div className="vinyl-disc" />
         </div>
-        <span className="vinyl-chord-sub">{subtitle}</span>
+        <div className="vinyl-sheen" aria-hidden="true" />
+
+        {/* Subtle Satin Champagne Pivot Tonearm Accent */}
+        <svg className="vinyl-tonearm" viewBox="0 0 80 170" aria-hidden="true">
+          <circle cx="58" cy="18" r="11.5" fill="#1F1711" stroke="#E5C682" strokeWidth="2.2" />
+          <circle cx="58" cy="18" r="4.5" fill="#F5E3B3" />
+          <path
+            d="M58 22 L46 112 L34 134"
+            fill="none"
+            stroke="url(#brassArmGrad)"
+            strokeWidth="4.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <rect
+            x="25"
+            y="130"
+            width="13"
+            height="19"
+            rx="3"
+            transform="rotate(24 32 140)"
+            fill="#1A130F"
+            stroke="#E5C682"
+            strokeWidth="1.5"
+          />
+          <circle cx="30" cy="145" r="2.2" fill="#38CFA0" />
+          <defs>
+            <linearGradient id="brassArmGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#FAF0CE" />
+              <stop offset="50%" stopColor="#DFBC74" />
+              <stop offset="100%" stopColor="#8F6E2E" />
+            </linearGradient>
+          </defs>
+        </svg>
+
+        {/* Satin Champagne Brass Center Medallion */}
+        <div ref={labelRef} className="vinyl-center-label">
+          <div className="vinyl-spindle" aria-hidden="true" />
+          <span className="vinyl-label-eyebrow">{eyebrow}</span>
+          <div
+            ref={symbolRef}
+            className="vinyl-chord-big"
+            style={{ fontSize: `calc(var(--dial-size) * 0.2 * ${fontScale})` }}
+            data-testid={symbolTestId}
+          >
+            {chordSymbol}
+          </div>
+          <span className="vinyl-chord-sub">{subtitle}</span>
+        </div>
       </div>
     </div>
   );
