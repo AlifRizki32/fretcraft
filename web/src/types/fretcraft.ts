@@ -135,12 +135,70 @@ export interface LiveNoiseGateSettings {
   gateEnabled: boolean;
 }
 
+export interface LiveInputAgcSettings {
+  autoGainEnabled: boolean;
+  manualBoostDb: number;
+  targetRmsDb: number;
+}
+
 export interface RoomCalibrationSummary {
   noiseFloorDb: number;
   ambientHarmonicityP90: number;
   adaptedOpenDb: number;
   adaptedMinHarmonicity: number;
   framesMeasured: number;
+  contaminationDetected?: boolean;
+}
+
+export type DiagnosticKillReason =
+  | 'NONE'
+  | 'LOW_CQT_ZSCORE'
+  | 'GATE_RMS_CLOSED'
+  | 'GATE_HPS_BLOCKED'
+  | 'VITERBI_STUCK_IN_N'
+  | 'TRANSIENT_HOLD'
+  | 'SMOOTHER_CONF_LT_MIN'
+  | 'SMOOTHER_MARGIN_BLOCKED';
+
+export interface DiagnosticHopTrace {
+  hop: number;
+  timeSec: number;
+  rawRmsDb: number;
+  agcGainDb: number;
+  cqtRawMean: number;
+  cqtZMean: number;
+  cqtZMax: number;
+  tuningCents: number;
+  logHps: number;
+  spectralFlatness: number;
+  gateOpen: boolean;
+  rawRootTop1: string;
+  rawRootMass: number;
+  rawStateTop1: string;
+  rawStateProb: number;
+  rawStateTop2: string;
+  boundaryProb: number;
+  viterbiCommitted: string;
+  smootherDisplayed: string;
+  killReason: DiagnosticKillReason;
+}
+
+export interface Diagnostic4WayPathSummary {
+  nonNSequence: string[];
+  uniqueChords: string[];
+  activeChordFramePct: number;
+  totalFrames: number;
+}
+
+export interface LiveDiagnostic4WayReport {
+  sampleRateHz: number;
+  durationSec: number;
+  numHops: number;
+  studioHsmm: Diagnostic4WayPathSummary;
+  liveRaw: Diagnostic4WayPathSummary;
+  liveSoftAgc: Diagnostic4WayPathSummary;
+  liveFull06f: Diagnostic4WayPathSummary;
+  hopTraces: DiagnosticHopTrace[];
 }
 
 export interface LiveChordUpdate {
@@ -169,6 +227,7 @@ export interface LiveChordUpdate {
   soloLikely: boolean;
   gateOpen: boolean;
   rmsDb: number;
+  agcGainDb: number;
   harmonicityScore: number;
   spectralFlatness: number;
   noiseFloorDb: number;
@@ -280,6 +339,7 @@ export type WorkerRequest =
       enableTuningCompensation: boolean;
       noiseGate: LiveNoiseGateSettings;
       stability: LiveStabilitySettings;
+      inputAgc?: LiveInputAgcSettings;
     }
   | {
       type: 'live_config';
@@ -289,6 +349,13 @@ export type WorkerRequest =
       profile: OptimizationProfileId;
       noiseGate: LiveNoiseGateSettings;
       stability: LiveStabilitySettings;
+      inputAgc?: LiveInputAgcSettings;
+    }
+  | {
+      type: 'live_diagnose_pcm';
+      requestId: string;
+      samples: Float32Array;
+      sampleRate: number;
     }
   | {
       type: 'live_calibrate_start';
@@ -353,6 +420,11 @@ export type WorkerResponse =
   | {
       type: 'live_calibration_result';
       result: RoomCalibrationSummary;
+    }
+  | {
+      type: 'live_diagnostic_report';
+      requestId: string;
+      report: LiveDiagnostic4WayReport;
     }
   | {
       type: 'studio_progress';

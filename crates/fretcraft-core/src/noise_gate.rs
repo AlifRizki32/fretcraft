@@ -1,10 +1,12 @@
-//! Live Mic Anti-Noise Stack (`RFC-0006`):
+//! Live Mic Anti-Noise & Input Gain-Invariance Stack (`RFC-0006` + `RFC-0008`):
 //! 1. 2nd-order Butterworth High-Pass Filter (`fc = 60 Hz`, below Drop-D `D2 = 73.42 Hz`).
-//! 2. Parallel Log-Harmonic Product Spectrum (**Log-HPS**) on `hybrid_asym_vqt` (`24 bpo`, `144` bins,
-//!    harmonic offsets `Δ = {0, 24, 38, 48}` across guitar fundamental range `D2..E5`) + **Spectral
-//!    Flatness** (`geometric_mean / arithmetic_mean`) with zero extra FFT.
-//! 3. Adaptive RMS Noise Gate with Hysteresis (`close_db = open_db - 6 dB`), 200 ms sustain hangover,
-//!    and 2-second room-noise calibration.
+//! 2. Branch-isolated Causal Soft Input Pre-AGC ([`LivePreAgc`]) with Noise-Floor Freeze (`RFC-0008`),
+//!    applied exclusively to the CQT feature branch while keeping `raw_rms_db` & VU unboosted.
+//! 3. Parallel Log-Harmonic Product Spectrum (**Log-HPS**, `p25` floor + warm-guitar harmonic rescue)
+//!    on `hybrid_asym_vqt` (`24 bpo`, `144` bins, offsets `Δ = {0, 24, 38, 48}` across `D2..E5`) +
+//!    **Spectral Flatness** (`geometric_mean / arithmetic_mean`) with zero extra FFT.
+//! 4. Adaptive RMS Noise Gate with Hysteresis (`close_db = open_db - 6 dB`), 200 ms sustain hangover,
+//!    and 2-second room-noise calibration (`<= -34 dBFS` safety ceiling + contamination guard).
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
@@ -147,12 +149,14 @@ pub fn compute_log_hps_and_flatness(raw_log_cqt: &[f32; NUM_CQT_BINS]) -> Harmon
         };
     }
 
-    // 1. Frame median in active band `0..ACTIVE_BAND_END_BIN` for scale-invariant prominence.
+    // 1. Frame 35th-percentile (`p35`) in active band `0..ACTIVE_BAND_END_BIN` for scale-invariant
+    // prominence without dense 6-string polyphonic self-masking (`RFC-0008`).
     let mut sorted = [0.0_f64; ACTIVE_BAND_END_BIN];
     sorted.copy_from_slice(&lin[..ACTIVE_BAND_END_BIN]);
     sorted.sort_by(|a, b| a.total_cmp(b));
-    let median_lin = 0.5 * (sorted[ACTIVE_BAND_END_BIN / 2 - 1] + sorted[ACTIVE_BAND_END_BIN / 2]);
-    let ref_floor = median_lin.max(MAG_EPS);
+    let p35_idx = (ACTIVE_BAND_END_BIN * 35) / 100;
+    let p35_lin = 0.5 * (sorted[p35_idx - 1] + sorted[p35_idx]);
+    let ref_floor = p35_lin.max(MAG_EPS);
 
     // 2. Spectral Flatness = exp(mean(ln(m + eps))) / mean(m + eps) over active band.
     let mut sum_lin = 0.0_f64;
@@ -172,7 +176,8 @@ pub fn compute_log_hps_and_flatness(raw_log_cqt: &[f32; NUM_CQT_BINS]) -> Harmon
     let flatness = (geom_mean / arith_mean.max(MAG_EPS)).clamp(0.0, 1.0);
 
     // 3. Log-HPS across Δ = {0, 24, 38, 48} for guitar fundamentals `D2..E5` (`0..=76`).
-    // Guard against single-tone whistles/50 Hz leakage via `upper_avg * 1.5` coincidence cap.
+    // Preserves warm nylon / quiet / 4 kHz-LPF laptop-mic guitars via 2-strongest upper harmonic
+    // support while still blocking single-tone 50 Hz hum / whistles (`c2 ≈ 0, c3 ≈ 0`).
     let mut best_score = f64::NEG_INFINITY;
     let mut best_bin = 0_usize;
     for b in 0..=LOG_HPS_MAX_FUND_BIN {
@@ -182,8 +187,20 @@ pub fn compute_log_hps_and_flatness(raw_log_cqt: &[f32; NUM_CQT_BINS]) -> Harmon
         let c3 = log_prom[b3].max(log_prom[b3 + 1]).clamp(-1.5, 4.5);
         let b4 = b + LOG_HPS_OFFSETS[3];
         let c4 = log_prom[b4].max(log_prom[b4 + 1]).clamp(-1.5, 4.5);
-        let upper_avg = (c2.max(0.0) + c3.max(0.0) + c4.max(0.0)) / 3.0;
-        let hps = (0.25 * (c1 + c2 + c3 + c4)).min(upper_avg * 1.5);
+
+        let u2 = c2.max(0.0);
+        let u3 = c3.max(0.0);
+        let u4 = c4.max(0.0);
+        let upper_avg3 = (u2 + u3 + u4) / 3.0;
+        let min_u = u2.min(u3).min(u4);
+        let upper_best2 = (u2 + u3 + u4 - min_u) * 0.5;
+
+        let raw_hps4 = 0.25 * (c1 + c2 + c3 + c4);
+        let warm_hps3 = 0.40 * c1 + 0.38 * c2 + 0.22 * c3.max(c4);
+        // Require genuine 2nd-harmonic (`2*f0 <= 1.32 kHz`) or multi-harmonic coincidence so
+        // 50 Hz step-onset skirts / pure single tones cannot masquerade as guitar chords.
+        let octave_guard = if u2 < 0.20 { upper_avg3 * 1.35 } else { (upper_avg3 * 1.55).max(upper_best2 * 1.28) };
+        let hps = raw_hps4.max(warm_hps3 * 0.90).min(octave_guard);
         if hps > best_score {
             best_score = hps;
             best_bin = b;
@@ -261,7 +278,7 @@ impl NoiseGateConfig {
             NoiseGatePreset::Quiet => Self {
                 open_db: -50.0,
                 hysteresis_db: 6.0,
-                min_harmonicity: 1.05,
+                min_harmonicity: 0.92,
                 max_spectral_flatness: 0.68,
                 hangover_ms: 220.0,
                 hop_ms,
@@ -271,7 +288,7 @@ impl NoiseGateConfig {
             NoiseGatePreset::Normal => Self {
                 open_db: -44.0,
                 hysteresis_db: 6.0,
-                min_harmonicity: 1.25,
+                min_harmonicity: 1.08,
                 max_spectral_flatness: 0.62,
                 hangover_ms: 200.0,
                 hop_ms,
@@ -281,7 +298,7 @@ impl NoiseGateConfig {
             NoiseGatePreset::Noisy => Self {
                 open_db: -36.0,
                 hysteresis_db: 6.0,
-                min_harmonicity: 1.45,
+                min_harmonicity: 1.32,
                 max_spectral_flatness: 0.54,
                 hangover_ms: 180.0,
                 hop_ms,
@@ -318,16 +335,235 @@ pub struct NoiseGateDecision {
 /// Summary returned after finishing a 2-second room-noise calibration window.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RoomCalibrationResult {
-    /// Estimated ambient room noise floor in dBFS (75th percentile).
+    /// Estimated ambient room noise floor in dBFS.
     pub noise_floor_db: f32,
     /// 90th-percentile ambient Log-HPS score observed during silence.
     pub ambient_harmonicity_p90: f32,
-    /// Adaptive `open_db` applied (`clamp(noise_floor_db + 10 dB, -56, -24)`).
+    /// Adaptive `open_db` applied (`clamp(noise_floor_db + 10 dB, -56, -34)`).
     pub adapted_open_db: f32,
-    /// Adaptive `min_harmonicity` applied (`clamp(ambient_harmonicity_p90 + 0.35, 1.05, 1.85)`).
+    /// Adaptive `min_harmonicity` applied (`clamp(ambient_harmonicity_p90 + 0.25, 0.92, 1.55)`).
     pub adapted_min_harmonicity: f32,
     /// Number of ambient frames measured.
     pub frames_measured: usize,
+    /// True if plucking/speech (`> -32 dBFS` or transient jump) contaminated the 2s calibration.
+    pub contamination_detected: bool,
+}
+
+/// Configuration for the Branch-Isolated Causal Soft Input Pre-AGC (`RFC-0008`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LiveAgcConfig {
+    /// Master enable flag (`false` by default in `StreamProcessor` to preserve 100% Golden Vector parity).
+    pub enabled: bool,
+    /// Target active guitar RMS level in dBFS matching `P2_LPO` training manifold (`-20.0`).
+    pub target_rms_db: f32,
+    /// Maximum automatic upward gain in dB (`+22.0`).
+    pub max_boost_db: f32,
+    /// Minimum automatic downward trim in dB for hot audio interfaces (`-6.0`).
+    pub min_gain_db: f32,
+    /// Additional user manual input boost trim in dB (`0.0..+18.0`).
+    pub manual_boost_db: f32,
+    /// Estimated room noise floor in dBFS; signals below `max(noise_floor_db + 6, -52)` freeze/relax to `0 dB`.
+    pub noise_floor_db: f32,
+}
+
+impl Default for LiveAgcConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            target_rms_db: -20.0,
+            max_boost_db: 22.0,
+            min_gain_db: -6.0,
+            manual_boost_db: 0.0,
+            noise_floor_db: -54.0,
+        }
+    }
+}
+
+/// Causal sub-block envelope follower & soft Pre-AGC (`22_050 Hz`) with Noise-Floor Freeze.
+///
+/// Applied ONLY to the signal branch entering `CqtEngine` so `raw_rms_db`, VU meter, and
+/// [`LiveNoiseGate`] threshold checks never suffer from noise pumping (`RFC-0008` Guardrail #1).
+#[derive(Debug, Clone)]
+pub struct LivePreAgc {
+    config: LiveAgcConfig,
+    env_sq: f64,
+    env_initialized: bool,
+    current_gain_db: f32,
+}
+
+impl Default for LivePreAgc {
+    fn default() -> Self {
+        Self::new(LiveAgcConfig::default())
+    }
+}
+
+impl LivePreAgc {
+    const SUBBLOCK_LEN: usize = 64;
+
+    /// Constructs a new [`LivePreAgc`].
+    #[must_use]
+    pub fn new(config: LiveAgcConfig) -> Self {
+        Self {
+            config,
+            env_sq: 0.0,
+            env_initialized: false,
+            current_gain_db: 0.0,
+        }
+    }
+
+    /// Returns the active [`LiveAgcConfig`].
+    #[must_use]
+    pub const fn config(&self) -> LiveAgcConfig {
+        self.config
+    }
+
+    /// Updates [`LiveAgcConfig`] smoothly without audio clicks.
+    pub fn set_config(&mut self, config: LiveAgcConfig) {
+        self.config = config;
+        if !config.enabled && config.manual_boost_db.abs() < 1e-4 {
+            self.current_gain_db = 0.0;
+        }
+    }
+
+    /// Updates the tracked ambient room noise floor used by the noise-floor freeze detector.
+    pub fn set_noise_floor_db(&mut self, noise_floor_db: f32) {
+        self.config.noise_floor_db = noise_floor_db.clamp(-90.0, -20.0);
+    }
+
+    /// Returns whether either automatic Pre-AGC or manual input boost is active.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.config.enabled || self.config.manual_boost_db.abs() > 1e-4
+    }
+
+    /// Current applied gain in dB.
+    #[must_use]
+    pub const fn current_gain_db(&self) -> f32 {
+        self.current_gain_db
+    }
+
+    /// Resets envelope and gain state cleanly.
+    pub fn reset(&mut self) {
+        self.env_sq = 0.0;
+        self.env_initialized = false;
+        self.current_gain_db = 0.0;
+    }
+
+    #[inline]
+    fn soft_limit(x: f32) -> f32 {
+        let a = x.abs();
+        if a <= 0.85 {
+            x
+        } else {
+            let excess = (a - 0.85) / 0.13;
+            let limited = 0.85 + 0.13 * excess.tanh();
+            x.signum() * limited
+        }
+    }
+
+    /// Processes a slice of post-HPF `22_050 Hz` PCM samples into a new CQT-branch buffer and
+    /// returns `(boosted_pcm, mean_applied_gain_db)`.
+    #[must_use]
+    pub fn process_cqt_branch(&mut self, unboosted_22k: &[f32]) -> (Vec<f32>, f32) {
+        if unboosted_22k.is_empty() {
+            return (Vec::new(), self.current_gain_db);
+        }
+        if !self.is_active() {
+            self.current_gain_db = 0.0;
+            return (unboosted_22k.to_vec(), 0.0);
+        }
+
+        let sr = f64::from(TARGET_SAMPLE_RATE);
+        let mut out = Vec::with_capacity(unboosted_22k.len());
+        let mut gain_db_acc = 0.0_f64;
+        let mut sub_cnt = 0_usize;
+
+        let freeze_thr_db = (self.config.noise_floor_db + 7.5).max(-50.0);
+        let min_g = self.config.min_gain_db.min(0.0);
+        let max_g = (self.config.max_boost_db + self.config.manual_boost_db.max(0.0)).clamp(0.0, 30.0);
+
+        let mut offset = 0;
+        while offset < unboosted_22k.len() {
+            let end = (offset + Self::SUBBLOCK_LEN).min(unboosted_22k.len());
+            let blk = &unboosted_22k[offset..end];
+            let dt = blk.len() as f64 / sr;
+
+            let mut sum_sq = 0.0_f64;
+            for &s in blk {
+                let v = f64::from(s);
+                sum_sq += v * v;
+            }
+            let blk_sq = sum_sq / blk.len() as f64;
+
+            if !self.env_initialized {
+                self.env_sq = blk_sq;
+                self.env_initialized = true;
+            } else {
+                // Unbiased 40 ms RMS power integration avoids broadband pink-noise crest upward bias
+                let tau_env = if blk_sq >= self.env_sq { 0.035 } else { 0.065 };
+                let a_env = 1.0 - (-dt / tau_env).exp();
+                self.env_sq += a_env * (blk_sq - self.env_sq);
+            }
+
+            let env_rms_db = if self.env_sq <= 1e-12 {
+                -120.0_f32
+            } else {
+                (10.0 * self.env_sq.log10()).clamp(-120.0, 0.0) as f32
+            };
+
+            let prev_gain_db = self.current_gain_db;
+            let desired_gain_db = if env_rms_db > freeze_thr_db {
+                if self.config.enabled {
+                    (self.config.target_rms_db - env_rms_db + self.config.manual_boost_db)
+                        .clamp(min_g, max_g)
+                } else {
+                    self.config.manual_boost_db.clamp(min_g, max_g)
+                }
+            } else {
+                // Noise-floor freeze: relax back to 0 dB during silence / ambient room noise!
+                0.0
+            };
+
+            // Prevent sustain-tail pumping inside the 32-frame Conformer window:
+            // - Fast wake-up from silence (`40 ms`) so the first quiet chord registers immediately,
+            // - Fast downward ducking on louder attacks (`20 ms`),
+            // - Slow upward gain riding (`650 ms`) during active chord decay tails so natural string
+            //   decay dynamics and chord-change contrast are preserved!
+            let is_decaying_sustain = blk_sq < self.env_sq && prev_gain_db >= 3.5;
+            let tau_gain = if env_rms_db <= freeze_thr_db {
+                0.480
+            } else if desired_gain_db < prev_gain_db {
+                0.020
+            } else if is_decaying_sustain {
+                0.650
+            } else {
+                0.040
+            };
+            let a_gain = (1.0 - (-dt / tau_gain).exp()) as f32;
+            let next_gain_db = prev_gain_db + a_gain * (desired_gain_db - prev_gain_db);
+            self.current_gain_db = next_gain_db;
+
+            let g0 = 10.0_f32.powf(prev_gain_db / 20.0);
+            let g1 = 10.0_f32.powf(next_gain_db / 20.0);
+            let inv_len = 1.0 / blk.len().max(1) as f32;
+            for (i, &s) in blk.iter().enumerate() {
+                let frac = (i + 1) as f32 * inv_len;
+                let g = g0 + (g1 - g0) * frac;
+                out.push(Self::soft_limit(s * g));
+            }
+
+            gain_db_acc += f64::from(next_gain_db);
+            sub_cnt += 1;
+            offset = end;
+        }
+
+        let mean_gain_db = if sub_cnt > 0 {
+            (gain_db_acc / sub_cnt as f64) as f32
+        } else {
+            self.current_gain_db
+        };
+        (out, mean_gain_db)
+    }
 }
 
 /// Stateful Adaptive RMS + Log-HPS Harmonicity Gate with Hysteresis, Hangover & 2s Calibration.
@@ -387,7 +623,7 @@ impl LiveNoiseGate {
         self.cal_harm_samples.clear();
     }
 
-    /// Finalizes ambient room-noise calibration and adapts `open_db` & `min_harmonicity`.
+    /// Finalizes ambient room-noise calibration and adapts `open_db` (`<= -34 dBFS`) & `min_harmonicity`.
     pub fn finish_calibration(&mut self) -> RoomCalibrationResult {
         self.calibrating = false;
         let n = self.cal_rms_samples.len();
@@ -398,21 +634,40 @@ impl LiveNoiseGate {
                 adapted_open_db: self.config.open_db,
                 adapted_min_harmonicity: self.config.min_harmonicity,
                 frames_measured: 0,
+                contamination_detected: false,
             };
         }
 
         let mut rms_sorted = self.cal_rms_samples.clone();
         rms_sorted.sort_by(|a, b| a.total_cmp(b));
-        let p75_idx = ((n * 3) / 4).min(n - 1);
-        let noise_floor_db = rms_sorted[p75_idx];
+        let p25_rms = rms_sorted[(n / 4).min(n - 1)];
+        let p75_rms = rms_sorted[((n * 3) / 4).min(n - 1)];
+        let p90_rms = rms_sorted[((n * 9) / 10).min(n - 1)];
+        let max_rms = rms_sorted[n - 1];
 
         let mut harm_sorted = self.cal_harm_samples.clone();
         harm_sorted.sort_by(|a, b| a.total_cmp(b));
-        let p90_idx = ((n * 9) / 10).min(n - 1);
-        let ambient_harm_p90 = harm_sorted[p90_idx];
+        let p50_harm = harm_sorted[(n / 2).min(n - 1)];
+        let p90_harm = harm_sorted[((n * 9) / 10).min(n - 1)];
 
-        let adapted_open_db = (noise_floor_db + 10.0).clamp(-56.0, -24.0);
-        let adapted_min_harmonicity = (ambient_harm_p90 + 0.35).clamp(1.05, 1.85);
+        // Detect accidental guitar strum or loud speech during the 2-second silent calibration
+        let contamination_detected =
+            max_rms > -32.0 || ((p90_rms - p25_rms) > 9.0 && p90_harm > 1.35);
+
+        let noise_floor_db = if contamination_detected {
+            p25_rms
+        } else {
+            p75_rms
+        };
+        let ambient_harm_ref = if contamination_detected {
+            p50_harm
+        } else {
+            p90_harm
+        };
+
+        // Guardrail #4: cap automatic room calibration at `-34.0 dBFS` while manual slider stays unrestricted
+        let adapted_open_db = (noise_floor_db + 10.0).clamp(-56.0, -34.0);
+        let adapted_min_harmonicity = (ambient_harm_ref + 0.25).clamp(0.92, 1.48);
 
         self.noise_floor_db = noise_floor_db;
         self.config.open_db = adapted_open_db;
@@ -422,23 +677,37 @@ impl LiveNoiseGate {
 
         RoomCalibrationResult {
             noise_floor_db,
-            ambient_harmonicity_p90: ambient_harm_p90,
+            ambient_harmonicity_p90: ambient_harm_ref,
             adapted_open_db,
             adapted_min_harmonicity,
             frames_measured: n,
+            contamination_detected,
         }
     }
 
-    /// Evaluates one CQT frame + post-HPF RMS level through the adaptive gate state machine.
+    /// Evaluates one CQT frame + unboosted post-HPF RMS level through the adaptive gate state machine.
     pub fn process_frame(
         &mut self,
         rms_db: f32,
         raw_log_cqt: &[f32; NUM_CQT_BINS],
     ) -> NoiseGateDecision {
+        self.process_frame_with_agc(rms_db, raw_log_cqt, 0.0)
+    }
+
+    /// Branch-isolated evaluation (`RFC-0008` Guardrail #1): uses unboosted `raw_rms_db` and unscales
+    /// `cqt_peak_linear` by `agc_gain_db` so Pre-AGC can never pump ambient noise to open the gate.
+    pub fn process_frame_with_agc(
+        &mut self,
+        raw_rms_db: f32,
+        raw_log_cqt: &[f32; NUM_CQT_BINS],
+        agc_gain_db: f32,
+    ) -> NoiseGateDecision {
         let hm = compute_log_hps_and_flatness(raw_log_cqt);
+        let agc_lin = 10.0_f32.powf(agc_gain_db.max(0.0) / 20.0);
+        let unboosted_peak_lin = hm.cqt_peak_linear / agc_lin.max(1.0);
 
         if self.calibrating {
-            self.cal_rms_samples.push(rms_db);
+            self.cal_rms_samples.push(raw_rms_db);
             self.cal_harm_samples.push(hm.harmonicity_score);
         }
 
@@ -446,7 +715,7 @@ impl LiveNoiseGate {
             self.is_open = true;
             return NoiseGateDecision {
                 gate_open: true,
-                rms_db,
+                rms_db: raw_rms_db,
                 harmonicity_score: hm.harmonicity_score,
                 spectral_flatness: hm.spectral_flatness,
                 open_db: self.config.open_db,
@@ -460,12 +729,12 @@ impl LiveNoiseGate {
         let close_db = self.config.close_db();
 
         let harmonic_ok_open = if self.config.harmonic_gate_enabled {
-            let sfm_limit = if hm.harmonicity_score >= self.config.min_harmonicity * 1.45 {
-                (self.config.max_spectral_flatness + 0.08).min(0.72)
+            let sfm_limit = if hm.harmonicity_score >= self.config.min_harmonicity * 1.40 {
+                (self.config.max_spectral_flatness + 0.08).min(0.74)
             } else {
                 self.config.max_spectral_flatness
             };
-            hm.cqt_peak_linear >= MIN_INBAND_CQT_PEAK
+            unboosted_peak_lin >= MIN_INBAND_CQT_PEAK
                 && hm.harmonicity_score >= self.config.min_harmonicity
                 && hm.spectral_flatness <= sfm_limit
         } else {
@@ -473,21 +742,21 @@ impl LiveNoiseGate {
         };
 
         let harmonic_ok_hold = if self.config.harmonic_gate_enabled {
-            hm.cqt_peak_linear >= MIN_INBAND_CQT_PEAK * 0.5
-                && hm.harmonicity_score >= self.config.min_harmonicity * 0.78
-                && hm.spectral_flatness <= (self.config.max_spectral_flatness + 0.12).min(0.76)
+            unboosted_peak_lin >= MIN_INBAND_CQT_PEAK * 0.4
+                && hm.harmonicity_score >= self.config.min_harmonicity * 0.75
+                && hm.spectral_flatness <= (self.config.max_spectral_flatness + 0.14).min(0.78)
         } else {
             true
         };
 
         if !self.is_open {
-            if rms_db >= self.config.open_db && harmonic_ok_open {
+            if raw_rms_db >= self.config.open_db && harmonic_ok_open {
                 self.is_open = true;
                 self.hangover_remaining = hangover_frames;
             }
-        } else if rms_db >= close_db && harmonic_ok_hold {
+        } else if raw_rms_db >= close_db && harmonic_ok_hold {
             self.hangover_remaining = hangover_frames;
-        } else if self.hangover_remaining > 0 && rms_db >= close_db - 6.0 {
+        } else if self.hangover_remaining > 0 && raw_rms_db >= close_db - 6.0 {
             // Preserve guitar decay tails and ride through brief pick/strum transients (~200 ms max)
             self.hangover_remaining -= 1;
         } else {
@@ -497,7 +766,7 @@ impl LiveNoiseGate {
 
         NoiseGateDecision {
             gate_open: self.is_open,
-            rms_db,
+            rms_db: raw_rms_db,
             harmonicity_score: hm.harmonicity_score,
             spectral_flatness: hm.spectral_flatness,
             open_db: self.config.open_db,
@@ -732,8 +1001,109 @@ mod tests {
         }
         let res = gate.finish_calibration();
         assert_eq!(res.frames_measured, 43);
+        assert!(!res.contamination_detected);
         assert!(res.noise_floor_db > -52.5 && res.noise_floor_db < -49.0);
         assert!((res.adapted_open_db - (res.noise_floor_db + 10.0)).abs() < 0.01);
         assert!((gate.config().open_db - res.adapted_open_db).abs() < 0.01);
+    }
+
+    #[test]
+    fn room_calibration_enforces_minus_34dbfs_ceiling_and_detects_strum_contamination() {
+        let mut gate = LiveNoiseGate::new(NoiseGateConfig::default());
+        gate.begin_calibration();
+        let quiet_frame = [0.001_f32; NUM_CQT_BINS];
+        // Loud AC room at -38 dBFS -> adapted_open_db must cap at -34.0 dBFS (not -28 dBFS)
+        for _ in 0..40 {
+            let _ = gate.process_frame(-38.0, &quiet_frame);
+        }
+        let res_loud = gate.finish_calibration();
+        assert!((res_loud.adapted_open_db - (-34.0)).abs() < 1e-4);
+
+        // Accidental guitar pluck (-22 dBFS) mid-calibration -> flagged & falls back to quiet quartile
+        gate.begin_calibration();
+        for _ in 0..32 {
+            let _ = gate.process_frame(-50.0, &quiet_frame);
+        }
+        let mut chord_frame = [0.001_f32; NUM_CQT_BINS];
+        chord_frame[20] = 0.25;
+        chord_frame[44] = 0.16;
+        for _ in 0..8 {
+            let _ = gate.process_frame(-22.0, &chord_frame);
+        }
+        let res_contam = gate.finish_calibration();
+        assert!(res_contam.contamination_detected);
+        assert!(
+            res_contam.adapted_open_db <= -39.0,
+            "Contaminated calibration must use lower quartile instead of locking out quiet strums: got {}",
+            res_contam.adapted_open_db
+        );
+    }
+
+    #[test]
+    fn live_pre_agc_lifts_quiet_lpf_guitar_while_freezing_on_noise_floor() {
+        let sr = TARGET_SAMPLE_RATE;
+        let mut agc = LivePreAgc::new(LiveAgcConfig {
+            enabled: true,
+            target_rms_db: -20.0,
+            max_boost_db: 22.0,
+            min_gain_db: -6.0,
+            manual_boost_db: 0.0,
+            noise_floor_db: -52.0,
+        });
+
+        // 1. Ambient room noise at -50 dBFS (< freeze_thr = -46 dBFS) must NOT be boosted
+        let mut rng = 42_u32;
+        let mut ambient: Vec<f32> = (0..(sr as usize))
+            .map(|_| lcg_next(&mut rng))
+            .collect();
+        scale_to_dbfs(&mut ambient, -50.0);
+        let (amb_out, amb_gain_db) = agc.process_cqt_branch(&ambient);
+        let amb_out_rms = compute_rms_db(&amb_out);
+        assert!(
+            amb_gain_db.abs() < 0.2 && (amb_out_rms - (-50.0)).abs() < 0.5,
+            "Noise-floor freeze failed: gain={amb_gain_db:.2} dB, out_rms={amb_out_rms:.2} dBFS"
+        );
+
+        // 2. Quiet -38 dBFS nylon/warm guitar with 3.5 kHz 1-pole LPF (weak 4th harmonic)
+        let mut nylon = synth_karplus_chord(sr, &[41, 48, 53, 57, 60, 65], 1.6, 2026);
+        let mut lp_state = 0.0_f32;
+        let alpha_lpf = 0.42_f32; // ~3.2 kHz roll-off at 22.05 kHz
+        for s in &mut nylon {
+            lp_state += alpha_lpf * (*s - lp_state);
+            *s = lp_state;
+        }
+        scale_to_dbfs(&mut nylon, -38.0);
+
+        let (boosted, mean_gain_db) = agc.process_cqt_branch(&nylon);
+        let steady_rms = compute_rms_db(&boosted[sr as usize / 4..]);
+        assert!(
+            mean_gain_db > 12.0 && steady_rms > -24.0 && steady_rms < -17.0,
+            "Pre-AGC should lift -38 dBFS guitar near -20 dBFS, got gain={mean_gain_db:.2} dB, rms={steady_rms:.2}"
+        );
+
+        // Verify branch-isolated gate passes the quiet -38 dBFS LPF guitar while blocking -50 dBFS noise
+        let mut cqt = CqtEngine::new(CqtConfig {
+            window: CausalWindow::hybrid_asym_vqt_default(),
+            hop_size: HOP_SIZE,
+        })
+        .unwrap();
+        let mut gate = LiveNoiseGate::new(NoiseGateConfig::default());
+        let amb_frames = cqt.compute_batch_log1p(&amb_out);
+        for fr in &amb_frames {
+            let dec = gate.process_frame_with_agc(-50.0, fr, amb_gain_db);
+            assert!(!dec.gate_open, "Ambient noise must stay closed");
+        }
+        cqt.reset();
+        let gtr_frames = cqt.compute_batch_log1p(&boosted);
+        let open_cnt = gtr_frames
+            .iter()
+            .filter(|fr| gate.process_frame_with_agc(-38.0, fr, mean_gain_db).gate_open)
+            .count();
+        assert!(
+            open_cnt as f32 / gtr_frames.len() as f32 >= 0.90,
+            "Quiet -38 dBFS 4kHz-LPF guitar must stay >=90% open, got {}/{}",
+            open_cnt,
+            gtr_frames.len()
+        );
     }
 }

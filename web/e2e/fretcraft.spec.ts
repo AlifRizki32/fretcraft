@@ -3,11 +3,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, expect, test, type Page } from '@playwright/test';
 import {
+  buildQuietLaptopMicGuitarPcm48k,
   createTempNoisyRoomGuitarWav,
+  createTempQuietLaptopMicGuitarWav,
   createTempStrumFingerLiftWav,
   createTempSynthGuitarWav,
   type TempSynthWavHandle,
 } from './synthGuitarWav';
+import type { LiveDiagnostic4WayReport } from '../src/types/fretcraft';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -44,6 +47,7 @@ interface TelemetrySnapshot {
     queue_depth: number;
     gate_open: boolean;
     rms_db: number;
+    agc_gain_db?: number;
     harmonicity_score: number;
     spectral_flatness: number;
     stability_preset?: string;
@@ -182,12 +186,14 @@ const benchmarkRecord: Record<string, unknown> = {
 let wavHandle: TempSynthWavHandle;
 let noisyWavHandle: TempSynthWavHandle;
 let strumWavHandle: TempSynthWavHandle;
+let quietLaptopWavHandle: TempSynthWavHandle;
 
-test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E & Benchmarks', () => {
+test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F Playwright E2E & Benchmarks', () => {
   test.beforeAll(() => {
     wavHandle = createTempSynthGuitarWav();
     noisyWavHandle = createTempNoisyRoomGuitarWav();
     strumWavHandle = createTempStrumFingerLiftWav();
+    quietLaptopWavHandle = createTempQuietLaptopMicGuitarWav();
   });
 
   test.afterAll(() => {
@@ -199,6 +205,9 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
     }
     if (strumWavHandle) {
       strumWavHandle.cleanup();
+    }
+    if (quietLaptopWavHandle) {
+      quietLaptopWavHandle.cleanup();
     }
     if (process.env.FRETCRAFT_WRITE_BENCH === '1') {
       fs.mkdirSync(BENCH_DIR, { recursive: true });
@@ -851,10 +860,14 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
         if (gateOn && !isChecked) await masterToggle.click();
         if (!gateOn && isChecked) await masterToggle.click();
 
-        // Keep Scenario 6 focused on Stage 06C Gate OFF vs ON cleanly
+        // Keep Scenario 6 focused on raw baseline (Gate OFF, Stability OFF, Auto-Gain OFF) vs full Gate ON
         const stabToggle = page.getByTestId('stability-master-toggle');
         if (!gateOn && (await stabToggle.isChecked())) {
           await stabToggle.click();
+        }
+        const agcToggle = page.getByTestId('live-agc-toggle');
+        if (!gateOn && (await agcToggle.isChecked())) {
+          await agcToggle.click();
         }
 
         // Ensure default Normal preset when Gate is ON
@@ -927,10 +940,10 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
     const resOff = analyzePass(snapOff);
     const resOn = analyzePass(snapOn);
 
-    // Gate ON must crush noise false positives and preserve C, G, Am, F chord detection
+    // Gate ON must crush noise false positives (Guardrail #3: <= 2.0%) and preserve C, G, Am, F chord detection
     expect(resOff.noise_frames).toBeGreaterThanOrEqual(40);
     expect(resOn.noise_frames).toBeGreaterThanOrEqual(40);
-    expect(resOn.noise_fp_committed_pct).toBeLessThan(10.0);
+    expect(resOn.noise_fp_committed_pct).toBeLessThanOrEqual(2.0);
     expect(resOn.noise_fp_tentative_pct).toBeLessThan(10.0);
     expect(resOn.noise_fp_committed_pct).toBeLessThan(resOff.noise_fp_committed_pct);
     expect(resOn.chord_gate_open_pct).toBeGreaterThanOrEqual(75.0);
@@ -1121,8 +1134,10 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
 
     expect(results.balanced.all_target_chords_detected).toBe(true);
     expect(results.balanced.target_sequence_ordered).toBe(true);
+    expect(results.balanced.spurious_flip_count).toBe(0);
     expect(results.ultra_stable.all_target_chords_detected).toBe(true);
     expect(results.ultra_stable.target_sequence_ordered).toBe(true);
+    expect(results.ultra_stable.spurious_flip_count).toBe(0);
     expect(results.balanced.spurious_changes_per_min).toBeLessThanOrEqual(
       results.baseline_off.spurious_changes_per_min
     );
@@ -1174,5 +1189,249 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D Playwright E2E
         'utf-8'
       );
     }
+  });
+
+  test('Scenario 8: Stage 06F Distant Quiet Laptop-Mic Recall (-38/-40 dBFS, 4kHz LPF Nylon @ 115 BPM) & 4-Way A/B Diagnostic Replay', async () => {
+    const barSec = (60 / 115) * 4; // 2.08696 s
+    const chordWindows: Array<{ root: string; symbols: string[]; startSec: number; endSec: number }> = [
+      { root: 'C', symbols: ['C', 'Cmaj7', 'C5', 'Csus2'], startSec: 2.32, endSec: 2.0 + barSec - 0.05 },
+      { root: 'G', symbols: ['G', 'G7', 'G5', 'Gsus4'], startSec: 2.0 + barSec + 0.32, endSec: 2.0 + 2 * barSec - 0.05 },
+      { root: 'A', symbols: ['Am', 'Am7', 'Asus2'], startSec: 2.0 + 2 * barSec + 0.32, endSec: 2.0 + 3 * barSec - 0.05 },
+      { root: 'F', symbols: ['F', 'Fmaj7', 'F5'], startSec: 2.0 + 3 * barSec + 0.32, endSec: 2.0 + 4 * barSec - 0.05 },
+    ];
+    const gtTransitions06f = [2.0, 2.0 + barSec, 2.0 + 2 * barSec, 2.0 + 3 * barSec, 10.35, 12.45];
+
+    const runQuietMicPass = async (enableAutoGain: boolean, run4WayDiag: boolean) => {
+      const browser = await chromium.launch({
+        headless: true,
+        args: [
+          '--use-fake-ui-for-media-stream',
+          '--use-fake-device-for-media-stream',
+          `--use-file-for-fake-audio-capture=${quietLaptopWavHandle.wavPath}`,
+        ],
+      });
+      try {
+        const context = await browser.newContext({
+          viewport: { width: 1280, height: 960 },
+          permissions: ['microphone'],
+        });
+        const page = await context.newPage();
+        const { consoleErrors, pageErrors } = attachErrorGuards(page);
+
+        await page.goto('http://127.0.0.1:4173/');
+        await waitForModelReady(page);
+
+        // Configure Auto-Gain toggle:
+        // - When `enableAutoGain === false`, also simulate pre-06F legacy gate sensitivity (-38 dB)
+        //   so we measure true Before-06F (unboosted + pre-06F threshold) vs After-06F Full Stack!
+        const agcToggle = page.getByTestId('live-agc-toggle');
+        const agcChecked = await agcToggle.isChecked();
+        if (enableAutoGain && !agcChecked) await agcToggle.click();
+        if (!enableAutoGain && agcChecked) await agcToggle.click();
+
+        await page.getByTestId('preset-normal').click();
+        if (!enableAutoGain) {
+          await page.getByTestId('gate-threshold-slider').fill('-38');
+        }
+        await page.getByTestId('stability-balanced').click();
+
+        await page.getByTestId('live-mic-toggle').click();
+        if (enableAutoGain) {
+          await expect(page.getByTestId('live-agc-gain-badge')).toBeVisible({ timeout: 10_000 });
+        }
+        await page.waitForTimeout(14_700);
+        const snap = await readTelemetry(page);
+        await page.getByTestId('live-mic-toggle').click();
+
+        let diagReport: LiveDiagnostic4WayReport | null = null;
+        if (run4WayDiag) {
+          const pcm = Array.from(buildQuietLaptopMicGuitarPcm48k());
+          diagReport = await page.evaluate(async (arr: number[]) => {
+            const fn = window.__FRETCRAFT_TELEMETRY__?.diagnosePcm;
+            if (!fn) throw new Error('diagnosePcm hook missing on window.__FRETCRAFT_TELEMETRY__');
+            return fn(new Float32Array(arr), 48000);
+          }, pcm);
+        }
+
+        expect(consoleErrors).toEqual([]);
+        expect(pageErrors).toEqual([]);
+        return { snap, diagReport };
+      } finally {
+        await browser.close();
+      }
+    };
+
+    const evaluateQuietPass = (snap: TelemetrySnapshot) => {
+      const noiseFrames = snap.samples.filter(
+        (s) =>
+          (s.timestamp_sec >= 0.35 && s.timestamp_sec <= 1.80) ||
+          (s.timestamp_sec >= 12.80 && s.timestamp_sec <= 14.30)
+      );
+      const softPluckFrames = snap.samples.filter(
+        (s) => s.timestamp_sec >= 10.60 && s.timestamp_sec <= 12.25
+      );
+      const allStrumFrames = snap.samples.filter(
+        (s) => s.timestamp_sec >= 2.25 && s.timestamp_sec <= 10.25
+      );
+      const steady = snap.samples.slice(5);
+
+      let matchedChordBars = 0;
+      let matchedFrameTotal = 0;
+      let windowFrameTotal = 0;
+      const perBarDetected: Record<string, string[]> = {};
+
+      for (const w of chordWindows) {
+        const wFrames = snap.samples.filter(
+          (s) => s.timestamp_sec >= w.startSec && s.timestamp_sec <= w.endSec
+        );
+        windowFrameTotal += wFrames.length;
+        const hits = wFrames.filter((s) => w.symbols.includes(s.committed_symbol));
+        matchedFrameTotal += hits.length;
+        const syms = [...new Set(wFrames.map((s) => s.committed_symbol).filter((x) => x !== 'N' && x !== '—'))];
+        perBarDetected[w.root] = syms;
+        if (hits.length >= 4) {
+          matchedChordBars += 1;
+        }
+      }
+
+      // Soft -40 dBFS pluck bar (target C family)
+      const softHits = softPluckFrames.filter((s) =>
+        ['C', 'Cmaj7', 'C5', 'Csus2'].includes(s.committed_symbol)
+      );
+      const softBarDetected = softHits.length >= 3;
+      const totalTargetEvents = chordWindows.length + 1; // 4 strum bars + 1 soft -40 dBFS pluck bar
+      const detectedTargetEvents = matchedChordBars + (softBarDetected ? 1 : 0);
+      const missedChordCount = totalTargetEvents - detectedTargetEvents;
+
+      const frameRecallPct = Number(
+        (((matchedFrameTotal + softHits.length) / Math.max(1, windowFrameTotal + softPluckFrames.length)) * 100).toFixed(2)
+      );
+      const eventRecallPct = Number(((detectedTargetEvents / totalTargetEvents) * 100).toFixed(2));
+      const activeNonNPct = Number(
+        (
+          (allStrumFrames.filter((s) => s.committed_symbol !== 'N' && s.committed_symbol !== '—').length /
+            Math.max(1, allStrumFrames.length)) *
+          100
+        ).toFixed(2)
+      );
+
+      const noiseFp = noiseFrames.filter(
+        (s) => s.committed_symbol !== 'N' && s.committed_symbol !== '—'
+      ).length;
+      const noiseFpPct = Number(((noiseFp / Math.max(1, noiseFrames.length)) * 100).toFixed(2));
+
+      // Compute spurious changes/min across [1.5s .. 13.5s]
+      const trackSlice = snap.samples.filter(
+        (s) => s.timestamp_sec >= 1.5 && s.timestamp_sec <= 13.5
+      );
+      const changeTimes: number[] = [];
+      let prevSym: string | null = null;
+      for (const s of trackSlice) {
+        if (prevSym !== null && s.committed_symbol !== prevSym) {
+          changeTimes.push(s.timestamp_sec);
+        }
+        prevSym = s.committed_symbol;
+      }
+      const matchedGt = new Set<number>();
+      let spuriousCount = 0;
+      for (const ct of changeTimes) {
+        let bestG = -1;
+        let bestD = Infinity;
+        for (let g = 0; g < gtTransitions06f.length; g++) {
+          if (matchedGt.has(g)) continue;
+          const d = Math.abs(ct - gtTransitions06f[g]);
+          if (d <= 0.55 && d < bestD) {
+            bestD = d;
+            bestG = g;
+          }
+        }
+        if (bestG >= 0) matchedGt.add(bestG);
+        else spuriousCount += 1;
+      }
+      const spurPerMin = Number((spuriousCount / ((13.5 - 1.5) / 60)).toFixed(2));
+      const agcGainsActive = allStrumFrames.map((s) => s.agc_gain_db ?? 0);
+      const agcGainsNoise = noiseFrames.map((s) => s.agc_gain_db ?? 0);
+
+      return {
+        total_frames: snap.samples.length,
+        event_chord_recall_pct: eventRecallPct,
+        chord_recall_pct: frameRecallPct,
+        active_non_n_pct: activeNonNPct,
+        missed_chord_count: missedChordCount,
+        soft_pluck_minus40dbfs_detected: softBarDetected,
+        soft_pluck_recall_pct: Number(
+          ((softHits.length / Math.max(1, softPluckFrames.length)) * 100).toFixed(2)
+        ),
+        per_bar_detected: perBarDetected,
+        noise_fp_pct: noiseFpPct,
+        spurious_changes_per_min: spurPerMin,
+        mean_active_agc_gain_db: Number(summarize(agcGainsActive).mean.toFixed(2)),
+        mean_noise_agc_gain_db: Number(summarize(agcGainsNoise).mean.toFixed(2)),
+        dsp_ms: summarize(steady.map((s) => s.dsp_ms)),
+        infer_ms: summarize(steady.map((s) => s.infer_ms)),
+        rtf: summarize(steady.map((s) => s.rtf)),
+        latency_e2e_tentative_ms: summarize(computeEmpiricalE2eLatencies(snap, 'tentative')),
+        latency_e2e_lv2_ms: summarize(computeEmpiricalE2eLatencies(snap, 'committed', 2)),
+      };
+    };
+
+    const unboostedPass = await runQuietMicPass(false, false);
+    const full06fPass = await runQuietMicPass(true, true);
+
+    const beforeMetrics = evaluateQuietPass(unboostedPass.snap);
+    const afterMetrics = evaluateQuietPass(full06fPass.snap);
+    const diag4Way = full06fPass.diagReport!;
+
+    expect(diag4Way).not.toBeNull();
+    expect(diag4Way.numHops).toBeGreaterThan(250);
+    // Stage 06F must recover high recall on -38/-40 dBFS 4kHz-LPF nylon guitar with 0 missed bars & <= 2% noise FP
+    expect(afterMetrics.missed_chord_count).toBe(0);
+    expect(afterMetrics.event_chord_recall_pct).toBe(100);
+    expect(afterMetrics.chord_recall_pct).toBeGreaterThan(beforeMetrics.chord_recall_pct);
+    expect(afterMetrics.soft_pluck_minus40dbfs_detected).toBe(true);
+    expect(afterMetrics.noise_fp_pct).toBeLessThanOrEqual(2.0);
+    expect(afterMetrics.mean_active_agc_gain_db).toBeGreaterThan(10.0);
+    expect(afterMetrics.rtf.p50).toBeLessThan(1.0);
+
+    fs.mkdirSync(BENCH_DIR, { recursive: true });
+    const eval06f = {
+      schema_version: '1.2.0',
+      rfc: 'RFC-0008',
+      generated_at: new Date().toISOString(),
+      signal_spec: {
+        sample_rate_hz: 48000,
+        duration_sec: 14.5,
+        tempo_bpm: 115,
+        timbre_and_mic: 'Warm nylon 6-string guitar + 2-pole Butterworth 4.0 kHz laptop-mic LPF',
+        strum_level_dbfs: -42.0,
+        soft_fingerpick_level_dbfs: -44.5,
+        ambient_noise_dbfs: '-49 dBFS pink fan noise + -47 dBFS 50 Hz mains hum',
+        progression: 'Noise (2s) -> C -> G -> Am -> F (115 BPM, -42 dBFS) -> Soft Pluck C (-44.5 dBFS) -> Noise (2s)',
+      },
+      before_unboosted_no_agc: beforeMetrics,
+      after_stage06f_full_stack: afterMetrics,
+      diagnostic_4way_replay: {
+        num_hops: diag4Way.numHops,
+        studio_hsmm: diag4Way.studioHsmm,
+        live_raw_no_agc: diag4Way.liveRaw,
+        live_soft_agc_only: diag4Way.liveSoftAgc,
+        live_full_06f: diag4Way.liveFull06f,
+      },
+      improvement: {
+        frame_recall_gain_pp: Number(
+          (afterMetrics.chord_recall_pct - beforeMetrics.chord_recall_pct).toFixed(2)
+        ),
+        event_recall_gain_pp: Number(
+          (afterMetrics.event_chord_recall_pct - beforeMetrics.event_chord_recall_pct).toFixed(2)
+        ),
+        missed_chords_eliminated:
+          beforeMetrics.missed_chord_count - afterMetrics.missed_chord_count,
+      },
+    };
+    fs.writeFileSync(
+      path.join(BENCH_DIR, 'phase06f_live_recall_eval.json'),
+      `${JSON.stringify(eval06f, null, 2)}\n`,
+      'utf-8'
+    );
   });
 });

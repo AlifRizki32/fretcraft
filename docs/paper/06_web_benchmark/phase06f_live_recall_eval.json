@@ -1,0 +1,236 @@
+{
+  "schema_version": "1.2.0",
+  "rfc": "RFC-0008",
+  "generated_at": "2026-12-13T11:35:51.656Z",
+  "signal_spec": {
+    "sample_rate_hz": 48000,
+    "duration_sec": 14.5,
+    "tempo_bpm": 115,
+    "timbre_and_mic": "Warm nylon 6-string guitar + 2-pole Butterworth 4.0 kHz laptop-mic LPF",
+    "strum_level_dbfs": -42,
+    "soft_fingerpick_level_dbfs": -44.5,
+    "ambient_noise_dbfs": "-49 dBFS pink fan noise + -47 dBFS 50 Hz mains hum",
+    "progression": "Noise (2s) -> C -> G -> Am -> F (115 BPM, -42 dBFS) -> Soft Pluck C (-44.5 dBFS) -> Noise (2s)"
+  },
+  "before_unboosted_no_agc": {
+    "total_frames": 307,
+    "event_chord_recall_pct": 0,
+    "chord_recall_pct": 0,
+    "active_non_n_pct": 0,
+    "missed_chord_count": 5,
+    "soft_pluck_minus40dbfs_detected": false,
+    "soft_pluck_recall_pct": 0,
+    "per_bar_detected": {
+      "C": [],
+      "G": [],
+      "A": [],
+      "F": []
+    },
+    "noise_fp_pct": 0,
+    "spurious_changes_per_min": 0,
+    "mean_active_agc_gain_db": 0,
+    "mean_noise_agc_gain_db": 0,
+    "dsp_ms": {
+      "count": 302,
+      "p50": 0.5,
+      "p95": 1.1,
+      "mean": 0.627,
+      "min": 0.3,
+      "max": 4.9
+    },
+    "infer_ms": {
+      "count": 302,
+      "p50": 14.4,
+      "p95": 22.2,
+      "mean": 15.177,
+      "min": 8.5,
+      "max": 35.5
+    },
+    "rtf": {
+      "count": 302,
+      "p50": 0.323,
+      "p95": 0.493,
+      "mean": 0.34,
+      "min": 0.194,
+      "max": 0.777
+    },
+    "latency_e2e_tentative_ms": {
+      "count": 0,
+      "p50": 0,
+      "p95": 0,
+      "mean": 0,
+      "min": 0,
+      "max": 0
+    },
+    "latency_e2e_lv2_ms": {
+      "count": 0,
+      "p50": 0,
+      "p95": 0,
+      "mean": 0,
+      "min": 0,
+      "max": 0
+    }
+  },
+  "after_stage06f_full_stack": {
+    "total_frames": 314,
+    "event_chord_recall_pct": 100,
+    "chord_recall_pct": 97.81,
+    "active_non_n_pct": 100,
+    "missed_chord_count": 0,
+    "soft_pluck_minus40dbfs_detected": true,
+    "soft_pluck_recall_pct": 100,
+    "per_bar_detected": {
+      "C": [
+        "C",
+        "C/G"
+      ],
+      "G": [
+        "G",
+        "Am"
+      ],
+      "A": [
+        "Am",
+        "Am/F"
+      ],
+      "F": [
+        "F5",
+        "F",
+        "F/C"
+      ]
+    },
+    "noise_fp_pct": 0,
+    "spurious_changes_per_min": 20,
+    "mean_active_agc_gain_db": 20.3,
+    "mean_noise_agc_gain_db": 1.2,
+    "dsp_ms": {
+      "count": 309,
+      "p50": 0.6,
+      "p95": 1.7,
+      "mean": 0.714,
+      "min": 0.4,
+      "max": 5.1
+    },
+    "infer_ms": {
+      "count": 309,
+      "p50": 16.8,
+      "p95": 30.4,
+      "mean": 18.377,
+      "min": 9.8,
+      "max": 56.4
+    },
+    "rtf": {
+      "count": 309,
+      "p50": 0.375,
+      "p95": 0.667,
+      "mean": 0.411,
+      "min": 0.224,
+      "max": 1.236
+    },
+    "latency_e2e_tentative_ms": {
+      "count": 8,
+      "p50": 284.7,
+      "p95": 1190.3,
+      "mean": 622.288,
+      "min": 84.2,
+      "max": 1190.3
+    },
+    "latency_e2e_lv2_ms": {
+      "count": 8,
+      "p50": 357.1,
+      "p95": 1334.9,
+      "mean": 736.737,
+      "min": 219.6,
+      "max": 1334.9
+    }
+  },
+  "diagnostic_4way_replay": {
+    "num_hops": 312,
+    "studio_hsmm": {
+      "nonNSequence": [
+        "C",
+        "G",
+        "Am",
+        "F5",
+        "F",
+        "C"
+      ],
+      "uniqueChords": [
+        "C",
+        "G",
+        "Am",
+        "F5",
+        "F"
+      ],
+      "activeChordFramePct": 69.23,
+      "totalFrames": 312
+    },
+    "live_raw_no_agc": {
+      "nonNSequence": [
+        "C",
+        "G",
+        "Am",
+        "F5",
+        "F",
+        "C"
+      ],
+      "uniqueChords": [
+        "C",
+        "G",
+        "Am",
+        "F5",
+        "F"
+      ],
+      "activeChordFramePct": 71.15,
+      "totalFrames": 312
+    },
+    "live_soft_agc_only": {
+      "nonNSequence": [
+        "C",
+        "G",
+        "Am",
+        "Fm",
+        "F5",
+        "F",
+        "C/E",
+        "C"
+      ],
+      "uniqueChords": [
+        "C",
+        "G",
+        "Am",
+        "Fm",
+        "F5",
+        "F",
+        "C/E"
+      ],
+      "activeChordFramePct": 72.44,
+      "totalFrames": 312
+    },
+    "live_full_06f": {
+      "nonNSequence": [
+        "C",
+        "C/G",
+        "G",
+        "Am",
+        "F5",
+        "F",
+        "C"
+      ],
+      "uniqueChords": [
+        "C",
+        "C/G",
+        "G",
+        "Am",
+        "F5",
+        "F"
+      ],
+      "activeChordFramePct": 72.76,
+      "totalFrames": 312
+    }
+  },
+  "improvement": {
+    "frame_recall_gain_pp": 97.81,
+    "event_recall_gain_pp": 100,
+    "missed_chords_eliminated": 5
+  }
+}

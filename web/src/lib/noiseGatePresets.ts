@@ -1,12 +1,16 @@
-import type { LiveNoiseGateSettings, NoiseGatePresetId } from '../types/fretcraft';
+import type {
+  LiveInputAgcSettings,
+  LiveNoiseGateSettings,
+  NoiseGatePresetId,
+} from '../types/fretcraft';
 
 export const NOISE_GATE_PRESETS: Record<NoiseGatePresetId, LiveNoiseGateSettings> = {
   quiet: {
     preset: 'quiet',
     openDb: -50,
-    minHarmonicity: 1.05,
+    minHarmonicity: 0.92,
     maxSpectralFlatness: 0.68,
-    minChordConfidence: 0.30,
+    minChordConfidence: 0.26,
     hpfEnabled: true,
     harmonicGateEnabled: true,
     gateEnabled: true,
@@ -14,9 +18,9 @@ export const NOISE_GATE_PRESETS: Record<NoiseGatePresetId, LiveNoiseGateSettings
   normal: {
     preset: 'normal',
     openDb: -44,
-    minHarmonicity: 1.25,
+    minHarmonicity: 1.08,
     maxSpectralFlatness: 0.62,
-    minChordConfidence: 0.42,
+    minChordConfidence: 0.36,
     hpfEnabled: true,
     harmonicGateEnabled: true,
     gateEnabled: true,
@@ -24,9 +28,9 @@ export const NOISE_GATE_PRESETS: Record<NoiseGatePresetId, LiveNoiseGateSettings
   noisy: {
     preset: 'noisy',
     openDb: -36,
-    minHarmonicity: 1.45,
+    minHarmonicity: 1.32,
     maxSpectralFlatness: 0.54,
-    minChordConfidence: 0.55,
+    minChordConfidence: 0.48,
     hpfEnabled: true,
     harmonicGateEnabled: true,
     gateEnabled: true,
@@ -35,6 +39,12 @@ export const NOISE_GATE_PRESETS: Record<NoiseGatePresetId, LiveNoiseGateSettings
 
 export const DEFAULT_NOISE_GATE_SETTINGS: LiveNoiseGateSettings = {
   ...NOISE_GATE_PRESETS.normal,
+};
+
+export const DEFAULT_LIVE_INPUT_AGC_SETTINGS: LiveInputAgcSettings = {
+  autoGainEnabled: true,
+  manualBoostDb: 0,
+  targetRmsDb: -20,
 };
 
 export function applyNoiseGatePreset(

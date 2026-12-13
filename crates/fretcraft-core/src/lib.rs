@@ -55,8 +55,8 @@ pub const SCALE_LENGTH_MM: f32 = 648.0;
 /// Unified error type for `fretcraft-core`.
 #[derive(Debug, Error)]
 pub enum FretCraftError {
-    /// Input sample rate is not supported by `resample.rs`.
-    #[error("unsupported input sample rate {0} Hz (supported: 22050, 44100, 48000)")]
+    /// Input sample rate is outside the valid audio range (`8_000..=192_000 Hz`).
+    #[error("unsupported input sample rate {0} Hz (supported range: 8000..=192000 Hz)")]
     UnsupportedSampleRate(u32),
 
     /// Resampler construction or processing error from `rubato`.

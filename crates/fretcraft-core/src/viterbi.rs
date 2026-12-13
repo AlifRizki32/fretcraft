@@ -600,7 +600,15 @@ impl LiveDecoder {
         let p_self = self.config.self_transition_min
             + (self.config.self_transition_max - self.config.self_transition_min) * (1.0 - b);
         let p_n_entry = opts.live_no_chord_entry_prob.clamp(0.005, 0.45);
-        let p_n_stay = opts.live_no_chord_stay_prob.clamp(0.50, 0.99);
+        let base_n_stay = opts.live_no_chord_stay_prob.clamp(0.50, 0.99);
+        // `RFC-0008`: When the acoustic + harmonic gate is verified open, relax `N -> chord`
+        // self-stickiness (`0.38`) so real chords do not face a `-7.70 nat` vocabulary dilution
+        // barrier exiting `N`, while keeping `0.94` rock-solid during closed-gate silence/noise.
+        let p_n_stay = if opts.gate_open {
+            base_n_stay.min(0.38)
+        } else {
+            base_n_stay
+        };
 
         let p_chord_self = (p_self * (1.0 - p_n_entry)).clamp(0.05, 0.98);
         let p_chord_switch =
@@ -731,32 +739,79 @@ impl LiveDecoder {
         self.viterbi = next_vit;
         self.frame_count += 1;
 
-        let (mut top1_s, mut top1_a) = (0_usize, f64::NEG_INFINITY);
+        let (mut raw_top1_s, mut raw_top1_a) = (0_usize, f64::NEG_INFINITY);
         let (mut top2_s, mut top2_a) = (1_usize, f64::NEG_INFINITY);
         for (s, &a) in self.alpha.iter().enumerate() {
-            if a > top1_a {
-                top2_s = top1_s;
-                top2_a = top1_a;
-                top1_s = s;
-                top1_a = a;
+            if a > raw_top1_a {
+                top2_s = raw_top1_s;
+                top2_a = raw_top1_a;
+                raw_top1_s = s;
+                raw_top1_a = a;
             } else if a > top2_a {
                 top2_s = s;
                 top2_a = a;
             }
         }
 
-        let top1_prob = top1_a.exp() as f32;
-        let min_conf = opts.min_chord_confidence.clamp(0.0, 0.95);
-        let gated_tent_s = if top1_s != NO_CHORD_STATE && (!opts.gate_open || top1_prob < min_conf)
-        {
-            NO_CHORD_STATE
+        // `RFC-0008`: Evaluate chord selection & confidence over Root-family posterior mass
+        // `P_root(r) = sum_{q=0..10} P(r, q)`. When quality splitting fragments a chord across
+        // cousins (`C:maj 0.24 + C:5 0.15 + C:maj7 0.12 < P(N) = 0.34`), flat argmax picks `N`
+        // even though `P_root(C) = 0.58 > P(N)`! Select the winning Root's best quality whenever
+        // `opts.gate_open` and `max_r P_root(r) > P(N)`.
+        let p_n = self.alpha[NO_CHORD_STATE].exp();
+        let mut best_root = 0_usize;
+        let mut best_root_mass = 0.0_f64;
+        let mut best_state_in_best_root = 0_usize;
+        for r in 0..NUM_ROOTS {
+            let base = r * NUM_QUALITIES;
+            let mut fam_sum = 0.0_f64;
+            let mut q_best_s = base;
+            let mut q_best_a = f64::NEG_INFINITY;
+            for q in 0..NUM_QUALITIES {
+                let s = base + q;
+                let a = self.alpha[s];
+                fam_sum += a.exp();
+                if a > q_best_a {
+                    q_best_a = a;
+                    q_best_s = s;
+                }
+            }
+            if fam_sum > best_root_mass {
+                best_root_mass = fam_sum;
+                best_root = r;
+                best_state_in_best_root = q_best_s;
+            }
+        }
+        let _ = best_root;
+
+        let (top1_s, top1_root_family_prob) = if opts.gate_open && best_root_mass > p_n {
+            (
+                best_state_in_best_root,
+                best_root_mass.clamp(0.0, 1.0) as f32,
+            )
+        } else if raw_top1_s < NO_CHORD_STATE {
+            let r = raw_top1_s / NUM_QUALITIES;
+            let base = r * NUM_QUALITIES;
+            let fam_sum: f64 = self.alpha[base..base + NUM_QUALITIES]
+                .iter()
+                .map(|&a| a.exp())
+                .sum();
+            (raw_top1_s, fam_sum.clamp(0.0, 1.0) as f32)
         } else {
-            top1_s
+            (NO_CHORD_STATE, p_n.clamp(0.0, 1.0) as f32)
         };
+
+        let min_conf = opts.min_chord_confidence.clamp(0.0, 0.95);
+        let gated_tent_s =
+            if top1_s != NO_CHORD_STATE && (!opts.gate_open || top1_root_family_prob < min_conf) {
+                NO_CHORD_STATE
+            } else {
+                top1_s
+            };
         let tent_conf = if gated_tent_s == NO_CHORD_STATE && top1_s != NO_CHORD_STATE {
-            self.alpha[NO_CHORD_STATE].exp() as f32
+            p_n.clamp(0.0, 1.0) as f32
         } else {
-            top1_prob
+            top1_root_family_prob
         };
 
         let tent_bass = decode_conditioned_bass(gated_tent_s, &emission.bass_log_probs);

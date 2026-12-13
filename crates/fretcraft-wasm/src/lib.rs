@@ -8,7 +8,7 @@ use fretcraft_core::live_smoother::{
     LiveChordSmoother as CoreLiveChordSmoother, LiveSmootherConfig, LiveStabilityPreset,
 };
 use fretcraft_core::noise_gate::{
-    LiveNoiseGate as CoreLiveNoiseGate, NoiseGateConfig, NoiseGatePreset,
+    LiveAgcConfig, LiveNoiseGate as CoreLiveNoiseGate, NoiseGateConfig, NoiseGatePreset,
 };
 use fretcraft_core::resample::{
     resample_batch as core_resample_batch, AudioResampler as CoreResampler,
@@ -89,6 +89,7 @@ struct JsFrame {
     tuning_cents: f32,
     tuning_confidence: f32,
     rms_db: f32,
+    agc_gain_db: f32,
 }
 
 impl From<Frame> for JsFrame {
@@ -101,6 +102,7 @@ impl From<Frame> for JsFrame {
             tuning_cents: f.tuning_cents,
             tuning_confidence: f.tuning_confidence,
             rms_db: f.rms_db,
+            agc_gain_db: f.agc_gain_db,
         }
     }
 }
@@ -349,6 +351,28 @@ impl WasmStreamProcessor {
 
     pub fn set_live_hpf(&mut self, enabled: bool) {
         self.inner.set_live_hpf(enabled);
+    }
+
+    pub fn set_live_agc(
+        &mut self,
+        enabled: bool,
+        target_rms_db: f32,
+        max_boost_db: f32,
+        manual_boost_db: f32,
+        noise_floor_db: f32,
+    ) {
+        self.inner.set_live_agc(LiveAgcConfig {
+            enabled,
+            target_rms_db,
+            max_boost_db,
+            min_gain_db: -6.0,
+            manual_boost_db,
+            noise_floor_db,
+        });
+    }
+
+    pub fn set_live_agc_noise_floor(&mut self, noise_floor_db: f32) {
+        self.inner.set_live_agc_noise_floor(noise_floor_db);
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Result<JsValue, JsValue> {
@@ -765,6 +789,21 @@ impl WasmLiveNoiseGate {
         serde_wasm_bindgen::to_value(&dec).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    pub fn process_frame_with_agc(
+        &mut self,
+        raw_rms_db: f32,
+        raw_log_cqt: &[f32],
+        agc_gain_db: f32,
+    ) -> Result<JsValue, JsValue> {
+        let arr: [f32; NUM_CQT_BINS] = raw_log_cqt
+            .try_into()
+            .map_err(|_| JsValue::from_str("raw_log_cqt length mismatch (expected 144)"))?;
+        let dec = self
+            .inner
+            .process_frame_with_agc(raw_rms_db, &arr, agc_gain_db);
+        serde_wasm_bindgen::to_value(&dec).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     pub fn begin_calibration(&mut self) {
         self.inner.begin_calibration();
     }
@@ -811,6 +850,11 @@ impl WasmLiveSmoother {
 
     pub fn reset(&mut self) {
         self.inner.reset();
+    }
+
+    pub fn observe_skipped_frame(&mut self, raw_log_cqt: &[f32], rms_db: f32, gate_open: bool) {
+        self.inner
+            .observe_skipped_frame(raw_log_cqt, rms_db, gate_open);
     }
 
     #[allow(clippy::too_many_arguments)]

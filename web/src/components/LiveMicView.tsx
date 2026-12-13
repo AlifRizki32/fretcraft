@@ -12,11 +12,13 @@ import {
 } from '../lib/liveStabilityPresets';
 import {
   applyNoiseGatePreset,
+  DEFAULT_LIVE_INPUT_AGC_SETTINGS,
   DEFAULT_NOISE_GATE_SETTINGS,
 } from '../lib/noiseGatePresets';
 import { recordAudioChunkLevel, recordDomChordPaint } from '../lib/telemetry';
 import type {
   LiveChordUpdate,
+  LiveInputAgcSettings,
   LiveNoiseGateSettings,
   LiveStabilityPresetId,
   LiveStabilitySettings,
@@ -46,6 +48,7 @@ interface LiveMicViewProps {
     profile: OptimizationProfileId;
     noiseGate: LiveNoiseGateSettings;
     stability: LiveStabilitySettings;
+    inputAgc: LiveInputAgcSettings;
   }) => void;
   onUpdateLiveConfig: (params: {
     viterbiLag: ViterbiLag;
@@ -54,6 +57,7 @@ interface LiveMicViewProps {
     profile: OptimizationProfileId;
     noiseGate: LiveNoiseGateSettings;
     stability: LiveStabilitySettings;
+    inputAgc: LiveInputAgcSettings;
   }) => void;
   onPushPcm: (samples: Float32Array) => void;
   onCalibrateStart: () => void;
@@ -86,14 +90,24 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const [stability, setStability] = useState<LiveStabilitySettings>(() => ({
     ...DEFAULT_LIVE_STABILITY_SETTINGS,
   }));
+  const [inputAgc, setInputAgc] = useState<LiveInputAgcSettings>(() => ({
+    ...DEFAULT_LIVE_INPUT_AGC_SETTINGS,
+  }));
   const [calibrating, setCalibrating] = useState(false);
   const [vuState, setVuState] = useState({ dbfs: -120, clipped: false });
   const [recentChords, setRecentChords] = useState<Array<{ symbol: string; harte: string }>>([]);
+  const [osApoSuspected, setOsApoSuspected] = useState(false);
+  const [osApoDismissed, setOsApoDismissed] = useState(false);
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const calTimerRef = useRef<number | null>(null);
+  const sustainAuditRef = useRef<{
+    activePeakDb: number;
+    activeStartMs: number;
+    abruptChokeCount: number;
+  }>({ activePeakDb: -120, activeStartMs: 0, abruptChokeCount: 0 });
 
   const stopMicPipeline = useCallback(() => {
     if (calTimerRef.current !== null) {
@@ -122,6 +136,8 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     }
     setMicActive(false);
     setVuState({ dbfs: -120, clipped: false });
+    setOsApoSuspected(false);
+    sustainAuditRef.current = { activePeakDb: -120, activeStartMs: 0, abruptChokeCount: 0 };
     onStopLive();
   }, [onStopLive]);
 
@@ -145,9 +161,9 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
 
   useEffect(() => {
     if (micActive) {
-      onUpdateLiveConfig({ viterbiLag, tuning, capo, profile, noiseGate, stability });
+      onUpdateLiveConfig({ viterbiLag, tuning, capo, profile, noiseGate, stability, inputAgc });
     }
-  }, [micActive, viterbiLag, tuning, capo, profile, noiseGate, stability, onUpdateLiveConfig]);
+  }, [micActive, viterbiLag, tuning, capo, profile, noiseGate, stability, inputAgc, onUpdateLiveConfig]);
 
   const handleSelectPreset = (preset: NoiseGatePresetId) => {
     setNoiseGate((prev) => applyNoiseGatePreset(preset, prev));
@@ -188,6 +204,17 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         video: false,
       });
       mediaStreamRef.current = stream;
+      const trackSettings = stream.getAudioTracks()[0]?.getSettings?.();
+      if (
+        trackSettings &&
+        (trackSettings.noiseSuppression === true || trackSettings.autoGainControl === true)
+      ) {
+        setOsApoSuspected(true);
+      } else {
+        setOsApoSuspected(false);
+      }
+      setOsApoDismissed(false);
+      sustainAuditRef.current = { activePeakDb: -120, activeStartMs: 0, abruptChokeCount: 0 };
 
       const AudioCtx =
         window.AudioContext ||
@@ -221,7 +248,8 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
       worklet.connect(zeroGain);
       zeroGain.connect(ctx.destination);
 
-      const sr = ctx.sampleRate === 44100 || ctx.sampleRate === 22050 ? ctx.sampleRate : 48000;
+      // `RFC-0008` Tier 1 #3: Pass exact hardware/browser AudioContext sampleRate (never lie 48000 Hz!)
+      const sr = Math.max(8000, Math.min(192000, Math.round(ctx.sampleRate) || 48000));
       onStartLive({
         inputSampleRate: sr,
         viterbiLag,
@@ -230,6 +258,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         profile,
         noiseGate,
         stability,
+        inputAgc,
       });
 
       worklet.port.onmessage = (ev: MessageEvent) => {
@@ -238,6 +267,31 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         const dbfs = Number(msg.dbfs);
         recordAudioChunkLevel(dbfs);
         setVuState({ dbfs, clipped: Boolean(msg.clipped) });
+
+        // Lightweight OS Audio Enhancements / Realtek speech-gate sustain-choke detector (`RFC-0008`):
+        // Flags repeated unnatural cliff drops (> 28 dB drop to < -64 dBFS within 80..360 ms of an active strum).
+        const nowMs = performance.now();
+        const sa = sustainAuditRef.current;
+        if (dbfs > -28) {
+          if (sa.activeStartMs === 0 || dbfs > sa.activePeakDb) {
+            sa.activePeakDb = dbfs;
+            if (sa.activeStartMs === 0) sa.activeStartMs = nowMs;
+          }
+        } else if (sa.activeStartMs > 0) {
+          const elapsed = nowMs - sa.activeStartMs;
+          if (dbfs < -64 && sa.activePeakDb - dbfs > 28 && elapsed >= 70 && elapsed <= 360) {
+            sa.abruptChokeCount += 1;
+            sa.activeStartMs = 0;
+            sa.activePeakDb = -120;
+            if (sa.abruptChokeCount >= 3) {
+              setOsApoSuspected(true);
+            }
+          } else if (elapsed > 500 || dbfs < -55) {
+            sa.activeStartMs = 0;
+            sa.activePeakDb = -120;
+          }
+        }
+
         if (msg.samples instanceof Float32Array) {
           onPushPcm(msg.samples);
         }
@@ -300,6 +354,21 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
           <button type="button" className="dark-btn" onClick={() => setMicError(null)}>
             {t('common.dismiss')}
           </button>
+        </div>
+      )}
+
+      {micActive && osApoSuspected && !osApoDismissed && (
+        <div className="error-banner" role="status" data-testid="os-apo-warning">
+          <span>{t('live.osApoWarn')}</span>
+          <button type="button" className="dark-btn" onClick={() => setOsApoDismissed(true)}>
+            {t('common.dismiss')}
+          </button>
+        </div>
+      )}
+
+      {calibrationResult?.contaminationDetected && (
+        <div className="error-banner" role="status" data-testid="calibration-warning">
+          <span>{t('live.calContamWarn')}</span>
         </div>
       )}
 
@@ -590,6 +659,47 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                     {noiseGate.openDb} dB
                   </span>
                 </div>
+
+                <div className="settings-inline-row" style={{ marginTop: 6 }}>
+                  <label className="studio-toggle">
+                    <input
+                      type="checkbox"
+                      checked={inputAgc.autoGainEnabled}
+                      onChange={(e) =>
+                        setInputAgc((prev) => ({ ...prev, autoGainEnabled: e.target.checked }))
+                      }
+                      data-testid="live-agc-toggle"
+                    />
+                    <span>{t('live.agcToggle')}</span>
+                  </label>
+                  {micActive && (inputAgc.autoGainEnabled || inputAgc.manualBoostDb > 0) && (
+                    <span className="badge badge-teal mono" data-testid="live-agc-gain-badge">
+                      {(latestUpdate?.agcGainDb ?? 0) >= 0 ? '+' : ''}
+                      {(latestUpdate?.agcGainDb ?? 0).toFixed(1)} dB
+                    </span>
+                  )}
+                </div>
+
+                <div className="slider-row">
+                  <span className="control-label slider-label">{t('live.inputBoost')}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={18}
+                    step={1}
+                    value={inputAgc.manualBoostDb}
+                    onChange={(e) =>
+                      setInputAgc((prev) => ({
+                        ...prev,
+                        manualBoostDb: Number(e.target.value),
+                      }))
+                    }
+                    className="studio-range"
+                    aria-label={t('live.inputBoost')}
+                    data-testid="input-boost-slider"
+                  />
+                  <span className="mono slider-value">+{inputAgc.manualBoostDb} dB</span>
+                </div>
               </div>
 
               {/* Section 2: Chord Stability & Smoothing */}
@@ -690,6 +800,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                     dBFS
                   </span>
                   <span>Log-HPS: {(latestUpdate?.harmonicityScore ?? 0).toFixed(2)}</span>
+                  <span>AGC: {(latestUpdate?.agcGainDb ?? 0).toFixed(1)} dB</span>
                   <span>
                     {t('live.stabilitySuppressed')}: {latestUpdate?.suppressedFlickerCount ?? 0}
                   </span>

@@ -13,22 +13,22 @@ export const LIVE_STABILITY_PRESETS: Record<LiveStabilityPresetId, LiveStability
     id: 'responsive',
     confirmK: 1,
     transientHoldHops: 0,
-    switchMargin: 0.06,
-    stayBias: 0.55,
+    switchMargin: 0.05,
+    stayBias: 0.4,
   },
   balanced: {
     id: 'balanced',
     confirmK: 2,
     transientHoldHops: 1,
-    switchMargin: 0.12,
-    stayBias: 1.35,
+    switchMargin: 0.09,
+    stayBias: 0.85,
   },
   ultra_stable: {
     id: 'ultra_stable',
     confirmK: 4,
     transientHoldHops: 2,
-    switchMargin: 0.18,
-    stayBias: 2.3,
+    switchMargin: 0.15,
+    stayBias: 1.65,
   },
 };
 

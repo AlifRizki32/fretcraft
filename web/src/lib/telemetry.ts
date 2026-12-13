@@ -6,6 +6,7 @@
 
 import type {
   LiveChordUpdate,
+  LiveDiagnostic4WayReport,
   LiveStabilityPresetId,
   LoadedModelStatus,
   ViterbiLag,
@@ -43,6 +44,7 @@ export interface FretCraftTelemetrySample {
   queue_depth: number;
   gate_open: boolean;
   rms_db: number;
+  agc_gain_db: number;
   harmonicity_score: number;
   spectral_flatness: number;
   stability_preset: LiveStabilityPresetId;
@@ -74,6 +76,7 @@ export interface FretCraftTelemetryState {
     tuning_cents: number;
     gate_open: boolean;
     rms_db: number;
+    agc_gain_db: number;
     harmonicity_score: number;
     spectral_flatness: number;
     noise_floor_db: number;
@@ -92,6 +95,8 @@ export interface FretCraftTelemetryState {
   audioOnsets: AudioOnsetEvent[];
   chordChanges: ChordTransitionEvent[];
   domUpdates: DomChordPaintEvent[];
+  lastDiagnosticReport: LiveDiagnostic4WayReport | null;
+  diagnosePcm?: (samples: Float32Array, sampleRate: number) => Promise<LiveDiagnostic4WayReport>;
   reset: () => void;
 }
 
@@ -108,6 +113,8 @@ let lastTentativeSymbol = 'N';
 let lastCommittedSymbol = 'N';
 let onsetArmed = true;
 let lastOnsetPerfMs = -1e9;
+let recentFloorDb = -54.0;
+let recentPeakDb = -54.0;
 
 export function initTelemetryHook(): FretCraftTelemetryState {
   if (typeof window === 'undefined') {
@@ -132,6 +139,7 @@ export function initTelemetryHook(): FretCraftTelemetryState {
         tuning_cents: 0,
         gate_open: false,
         rms_db: -120,
+        agc_gain_db: 0,
         harmonicity_score: 0,
         spectral_flatness: 1,
         noise_floor_db: -54,
@@ -150,6 +158,7 @@ export function initTelemetryHook(): FretCraftTelemetryState {
       audioOnsets: [],
       chordChanges: [],
       domUpdates: [],
+      lastDiagnosticReport: null,
       reset() {
         state.samples.length = 0;
         state.audioOnsets.length = 0;
@@ -159,6 +168,8 @@ export function initTelemetryHook(): FretCraftTelemetryState {
         lastCommittedSymbol = 'N';
         onsetArmed = true;
         lastOnsetPerfMs = -1e9;
+        recentFloorDb = -54.0;
+        recentPeakDb = -54.0;
       },
     };
     window.__FRETCRAFT_TELEMETRY__ = state;
@@ -180,24 +191,41 @@ export function syncTelemetryModelStatus(status: LoadedModelStatus, viterbiLag: 
 }
 
 /**
- * Tracks acoustic onset arrivals at the AudioWorklet boundary using hysteresis
- * (`< -38 dBFS` re-arms, `> -22 dBFS` fires once per chord attack >= 400 ms apart).
+ * Tracks acoustic onset arrivals at the AudioWorklet boundary using dual-regime hysteresis
+ * (supports both standard `-18 dBFS` strums and quiet `-38..-40 dBFS` laptop-mic strums >= 400 ms apart).
  */
 export function recordAudioChunkLevel(dbfs: number): void {
   if (typeof window === 'undefined') return;
   const t = initTelemetryHook();
   const now = performance.now();
-  if (dbfs < -38) {
-    onsetArmed = true;
-    return;
+  const clamped = Math.max(-90, Math.min(0, dbfs));
+
+  if (clamped < recentFloorDb) {
+    recentFloorDb += 0.35 * (clamped - recentFloorDb);
+  } else {
+    recentFloorDb += 0.015 * (clamped - recentFloorDb);
   }
-  if (onsetArmed && dbfs > -22 && now - lastOnsetPerfMs >= 400) {
+
+  if (clamped < -42 || clamped <= recentPeakDb - 6.5) {
+    onsetArmed = true;
+  }
+
+  const jumpAboveFloor = clamped - recentFloorDb;
+  const firesLoud = clamped > -22;
+  const firesQuietGuitar = clamped > -46.5 && jumpAboveFloor >= 6.5;
+
+  if (onsetArmed && (firesLoud || firesQuietGuitar) && now - lastOnsetPerfMs >= 400) {
     onsetArmed = false;
     lastOnsetPerfMs = now;
+    recentPeakDb = clamped;
     t.audioOnsets.push({ perfMs: now, dbfs: Number(dbfs.toFixed(2)) });
     if (t.audioOnsets.length > MAX_EVENTS) {
       t.audioOnsets.splice(0, t.audioOnsets.length - MAX_EVENTS);
     }
+  } else if (clamped > recentPeakDb) {
+    recentPeakDb = clamped;
+  } else {
+    recentPeakDb += 0.03 * (clamped - recentPeakDb);
   }
 }
 
@@ -231,6 +259,7 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
   t.latest.tuning_cents = update.tuningCents;
   t.latest.gate_open = update.gateOpen;
   t.latest.rms_db = update.rmsDb;
+  t.latest.agc_gain_db = update.agcGainDb;
   t.latest.harmonicity_score = update.harmonicityScore;
   t.latest.spectral_flatness = update.spectralFlatness;
   t.latest.noise_floor_db = update.noiseFloorDb;
@@ -257,6 +286,7 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
     queue_depth: update.queueDepth,
     gate_open: update.gateOpen,
     rms_db: update.rmsDb,
+    agc_gain_db: update.agcGainDb,
     harmonicity_score: update.harmonicityScore,
     spectral_flatness: update.spectralFlatness,
     stability_preset: update.stabilityPreset,

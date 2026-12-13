@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::viterbi::{
     ChordLabel, FrameEmission, LiveDecoder, LiveFrameDecision, LiveGatingOptions,
 };
-use crate::{NO_CHORD_STATE, NUM_CHORD_STATES};
+use crate::{NO_CHORD_STATE, NUM_CHORD_STATES, NUM_QUALITIES, NUM_ROOTS};
 
 const ACTIVE_BAND_BINS: usize = 108;
 
@@ -95,45 +95,45 @@ impl LiveSmootherConfig {
                 ema_alpha_min: 0.45,
                 ema_alpha_max: 0.85,
                 boundary_reset_threshold: 0.35,
-                stay_bias: 0.55,
-                boundary_release_threshold: 0.30,
+                stay_bias: 0.40,
+                boundary_release_threshold: 0.28,
                 transient_hold_hops: 0,
                 strum_rms_jump_db: 5.0,
                 strum_flux_threshold: 0.95,
                 strum_cooldown_hops: 3,
                 confirm_k: 1,
-                min_confirm_conf: 0.38,
-                switch_margin: 0.06,
+                min_confirm_conf: 0.30,
+                switch_margin: 0.05,
                 enabled: true,
             },
             LiveStabilityPreset::Balanced => Self {
-                ema_alpha_min: 0.24,
-                ema_alpha_max: 0.68,
-                boundary_reset_threshold: 0.45,
-                stay_bias: 1.35,
-                boundary_release_threshold: 0.38,
+                ema_alpha_min: 0.28,
+                ema_alpha_max: 0.72,
+                boundary_reset_threshold: 0.40,
+                stay_bias: 0.85,
+                boundary_release_threshold: 0.35,
                 transient_hold_hops: 1,
                 strum_rms_jump_db: 4.5,
                 strum_flux_threshold: 0.80,
                 strum_cooldown_hops: 3,
                 confirm_k: 2,
-                min_confirm_conf: 0.45,
-                switch_margin: 0.12,
+                min_confirm_conf: 0.36,
+                switch_margin: 0.09,
                 enabled: true,
             },
             LiveStabilityPreset::UltraStable => Self {
-                ema_alpha_min: 0.15,
-                ema_alpha_max: 0.48,
-                boundary_reset_threshold: 0.55,
-                stay_bias: 2.30,
-                boundary_release_threshold: 0.48,
+                ema_alpha_min: 0.18,
+                ema_alpha_max: 0.52,
+                boundary_reset_threshold: 0.50,
+                stay_bias: 1.65,
+                boundary_release_threshold: 0.45,
                 transient_hold_hops: 2,
                 strum_rms_jump_db: 4.0,
                 strum_flux_threshold: 0.70,
                 strum_cooldown_hops: 3,
                 confirm_k: 4,
-                min_confirm_conf: 0.52,
-                switch_margin: 0.18,
+                min_confirm_conf: 0.44,
+                switch_margin: 0.15,
                 enabled: true,
             },
         }
@@ -194,6 +194,7 @@ pub struct LiveChordSmoother {
     displayed_state: usize,
     displayed_bass: Option<u8>,
     candidate_state: Option<usize>,
+    candidate_root: Option<u8>,
     confirm_streak: usize,
     candidate_bass: Option<u8>,
     bass_confirm_streak: usize,
@@ -230,6 +231,7 @@ impl LiveChordSmoother {
             displayed_state: NO_CHORD_STATE,
             displayed_bass: None,
             candidate_state: None,
+            candidate_root: None,
             confirm_streak: 0,
             candidate_bass: None,
             bass_confirm_streak: 0,
@@ -252,6 +254,7 @@ impl LiveChordSmoother {
             self.transient_hold_remaining = 0;
             self.strum_cooldown_remaining = 0;
             self.candidate_state = None;
+            self.candidate_root = None;
             self.confirm_streak = 0;
         }
     }
@@ -260,6 +263,27 @@ impl LiveChordSmoother {
     pub fn reset(&mut self) {
         let cfg = self.config;
         *self = Self::new(cfg);
+    }
+
+    /// Keeps spectral-flux, RMS envelope, and transient cooldown state continuous when an
+    /// intermediate hop skips ONNX inference during Mobile 4x backlog coalescing (`RFC-0008` Guardrail #2).
+    pub fn observe_skipped_frame(&mut self, raw_log_cqt: &[f32], rms_db: f32, gate_open: bool) {
+        let n_cqt = raw_log_cqt.len().min(ACTIVE_BAND_BINS);
+        let mut cur_lin = [0.0_f32; ACTIVE_BAND_BINS];
+        for (k, &v) in raw_log_cqt.iter().take(n_cqt).enumerate() {
+            cur_lin[k] = v.max(0.0).exp_m1();
+        }
+        self.prev_lin_cqt = cur_lin;
+        self.prev_rms_db = rms_db;
+        self.has_prev_cqt = true;
+        if self.strum_cooldown_remaining > 0 {
+            self.strum_cooldown_remaining -= 1;
+        }
+        if !gate_open {
+            self.transient_hold_remaining = 0;
+        } else if self.transient_hold_remaining > 0 {
+            self.transient_hold_remaining -= 1;
+        }
     }
 
     /// Executes Lapis 1 (Weighted Probability EMA) & Lapis 3 (Strum-Attack Transient Hold).
@@ -412,18 +436,62 @@ impl LiveChordSmoother {
             .map(|&p| p.max(1e-12).ln() as f32)
             .collect();
 
+        // `RFC-0008`: Relax sticky `stay_bias` proportionally when the active EMA Root family
+        // diverges clearly from the currently displayed Root (helps soft strums at 90–130 BPM
+        // where `boundary_prob` only fires mildly).
+        let mut effective_stay_bias = self.config.stay_bias;
+        if self.displayed_state < NO_CHORD_STATE && gate_open && !transient_hold_active {
+            let disp_r = self.displayed_state / NUM_QUALITIES;
+            let (root_mass, _) = self.compute_root_family_masses();
+            let disp_mass = root_mass[disp_r];
+            let best_other_mass = root_mass
+                .iter()
+                .enumerate()
+                .filter(|&(r, _)| r != disp_r)
+                .map(|(_, &m)| m)
+                .fold(0.0_f64, f64::max);
+            if best_other_mass > disp_mass + 0.18 {
+                effective_stay_bias *= 0.45;
+            }
+        }
+
         PreDecodeOutput {
             smoothed_chord_log_probs,
             transient_hold_active,
-            stay_bias: self.config.stay_bias,
+            stay_bias: effective_stay_bias,
             boundary_release_threshold: self.config.boundary_release_threshold,
             spectral_flux,
             ema_alpha: alpha_t,
         }
     }
 
-    fn commit_display_switch(&mut self, next_state: usize, next_bass: Option<u8>) {
-        if self.displayed_state != NO_CHORD_STATE
+    #[inline]
+    fn compute_root_family_masses(&self) -> ([f64; NUM_ROOTS], [usize; NUM_ROOTS]) {
+        let mut root_mass = [0.0_f64; NUM_ROOTS];
+        let mut best_state_per_root = [0_usize; NUM_ROOTS];
+        for r in 0..NUM_ROOTS {
+            let base = r * NUM_QUALITIES;
+            let mut sum_m = 0.0_f64;
+            let mut best_q_s = base;
+            let mut best_q_p = -1.0_f64;
+            for q in 0..NUM_QUALITIES {
+                let s = base + q;
+                let p = self.ema_probs[s];
+                sum_m += p;
+                if p > best_q_p {
+                    best_q_p = p;
+                    best_q_s = s;
+                }
+            }
+            root_mass[r] = sum_m;
+            best_state_per_root[r] = best_q_s;
+        }
+        (root_mass, best_state_per_root)
+    }
+
+    fn commit_display_switch(&mut self, next_state: usize, next_bass: Option<u8>, is_same_root_refinement: bool) {
+        if !is_same_root_refinement
+            && self.displayed_state != NO_CHORD_STATE
             && next_state != self.displayed_state
             && next_state != NO_CHORD_STATE
             && self.current_display_run_len <= 5
@@ -436,14 +504,19 @@ impl LiveChordSmoother {
         } else {
             next_bass
         };
-        self.current_display_run_len = 1;
+        if !is_same_root_refinement {
+            self.current_display_run_len = 1;
+        } else {
+            self.current_display_run_len += 1;
+        }
         self.candidate_state = None;
+        self.candidate_root = None;
         self.confirm_streak = 0;
         self.candidate_bass = None;
         self.bass_confirm_streak = 0;
     }
 
-    /// Executes Lapis 4: Display Hysteresis (`switch_margin`) and `K`-frame confirmation.
+    /// Executes Lapis 4 (`RFC-0007` + `RFC-0008`): Hierarchical Root-Family Mass Hysteresis & `K`-frame confirmation.
     pub fn post_decode(
         &mut self,
         raw_state: usize,
@@ -452,19 +525,49 @@ impl LiveChordSmoother {
         gate_open: bool,
         transient_hold_active: bool,
     ) -> PostDecodeDecision {
-        let clamped_raw = if raw_state < NUM_CHORD_STATES {
+        let mut clamped_raw = if raw_state < NUM_CHORD_STATES {
             raw_state
         } else {
             NO_CHORD_STATE
         };
 
-        let p_b = self.ema_probs[clamped_raw] as f32;
-        let p_a = self.ema_probs[self.displayed_state] as f32;
-        let margin = p_b - p_a;
+        let (root_mass, best_state_per_root) = self.compute_root_family_masses();
+        let min_conf_thr = self.config.min_confirm_conf.clamp(0.0, 0.95);
+        let switch_margin_thr = self.config.switch_margin.clamp(0.0, 0.95);
+
+        // `RFC-0008` Root-Family Rescue: If individual quality splitting caused flat 133-state Viterbi
+        // to pick undivided `N` while `gate_open == true` and a single Root family holds majority mass
+        // above `min_confirm_conf` and comfortably above `P(N)`, rescue the winning Root's best quality!
+        if self.config.enabled && gate_open && !transient_hold_active && clamped_raw == NO_CHORD_STATE {
+            let mut best_r = 0_usize;
+            let mut best_m = 0.0_f64;
+            for (r, &m) in root_mass.iter().enumerate() {
+                if m > best_m {
+                    best_m = m;
+                    best_r = r;
+                }
+            }
+            let p_n = self.ema_probs[NO_CHORD_STATE];
+            if (best_m as f32) >= min_conf_thr && best_m > p_n + 0.06 {
+                clamped_raw = best_state_per_root[best_r];
+            }
+        }
+
+        let cand_prob = if clamped_raw < NO_CHORD_STATE {
+            root_mass[clamped_raw / NUM_QUALITIES] as f32
+        } else {
+            self.ema_probs[NO_CHORD_STATE] as f32
+        };
+        let disp_prob = if self.displayed_state < NO_CHORD_STATE {
+            root_mass[self.displayed_state / NUM_QUALITIES] as f32
+        } else {
+            self.ema_probs[NO_CHORD_STATE] as f32
+        };
+        let margin = cand_prob - disp_prob;
 
         if !self.config.enabled {
             if clamped_raw != self.displayed_state {
-                self.commit_display_switch(clamped_raw, raw_bass);
+                self.commit_display_switch(clamped_raw, raw_bass, false);
             } else {
                 self.current_display_run_len += 1;
                 if clamped_raw != NO_CHORD_STATE {
@@ -488,10 +591,11 @@ impl LiveChordSmoother {
         // 1. Fast release to `N` whenever upstream anti-noise gate is closed and decoder wants `N`.
         if !gate_open && clamped_raw == NO_CHORD_STATE {
             if self.displayed_state != NO_CHORD_STATE {
-                self.commit_display_switch(NO_CHORD_STATE, None);
+                self.commit_display_switch(NO_CHORD_STATE, None, false);
             } else {
                 self.current_display_run_len += 1;
                 self.candidate_state = None;
+                self.candidate_root = None;
                 self.confirm_streak = 0;
             }
         } else if transient_hold_active && gate_open {
@@ -501,6 +605,7 @@ impl LiveChordSmoother {
                 self.suppressed_flicker_count += 1;
             }
             self.candidate_state = None;
+            self.candidate_root = None;
             self.confirm_streak = 0;
         } else if clamped_raw == self.displayed_state {
             // 3. Same active chord confirmed — debounce bass-head changes with `confirm_k` frames
@@ -526,9 +631,55 @@ impl LiveChordSmoother {
                 }
             }
             self.candidate_state = None;
+            self.candidate_root = None;
             self.confirm_streak = 0;
+        } else if clamped_raw < NO_CHORD_STATE
+            && self.displayed_state < NO_CHORD_STATE
+            && (clamped_raw / NUM_QUALITIES) == (self.displayed_state / NUM_QUALITIES)
+        {
+            // 3b. Same Root, different quality (`F5 -> F` attack refinement or `C -> Cmaj7` extension):
+            // Debounce quality smoothly without flickering or penalizing same-root refinement.
+            self.current_display_run_len += 1;
+            let disp_q = self.displayed_state % NUM_QUALITIES;
+            let cand_q = clamped_raw % NUM_QUALITIES;
+            let p_state_cand = self.ema_probs[clamped_raw] as f32;
+            let p_state_disp = self.ema_probs[self.displayed_state] as f32;
+            let state_margin = p_state_cand - p_state_disp;
+            let is_attack_triad_upgrade = disp_q >= 8 && cand_q <= 4;
+            let req_q_margin = if is_attack_triad_upgrade {
+                0.02
+            } else {
+                switch_margin_thr.max(0.10)
+            };
+            let req_q_k = if is_attack_triad_upgrade {
+                self.config.confirm_k.max(2)
+            } else {
+                self.config.confirm_k.max(2) + 1
+            };
+
+            if state_margin >= req_q_margin {
+                if self.candidate_state == Some(clamped_raw) {
+                    self.confirm_streak += 1;
+                } else {
+                    self.candidate_state = Some(clamped_raw);
+                    self.candidate_root = Some((clamped_raw / NUM_QUALITIES) as u8);
+                    self.confirm_streak = 1;
+                }
+                if self.confirm_streak >= req_q_k {
+                    self.commit_display_switch(clamped_raw, raw_bass, true);
+                } else {
+                    self.suppressed_flicker_count += 1;
+                }
+            } else {
+                self.candidate_state = None;
+                self.candidate_root = None;
+                self.confirm_streak = 0;
+                self.suppressed_flicker_count += 1;
+            }
         } else {
-            // 4. Candidate chord switch `A -> B`: hysteresis margin + K-frame confirmation.
+            // 4. Candidate Root switch (`N -> Root B`, `Root A -> Root B`, or `Root A -> N`):
+            // Evaluate confidence & margin on Root-family mass and track streak by Root (`candidate_root`)
+            // so `F5 -> F` across consecutive attack hops confirms `F` without streak reset!
             self.current_display_run_len += 1;
             let req_k = if clamped_raw == NO_CHORD_STATE {
                 self.config.confirm_k.max(2)
@@ -538,25 +689,57 @@ impl LiveChordSmoother {
                 self.config.confirm_k.max(1)
             };
 
-            let conf_ok = p_b >= self.config.min_confirm_conf.clamp(0.0, 0.95);
+            let conf_ok = cand_prob >= min_conf_thr;
             let margin_ok = clamped_raw == NO_CHORD_STATE
                 || self.displayed_state == NO_CHORD_STATE
-                || margin >= self.config.switch_margin.clamp(0.0, 0.95);
+                || margin >= switch_margin_thr;
 
             if conf_ok && margin_ok {
-                if self.candidate_state == Some(clamped_raw) {
-                    self.confirm_streak += 1;
+                if clamped_raw == NO_CHORD_STATE {
+                    if self.candidate_state == Some(NO_CHORD_STATE) {
+                        self.confirm_streak += 1;
+                    } else {
+                        self.candidate_state = Some(NO_CHORD_STATE);
+                        self.candidate_root = None;
+                        self.confirm_streak = 1;
+                    }
+                    if self.confirm_streak >= req_k {
+                        self.commit_display_switch(NO_CHORD_STATE, None, false);
+                    } else {
+                        self.suppressed_flicker_count += 1;
+                    }
                 } else {
+                    let cand_r = (clamped_raw / NUM_QUALITIES) as u8;
+                    if self.candidate_root == Some(cand_r) {
+                        self.confirm_streak += 1;
+                    } else {
+                        self.candidate_root = Some(cand_r);
+                        self.confirm_streak = 1;
+                    }
                     self.candidate_state = Some(clamped_raw);
-                    self.confirm_streak = 1;
-                }
-                if self.confirm_streak >= req_k {
-                    self.commit_display_switch(clamped_raw, raw_bass);
-                } else {
-                    self.suppressed_flicker_count += 1;
+                    if self.confirm_streak >= req_k {
+                        // Commit the highest-mass quality inside the confirmed Root family
+                        let best_in_root = best_state_per_root[usize::from(cand_r)];
+                        let target_s = if self.ema_probs[best_in_root] >= self.ema_probs[clamped_raw]
+                        {
+                            best_in_root
+                        } else {
+                            clamped_raw
+                        };
+                        let resolved_bass = raw_bass.or(Some(cand_r));
+                        let clean_bass = if resolved_bass == Some(cand_r) {
+                            None
+                        } else {
+                            raw_bass
+                        };
+                        self.commit_display_switch(target_s, clean_bass, false);
+                    } else {
+                        self.suppressed_flicker_count += 1;
+                    }
                 }
             } else {
                 self.candidate_state = None;
+                self.candidate_root = None;
                 self.confirm_streak = 0;
                 self.suppressed_flicker_count += 1;
             }
@@ -856,5 +1039,95 @@ mod tests {
             }
         }
         assert!(dropped, "Must drop quickly back to N when gate closes");
+    }
+
+    #[test]
+    fn root_family_mass_rescues_quality_split_chords_and_confirms_f5_to_f_attack() {
+        let c_maj = encode_chord_state(0, ChordQuality::Maj);
+        let c_5 = encode_chord_state(0, ChordQuality::Power5);
+        let c_maj7 = encode_chord_state(0, ChordQuality::Maj7);
+        let c_sus2 = encode_chord_state(0, ChordQuality::Sus2);
+        let f_5 = encode_chord_state(5, ChordQuality::Power5);
+        let f_maj = encode_chord_state(5, ChordQuality::Maj);
+
+        let cqt_steady = [0.35_f32; NUM_CQT_BINS];
+        let mut dec = LiveDecoder::new(LiveDecoderConfig {
+            lag: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut smoother = LiveChordSmoother::new(LiveSmootherConfig::from_preset(
+            LiveStabilityPreset::Balanced,
+        ));
+
+        // 1. Quality-split C chord: single states (0.24, 0.15, 0.12, 0.07) are ALL below 0.36
+        // AND below undivided N = 0.34, yet total Root C mass = 0.58 -> must rescue & confirm "C"!
+        let mut split_symbols = Vec::new();
+        for _ in 0..6 {
+            let em = make_prob_emission(
+                &[
+                    (c_maj, 0.24),
+                    (c_5, 0.15),
+                    (c_maj7, 0.12),
+                    (c_sus2, 0.07),
+                    (NO_CHORD_STATE, 0.34),
+                ],
+                0,
+                0.08,
+            );
+            let (live_dec, post) = smoother.step_tracked(
+                &mut dec,
+                &em,
+                &cqt_steady,
+                -24.0,
+                1.8,
+                0.34,
+                true,
+                -44.0,
+                0.42,
+            );
+            assert_eq!(
+                live_dec.tentative.to_symbol(),
+                "C",
+                "Tentative must use Root-family mass instead of clamping split chord to N"
+            );
+            split_symbols.push(post.symbol);
+        }
+        assert!(
+            split_symbols.contains(&"C".to_string()),
+            "Root-family mass must confirm quality-split C chord instead of locking in N: got {split_symbols:?}"
+        );
+
+        // 2. Barre F attack where frame 0 emits F5 and frames 1..3 settle into F:maj:
+        // candidate_root streak must confirm F smoothly with 0 spurious flips!
+        let em_f5 = make_prob_emission(&[(f_5, 0.62), (f_maj, 0.25)], 5, 0.80);
+        let (_, p1) = smoother.step_tracked(
+            &mut dec,
+            &em_f5,
+            &cqt_steady,
+            -22.0,
+            2.1,
+            0.30,
+            true,
+            -44.0,
+            0.42,
+        );
+        let mut f_syms = vec![p1.symbol];
+        for _ in 0..4 {
+            let em_fmaj = make_prob_emission(&[(f_maj, 0.74), (f_5, 0.16)], 5, 0.06);
+            let (_, p_next) = smoother.step_tracked(
+                &mut dec,
+                &em_fmaj,
+                &cqt_steady,
+                -22.0,
+                2.2,
+                0.29,
+                true,
+                -44.0,
+                0.42,
+            );
+            f_syms.push(p_next.symbol);
+        }
+        assert_eq!(f_syms.last().map(String::as_str), Some("F"));
     }
 }

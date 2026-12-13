@@ -14,6 +14,10 @@ use crate::{FretCraftError, TARGET_SAMPLE_RATE};
 pub const SINC_LEN: usize = 64;
 /// Default fixed input block size fed to `SincFixedIn`.
 pub const DEFAULT_CHUNK_SIZE: usize = 512;
+/// Minimum supported input audio sample rate in Hz (`RFC-0008`).
+pub const MIN_INPUT_SAMPLE_RATE: u32 = 8_000;
+/// Maximum supported input audio sample rate in Hz (`RFC-0008`).
+pub const MAX_INPUT_SAMPLE_RATE: u32 = 192_000;
 /// Sinc interpolation oversampling table factor.
 const OVERSAMPLING_FACTOR: usize = 128;
 /// Anti-aliasing low-pass cutoff relative to Nyquist.
@@ -30,8 +34,8 @@ pub struct AudioResampler {
 }
 
 impl AudioResampler {
-    /// Creates a new resampler for `input_sr` (`22_050`, `44_100`, or `48_000` Hz) using
-    /// [`DEFAULT_CHUNK_SIZE`] (`512` samples).
+    /// Creates a new resampler for any valid `input_sr` in `8_000..=192_000 Hz` (including
+    /// `16_000`, `22_050`, `32_000`, `44_100`, `48_000`, `96_000 Hz`) using [`DEFAULT_CHUNK_SIZE`] (`512`).
     pub fn new(input_sr: u32) -> Result<Self, FretCraftError> {
         Self::with_chunk_size(input_sr, DEFAULT_CHUNK_SIZE)
     }
@@ -43,29 +47,30 @@ impl AudioResampler {
                 "resampler chunk_size must be > 0".to_string(),
             ));
         }
-        match input_sr {
-            TARGET_SAMPLE_RATE => Ok(Self {
+        if !(MIN_INPUT_SAMPLE_RATE..=MAX_INPUT_SAMPLE_RATE).contains(&input_sr) {
+            return Err(FretCraftError::UnsupportedSampleRate(input_sr));
+        }
+        if input_sr == TARGET_SAMPLE_RATE {
+            Ok(Self {
                 input_sr,
                 chunk_size,
                 inner: None,
                 pending: Vec::new(),
                 in_buf: Vec::new(),
                 out_buf: Vec::new(),
-            }),
-            44_100 | 48_000 => {
-                let inner = Self::build_sinc(input_sr, chunk_size)?;
-                let out_buf = inner.output_buffer_allocate(true);
-                let in_buf = vec![vec![0.0_f32; chunk_size]];
-                Ok(Self {
-                    input_sr,
-                    chunk_size,
-                    inner: Some(inner),
-                    pending: Vec::with_capacity(chunk_size * 2),
-                    in_buf,
-                    out_buf,
-                })
-            }
-            _ => Err(FretCraftError::UnsupportedSampleRate(input_sr)),
+            })
+        } else {
+            let inner = Self::build_sinc(input_sr, chunk_size)?;
+            let out_buf = inner.output_buffer_allocate(true);
+            let in_buf = vec![vec![0.0_f32; chunk_size]];
+            Ok(Self {
+                input_sr,
+                chunk_size,
+                inner: Some(inner),
+                pending: Vec::with_capacity(chunk_size * 2),
+                in_buf,
+                out_buf,
+            })
         }
     }
 
@@ -184,15 +189,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_unsupported_sample_rates() {
+    fn rejects_out_of_range_sample_rates_and_accepts_arbitrary_browser_rates() {
         assert!(matches!(
-            AudioResampler::new(16_000),
-            Err(FretCraftError::UnsupportedSampleRate(16_000))
+            AudioResampler::new(0),
+            Err(FretCraftError::UnsupportedSampleRate(0))
         ));
         assert!(matches!(
-            AudioResampler::new(96_000),
-            Err(FretCraftError::UnsupportedSampleRate(96_000))
+            AudioResampler::new(4_000),
+            Err(FretCraftError::UnsupportedSampleRate(4_000))
         ));
+        assert!(matches!(
+            AudioResampler::new(384_000),
+            Err(FretCraftError::UnsupportedSampleRate(384_000))
+        ));
+        for &sr in &[16_000_u32, 32_000, 44_100, 48_000, 96_000] {
+            let sig: Vec<f32> = (0..sr as usize)
+                .map(|i| 0.4 * (2.0 * std::f32::consts::PI * 220.0 * (i as f32 / sr as f32)).sin())
+                .collect();
+            let out = resample_batch(sr, &sig).expect("arbitrary browser sample rate");
+            let expected_len = (sr as f64 * f64::from(TARGET_SAMPLE_RATE) / f64::from(sr)) as usize;
+            assert!(
+                out.len().abs_diff(expected_len) <= 64,
+                "sr={sr}: got len={} vs expected ~{}",
+                out.len(),
+                expected_len
+            );
+        }
     }
 
     #[test]

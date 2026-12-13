@@ -477,3 +477,238 @@ export function createTempStrumFingerLiftWav(): TempSynthWavHandle {
     },
   };
 }
+
+/**
+ * Synthesizes a warm/nylon damped string (strong fundamental & octave, softer upper harmonics)
+ * representing classical nylon or thumb-strummed acoustic guitar captured at distance.
+ */
+function renderWarmNylonString(
+  out: Float32Array,
+  sampleRate: number,
+  freqHz: number,
+  startSample: number,
+  durSamples: number,
+  gain: number,
+  rng: () => number
+): void {
+  const period = Math.max(8, Math.round(sampleRate / freqHz));
+  const ring = new Float32Array(period);
+
+  let lp = 0;
+  for (let i = 0; i < period; i++) {
+    const white = rng() * 2 - 1;
+    lp = 0.82 * lp + 0.18 * white;
+    const phase = (2 * Math.PI * i) / period;
+    const warmBody =
+      0.52 * Math.sin(phase) + 0.24 * Math.sin(2 * phase) + 0.08 * Math.sin(3 * phase);
+    ring[i] = (0.45 * lp + warmBody) * gain;
+  }
+
+  const decay = 0.9972;
+  const maxEnd = Math.min(out.length, startSample + durSamples);
+  const fadeOutSamples = Math.min(Math.round(0.05 * sampleRate), durSamples);
+
+  let idx = 0;
+  let postLp = 0;
+  for (let n = startSample; n < maxEnd; n++) {
+    const cur = ring[idx];
+    const next = ring[(idx + 1) % period];
+    ring[idx] = decay * (0.58 * cur + 0.42 * next);
+    idx = (idx + 1) % period;
+
+    postLp = 0.45 * postLp + 0.55 * cur;
+    let env = 1.0;
+    const rem = maxEnd - n;
+    if (rem < fadeOutSamples) {
+      env = rem / fadeOutSamples;
+    }
+    if (n >= 0) {
+      out[n] += postLp * env;
+    }
+  }
+}
+
+/**
+ * Applies a 2-pole Butterworth Low-Pass Filter (`fc = 4000 Hz` at `48 kHz`) in-place to simulate
+ * consumer laptop electret microphone high-frequency roll-off.
+ */
+function applyButterworthLpf4kHz(samples: Float32Array, sampleRate: number): void {
+  const fc = 4000.0;
+  const omega = (2 * Math.PI * fc) / sampleRate;
+  const cosW = Math.cos(omega);
+  const sinW = Math.sin(omega);
+  const alpha = sinW / Math.SQRT2;
+
+  const a0 = 1 + alpha;
+  const b0 = ((1 - cosW) * 0.5) / a0;
+  const b1 = (1 - cosW) / a0;
+  const b2 = ((1 - cosW) * 0.5) / a0;
+  const a1 = (-2 * cosW) / a0;
+  const a2 = (1 - alpha) / a0;
+
+  let z1 = 0;
+  let z2 = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const x = samples[i];
+    const y = b0 * x + z1;
+    z1 = b1 * x - a1 * y + z2;
+    z2 = b2 * x - a2 * y;
+    samples[i] = y;
+  }
+}
+
+/**
+ * Builds an in-memory 14.5 s 48 kHz mono PCM buffer for the Stage 06F (`RFC-0008`) Hard Real-World
+ * Distant Laptop-Mic Guitar Recall Benchmark:
+ * - [0.00 s .. 2.00 s]: Room noise floor (-49 dBFS pink fan noise + -47 dBFS 50 Hz hum)
+ * - [2.00 s .. 10.35 s]: C -> G -> Am -> F @ 115 BPM (2.087 s/bar), warm nylon strings, 4 kHz LPF,
+ *   scaled to quiet `-38.0 dBFS` RMS (the exact regime that previously suffered missed chords!)
+ * - [10.35 s .. 12.45 s]: Soft fingerpicking segment (`C` arpeggio/soft pluck) at `-40.0 dBFS` RMS
+ * - [12.45 s .. 14.50 s]: Room noise tail (-49 dBFS pink + -47 dBFS 50 Hz hum)
+ */
+export function buildQuietLaptopMicGuitarPcm48k(): Float32Array {
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(14.5 * sr);
+  const ambient = new Float32Array(totalSamples);
+  const strumPcm = new Float32Array(totalSamples);
+  const softPcm = new Float32Array(totalSamples);
+  const rng = mulberry32(20260608);
+
+  // 1. Ambient room noise (-49 dBFS pink + -47 dBFS 50 Hz hum)
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  const pinkRaw = new Float32Array(totalSamples);
+  let pinkSq = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    const w = rng() * 2 - 1;
+    b0 = 0.99765 * b0 + w * 0.099046;
+    b1 = 0.963 * b1 + w * 0.2965164;
+    b2 = 0.57 * b2 + w * 1.0526913;
+    const p = b0 + b1 + b2 + w * 0.1848;
+    pinkRaw[i] = p;
+    pinkSq += p * p;
+  }
+  const pinkGain = Math.pow(10, -49 / 20) / Math.max(Math.sqrt(pinkSq / totalSamples), 1e-6);
+  const humAmp = Math.pow(10, -47 / 20) * Math.SQRT2;
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / sr;
+    ambient[i] = pinkRaw[i] * pinkGain + Math.sin(2 * Math.PI * 50 * t) * humAmp;
+  }
+
+  // 2. 115 BPM (beat = 0.52174 s, bar = 2.08696 s) C -> G -> Am -> F warm nylon guitar
+  const barSec = (60 / 115) * 4;
+  const beatSec = 60 / 115;
+  const bars: Array<{ name: string; midiNotes: number[] }> = [
+    { name: 'C', midiNotes: [48, 52, 55, 60, 64] },
+    { name: 'G', midiNotes: [43, 47, 50, 55, 59, 67] },
+    { name: 'Am', midiNotes: [45, 52, 57, 60, 64] },
+    { name: 'F', midiNotes: [41, 48, 53, 57, 60, 65] },
+  ];
+
+  bars.forEach((bar, bIdx) => {
+    const barStartSec = 2.0 + bIdx * barSec;
+    const barEndSec = barStartSec + barSec - 0.04;
+    const perStrGain = 0.72 / Math.sqrt(bar.midiNotes.length);
+
+    for (const beatOff of [0, 2 * beatSec]) {
+      const onsetSamp = Math.round((barStartSec + beatOff) * sr);
+      const endSamp = Math.round(barEndSec * sr);
+      bar.midiNotes.forEach((midi, sIdx) => {
+        const stag = Math.round(sIdx * 0.005 * sr);
+        renderWarmNylonString(
+          strumPcm,
+          sr,
+          midiToHz(midi),
+          onsetSamp + stag,
+          Math.max(1024, endSamp - (onsetSamp + stag)),
+          perStrGain * (beatOff === 0 ? 1.0 : 0.82),
+          rng
+        );
+      });
+    }
+  });
+
+  // 3. Soft fingerstyle / gentle pluck segment [10.35 s .. 12.45 s] on C major
+  const softNotes = [48, 52, 55, 60, 64];
+  const softStart = Math.round(10.35 * sr);
+  const softEnd = Math.round(12.45 * sr);
+  const softMid = Math.round(11.35 * sr);
+  for (const trigSamp of [softStart, softMid]) {
+    softNotes.forEach((midi, sIdx) => {
+      const stag = Math.round(sIdx * 0.012 * sr);
+      renderWarmNylonString(
+        softPcm,
+        sr,
+        midiToHz(midi),
+        trigSamp + stag,
+        Math.max(1024, softEnd - (trigSamp + stag)),
+        0.65 / Math.sqrt(softNotes.length),
+        rng
+      );
+    });
+  }
+
+  // Apply 4 kHz consumer laptop mic LPF to both guitar segments
+  applyButterworthLpf4kHz(strumPcm, sr);
+  applyButterworthLpf4kHz(softPcm, sr);
+
+  // Scale 115 BPM strum region to -42.0 dBFS RMS and soft pluck region to -44.5 dBFS RMS
+  // (distant 70–90 cm unboosted laptop mic regime where raw log1p(|CQT|) falls near norm_stats floor)
+  const s0 = Math.round(2.0 * sr);
+  const s1 = Math.round((2.0 + 4 * barSec) * sr);
+  let strumSq = 0;
+  for (let i = s0; i < s1; i++) strumSq += strumPcm[i] * strumPcm[i];
+  const strumScale =
+    Math.pow(10, -42.0 / 20) / Math.max(Math.sqrt(strumSq / Math.max(1, s1 - s0)), 1e-8);
+
+  let softSq = 0;
+  for (let i = softStart; i < softEnd; i++) softSq += softPcm[i] * softPcm[i];
+  const softScale =
+    Math.pow(10, -44.5 / 20) /
+    Math.max(Math.sqrt(softSq / Math.max(1, softEnd - softStart)), 1e-8);
+
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    const v = ambient[i] + strumPcm[i] * strumScale + softPcm[i] * softScale;
+    mixed[i] = Math.max(-0.98, Math.min(0.98, v));
+  }
+  return mixed;
+}
+
+/** Writes the Stage 06F quiet `-38/-40 dBFS` 4 kHz-LPF nylon laptop-mic WAV strictly to `os.tmpdir()`. */
+export function createTempQuietLaptopMicGuitarWav(): TempSynthWavHandle {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fretcraft-e2e-quiet06f-'));
+  const wavPath = path.join(tempDir, 'quiet_laptop_mic_nylon_4khz_cgamf_48k.wav');
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const mixed = buildQuietLaptopMicGuitarPcm48k();
+  const totalSamples = mixed.length;
+
+  const dataBytes = totalSamples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sr, 24);
+  buf.writeUInt32LE(sr * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < totalSamples; i++) {
+    buf.writeInt16LE(Math.round(mixed[i] * 32767), 44 + i * 2);
+  }
+  fs.writeFileSync(wavPath, buf);
+
+  return {
+    tempDir,
+    wavPath,
+    cleanup() {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    },
+  };
+}

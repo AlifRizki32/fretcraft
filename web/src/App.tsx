@@ -20,6 +20,8 @@ import {
 import type {
   AppMode,
   LiveChordUpdate,
+  LiveDiagnostic4WayReport,
+  LiveInputAgcSettings,
   LiveNoiseGateSettings,
   LiveStabilitySettings,
   LoadedModelStatus,
@@ -88,6 +90,15 @@ const FretCraftShell: React.FC = () => {
 
   const workerRef = useRef<Worker | null>(null);
   const activeReqIdRef = useRef<string>('');
+  const diagResolversRef = useRef<
+    Map<
+      string,
+      {
+        resolve: (rep: LiveDiagnostic4WayReport) => void;
+        reject: (err: Error) => void;
+      }
+    >
+  >(new Map());
 
   const postToWorker = useCallback((msg: WorkerRequest, transfer?: Transferable[]) => {
     const w = workerRef.current;
@@ -174,6 +185,17 @@ const FretCraftShell: React.FC = () => {
         case 'live_calibration_result':
           setCalibrationResult(msg.result);
           break;
+        case 'live_diagnostic_report': {
+          if (window.__FRETCRAFT_TELEMETRY__) {
+            window.__FRETCRAFT_TELEMETRY__.lastDiagnosticReport = msg.report;
+          }
+          const pending = diagResolversRef.current.get(msg.requestId);
+          if (pending) {
+            diagResolversRef.current.delete(msg.requestId);
+            pending.resolve(msg.report);
+          }
+          break;
+        }
         case 'studio_progress':
           if (msg.requestId === activeReqIdRef.current) {
             setStudioProgress({ stage: msg.stage, percent: msg.percent });
@@ -205,7 +227,11 @@ const FretCraftShell: React.FC = () => {
           }
           break;
         case 'error':
-          if (msg.requestId && msg.requestId === activeReqIdRef.current) {
+          if (msg.requestId && diagResolversRef.current.has(msg.requestId)) {
+            const pending = diagResolversRef.current.get(msg.requestId)!;
+            diagResolversRef.current.delete(msg.requestId);
+            pending.reject(new Error(msg.message));
+          } else if (msg.requestId && msg.requestId === activeReqIdRef.current) {
             setStudioProgress(null);
             setStudioError(msg.message);
           } else {
@@ -231,6 +257,23 @@ const FretCraftShell: React.FC = () => {
       }));
     };
 
+    const tel = initTelemetryHook();
+    tel.diagnosePcm = (samples: Float32Array, sampleRate: number) =>
+      new Promise<LiveDiagnostic4WayReport>((resolve, reject) => {
+        const reqId = `diag-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        diagResolversRef.current.set(reqId, { resolve, reject });
+        const copy = new Float32Array(samples);
+        worker.postMessage(
+          {
+            type: 'live_diagnose_pcm',
+            requestId: reqId,
+            samples: copy,
+            sampleRate,
+          } satisfies WorkerRequest,
+          [copy.buffer]
+        );
+      });
+
     worker.postMessage({
       type: 'init_model',
       track: DEFAULT_PRODUCTION_TRACK,
@@ -238,6 +281,10 @@ const FretCraftShell: React.FC = () => {
     } satisfies WorkerRequest);
 
     return () => {
+      if (window.__FRETCRAFT_TELEMETRY__) {
+        window.__FRETCRAFT_TELEMETRY__.diagnosePcm = undefined;
+      }
+      diagResolversRef.current.clear();
       worker.terminate();
       workerRef.current = null;
     };
@@ -256,6 +303,7 @@ const FretCraftShell: React.FC = () => {
       profile: OptimizationProfileId;
       noiseGate: LiveNoiseGateSettings;
       stability: LiveStabilitySettings;
+      inputAgc: LiveInputAgcSettings;
     }) => {
       window.__FRETCRAFT_TELEMETRY__?.reset();
       setCalibrationResult(null);
@@ -269,6 +317,7 @@ const FretCraftShell: React.FC = () => {
         enableTuningCompensation: true,
         noiseGate: params.noiseGate,
         stability: params.stability,
+        inputAgc: params.inputAgc,
       });
     },
     [postToWorker]
@@ -282,6 +331,7 @@ const FretCraftShell: React.FC = () => {
       profile: OptimizationProfileId;
       noiseGate: LiveNoiseGateSettings;
       stability: LiveStabilitySettings;
+      inputAgc: LiveInputAgcSettings;
     }) => {
       postToWorker({
         type: 'live_config',
@@ -291,6 +341,7 @@ const FretCraftShell: React.FC = () => {
         profile: params.profile,
         noiseGate: params.noiseGate,
         stability: params.stability,
+        inputAgc: params.inputAgc,
       });
     },
     [postToWorker]

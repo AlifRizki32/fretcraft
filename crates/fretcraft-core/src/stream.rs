@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cqt::{linear_to_log1p, CqtConfig, CqtEngine};
-use crate::noise_gate::{compute_rms_db, BiquadHpf60};
+use crate::noise_gate::{compute_rms_db, BiquadHpf60, LiveAgcConfig, LivePreAgc};
 use crate::resample::AudioResampler;
 use crate::tuning::{TuningConfig, TuningTracker};
 use crate::{FretCraftError, NUM_CQT_BINS, TARGET_SAMPLE_RATE};
@@ -53,8 +53,10 @@ pub struct Frame {
     pub tuning_cents: f32,
     /// Tuning tracker circular resultant confidence `|z|` in `[0, 1]`.
     pub tuning_confidence: f32,
-    /// Post-HPF frame RMS level in dBFS (`[-120, 0]`) for Live Mic noise gating.
+    /// Unboosted post-HPF frame RMS level in dBFS (`[-120, 0]`) for Live Mic noise gating.
     pub rms_db: f32,
+    /// Causal Pre-AGC gain in dB applied to the CQT branch (`0.0` on offline/Golden Vector paths).
+    pub agc_gain_db: f32,
 }
 
 /// Persistent streaming DSP processor delivering exact parity with batch processing.
@@ -65,6 +67,7 @@ pub struct StreamProcessor {
     tuning: TuningTracker,
     hpf_60hz: BiquadHpf60,
     live_hpf_enabled: bool,
+    live_agc: LivePreAgc,
     rms_ring: Vec<f32>,
     next_frame_index: usize,
 }
@@ -84,6 +87,7 @@ impl StreamProcessor {
             tuning,
             hpf_60hz: BiquadHpf60::new_default_60hz(),
             live_hpf_enabled: false,
+            live_agc: LivePreAgc::default(),
             rms_ring: Vec::with_capacity(config.cqt.hop_size * 2),
             next_frame_index: 0,
         })
@@ -106,18 +110,41 @@ impl StreamProcessor {
         self.live_hpf_enabled
     }
 
+    /// Configures the branch-isolated Live Mic Causal Soft Input Pre-AGC (`RFC-0008`).
+    ///
+    /// Keep disabled (`default`) on offline/Golden Vector paths for 100% bit-exact parity.
+    pub fn set_live_agc(&mut self, config: LiveAgcConfig) {
+        let was_active = self.live_agc.is_active();
+        self.live_agc.set_config(config);
+        if !was_active && self.live_agc.is_active() {
+            self.live_agc.reset();
+        }
+    }
+
+    /// Updates the room noise floor (`dBFS`) used by [`LivePreAgc`]'s noise-floor freeze detector.
+    pub fn set_live_agc_noise_floor(&mut self, noise_floor_db: f32) {
+        self.live_agc.set_noise_floor_db(noise_floor_db);
+    }
+
+    /// Returns the active [`LiveAgcConfig`].
+    #[must_use]
+    pub const fn live_agc_config(&self) -> LiveAgcConfig {
+        self.live_agc.config()
+    }
+
     /// Returns the active [`StreamConfig`].
     #[must_use]
     pub const fn config(&self) -> StreamConfig {
         self.config
     }
 
-    /// Resets resampler, CQT decimators/ring-buffers, tuning tracker, HPF, and frame counter.
+    /// Resets resampler, CQT decimators/ring-buffers, tuning tracker, HPF, Pre-AGC, and frame counter.
     pub fn reset(&mut self) {
         self.resampler.reset();
         self.cqt.reset();
         self.tuning.reset();
         self.hpf_60hz.reset();
+        self.live_agc.reset();
         self.rms_ring.clear();
         self.next_frame_index = 0;
     }
@@ -169,7 +196,18 @@ impl StreamProcessor {
             self.rms_ring.drain(..hop);
         }
 
-        let linear_frames = self.cqt.push_linear_frames(active_pcm);
+        // Guardrail #1 (`RFC-0008`): `rms_db` is computed strictly BEFORE Pre-AGC; Pre-AGC scales
+        // ONLY the CQT branch when enabled on Live Mic (zero overhead & bit-exact when inactive).
+        let boosted_cqt_buf;
+        let (cqt_pcm, applied_agc_db): (&[f32], f32) = if self.live_agc.is_active() {
+            let (buf, g_db) = self.live_agc.process_cqt_branch(active_pcm);
+            boosted_cqt_buf = buf;
+            (&boosted_cqt_buf, g_db)
+        } else {
+            (active_pcm, 0.0)
+        };
+
+        let linear_frames = self.cqt.push_linear_frames(cqt_pcm);
         let hop_sec = self.config.cqt.hop_size as f64 / f64::from(TARGET_SAMPLE_RATE);
         let mut out = Vec::with_capacity(linear_frames.len());
 
@@ -197,6 +235,7 @@ impl StreamProcessor {
                 tuning_cents: est.cents,
                 tuning_confidence: est.confidence,
                 rms_db,
+                agc_gain_db: applied_agc_db,
             });
         }
         out
