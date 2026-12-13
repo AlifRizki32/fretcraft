@@ -6,9 +6,17 @@ interface NavbarProps {
   mode: AppMode;
   onNavigate: (mode: AppMode) => void;
   modelStatus: LoadedModelStatus;
+  aiDrawerOpen: boolean;
+  onToggleAiDrawer: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ mode, onNavigate, modelStatus }) => {
+export const Navbar: React.FC<NavbarProps> = ({
+  mode,
+  onNavigate,
+  modelStatus,
+  aiDrawerOpen,
+  onToggleAiDrawer,
+}) => {
   const { locale, toggleLocale, t } = useI18n();
 
   const statusText = modelStatus.error
@@ -35,28 +43,58 @@ export const Navbar: React.FC<NavbarProps> = ({ mode, onNavigate, modelStatus })
       </button>
 
       <nav className="navbar-pills" aria-label="Primary Navigation">
-        <button
-          type="button"
-          className={`console-pill-btn ${mode === 'live' ? 'active' : ''}`}
-          onClick={() => onNavigate('live')}
-          data-testid="nav-tab-live"
-        >
-          {t('nav.live')}
-        </button>
+        <div className="nav-mode-group" role="tablist" aria-label="Studio Mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'live'}
+            className={`console-pill-btn ${mode === 'live' ? 'active' : ''}`}
+            onClick={() => onNavigate('live')}
+            data-testid="nav-tab-live"
+          >
+            {t('nav.live')}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'studio'}
+            className={`console-pill-btn ${mode === 'studio' ? 'active' : ''}`}
+            onClick={() => onNavigate('studio')}
+            data-testid="nav-tab-studio"
+          >
+            {t('nav.studio')}
+          </button>
+        </div>
 
         <button
           type="button"
-          className={`console-pill-btn ${mode === 'studio' ? 'active' : ''}`}
-          onClick={() => onNavigate('studio')}
-          data-testid="nav-tab-studio"
+          className={`ai-status-pill ${aiDrawerOpen ? 'open' : ''}`}
+          onClick={onToggleAiDrawer}
+          aria-expanded={aiDrawerOpen}
+          title={t('app.aiSettings')}
+          data-testid="ai-settings-toggle"
         >
-          {t('nav.studio')}
-        </button>
-
-        <span className="ai-status-pill" title={modelStatus.repoId}>
           <span className={`status-dot ${dotClass}`} aria-hidden="true" />
           <span>{statusText}</span>
-        </span>
+          {modelStatus.ready && modelStatus.sha256Verified && (
+            <span
+              className="status-chip-mini"
+              data-testid="model-sha-badge"
+              title={t('model.shaVerified')}
+            >
+              ✓
+            </span>
+          )}
+          {modelStatus.source === 'cache' && (
+            <span className="status-chip-mini cache" data-testid="model-cache-badge">
+              {t('model.cacheHit')}
+            </span>
+          )}
+          <span style={{ opacity: 0.6, fontSize: '0.68rem' }} aria-hidden="true">
+            {aiDrawerOpen ? '▴' : '▾'}
+          </span>
+        </button>
 
         <button
           type="button"
@@ -71,7 +109,7 @@ export const Navbar: React.FC<NavbarProps> = ({ mode, onNavigate, modelStatus })
 
         <button
           type="button"
-          className={`console-pill-btn ${mode === 'credits' ? 'active' : ''}`}
+          className={`console-ghost-btn ${mode === 'credits' ? 'active' : ''}`}
           onClick={() => onNavigate('credits')}
           data-testid="nav-tab-credits"
         >

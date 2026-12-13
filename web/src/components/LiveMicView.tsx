@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import {
   ALLOWED_VITERBI_LAGS,
   computeAlgorithmicLatencyMs,
   TUNING_META,
 } from '../lib/chordMath';
+import { analyzeChordComposition } from '../lib/chordTheory';
 import {
   applyLiveStabilityPreset,
   DEFAULT_LIVE_STABILITY_SETTINGS,
@@ -73,7 +74,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   onCalibrateFinish,
   onStopLive,
 }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [micActive, setMicActive] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
   const [tuning, setTuning] = useState<TuningId>('eadgbe');
@@ -252,6 +253,8 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const committedSymbol = latestUpdate?.committed?.symbol ?? (micActive ? 'N' : '—');
   const committedHarte = latestUpdate?.committed?.harte ?? 'N';
   const tentativeSymbol = latestUpdate?.tentativeSymbol ?? (micActive ? 'N' : '—');
+  const activeBass = latestUpdate?.committed?.bass ?? null;
+  const activeState = latestUpdate?.committed?.state ?? null;
 
   useEffect(() => {
     if (micActive && tentativeSymbol !== '—') {
@@ -272,18 +275,27 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     }
   }, [micActive, committedSymbol, committedHarte, viterbiLag]);
 
+  const dialSubtitle = useMemo(() => {
+    if (!micActive) return t('live.waitingSignal');
+    if (committedSymbol === 'N' || committedSymbol === '—') return t('live.noChord');
+    const comp = analyzeChordComposition(
+      committedHarte !== 'N' ? committedHarte : committedSymbol,
+      activeState,
+      activeBass
+    );
+    if (comp.isNoChord) return t('live.noChord');
+    return locale === 'id' ? comp.qualityNameId : comp.qualityNameEn;
+  }, [micActive, committedSymbol, committedHarte, activeState, activeBass, locale, t]);
+
   const confidencePct = Math.round((latestUpdate?.tentativeConfidence ?? 0) * 100);
   const top2Symbol = latestUpdate?.top2Symbol ?? '—';
-  const top2Pct = Math.round((latestUpdate?.top2Confidence ?? 0) * 100);
   const algoLatencyMs = computeAlgorithmicLatencyMs(viterbiLag);
   const activeTileIdx = recentChords.length - 1;
-  const activeBass = latestUpdate?.committed?.bass ?? null;
-  const activeState = latestUpdate?.committed?.state ?? null;
 
   return (
-    <section className="console-bay" aria-label={t('live.heroTitle')}>
+    <section className="studio-stage" aria-label={t('live.heroTitle')}>
       {micError && (
-        <div className="error-banner" role="alert" style={{ marginBottom: 14 }}>
+        <div className="error-banner" role="alert">
           <span>{micError}</span>
           <button type="button" className="dark-btn" onClick={() => setMicError(null)}>
             {t('common.dismiss')}
@@ -291,318 +303,144 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         </div>
       )}
 
-      <div className="studio-hero-grid">
-        {/* Left Column: Analog Vinyl Chord Dial + Transport + LCD + VU/Tuner */}
-        <div className="dial-column">
-          <ChordDial
-            chordSymbol={committedSymbol}
-            eyebrow="FRETCRAFT · LIVE"
-            subtitle={
-              !micActive
-                ? TUNING_META[tuning].notes.join('-')
-                : `${committedHarte} · L_v=${viterbiLag}`
-            }
-            active={micActive}
-            spinning={Boolean(micActive && committedSymbol !== 'N' && committedSymbol !== '—')}
-            symbolTestId="committed-chord-symbol"
-            cardTestId="committed-chord-card"
-          />
+      {/* Main Musical Stage: Balanced 2-Column Hero */}
+      <div className="console-bay">
+        <div className="studio-hero-grid">
+          {/* Left Column: Minimalist Vinyl Dial + Clear Action Buttons + Live Gauges */}
+          <div className="dial-column">
+            <ChordDial
+              chordSymbol={committedSymbol}
+              eyebrow="LIVE MIC"
+              subtitle={dialSubtitle}
+              active={micActive}
+              spinning={Boolean(micActive && committedSymbol !== 'N' && committedSymbol !== '—')}
+              symbolTestId="committed-chord-symbol"
+              cardTestId="committed-chord-card"
+            />
 
-          <div className="transport-console">
-            <div className="transport-round-row">
-              <button
-                type="button"
-                className={`brass-round-btn lg ${micActive ? 'danger' : ''}`}
-                onClick={micActive ? stopMicPipeline : startMicPipeline}
-                disabled={!modelReady && !micActive}
-                title={micActive ? t('live.stopMic') : t('live.startMic')}
-                data-testid="live-mic-toggle"
-              >
-                {micActive ? '■' : '●'}
-              </button>
-
-              <button
-                type="button"
-                className={`brass-round-btn ${calibrating ? 'active-glow' : ''}`}
-                disabled={!micActive || calibrating || !noiseGate.gateEnabled}
-                onClick={handleCalibrateRoomNoise}
-                title={calibrating ? t('live.gateCalibrating') : t('live.gateCalibrate')}
-                data-testid="calibrate-noise-btn"
-              >
-                {calibrating ? '…' : '2s'}
-              </button>
-
-              <span className="badge badge-blue mono">
-                {micActive ? t('live.stopMic') : t('live.startMic')}
-              </span>
-            </div>
-
-            <div className="lcd-readout mono" data-testid="tentative-chord-card">
-              <span>
-                {t('live.tentative')}: <strong data-testid="tentative-chord-symbol">{tentativeSymbol}</strong>
-              </span>
-              <span>
-                {t('live.top2Hint')}: <strong>{top2Symbol}</strong> ({top2Pct}%)
-              </span>
-              <span>
-                {algoLatencyMs} {t('common.ms')}
-              </span>
-            </div>
-
-            <div className="console-bay-compact" style={{ width: '100%' }}>
-              <div className="conf-row">
-                <span className="micro-label-brass">{t('live.confidence')}</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  {latestUpdate?.soloLikely && micActive && (
-                    <span className="badge badge-amber">{t('live.soloBadge')}</span>
-                  )}
-                  <strong className="mono">{confidencePct}%</strong>
-                </div>
-              </div>
-              <div className="conf-bar-bg">
-                <div className="conf-bar-fill" style={{ width: `${confidencePct}%` }} />
-              </div>
-            </div>
-
-            <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <VuMeter
-                dbfs={vuState.dbfs}
-                clipped={vuState.clipped}
-                active={micActive}
-                gateOpen={latestUpdate?.gateOpen ?? false}
-                gateEnabled={noiseGate.gateEnabled}
-              />
-              <LiveTunerBadge
-                cents={latestUpdate?.tuningCents ?? 0}
-                confidence={latestUpdate?.tuningConfidence ?? 0}
-                active={Boolean(micActive && latestUpdate?.tuningActive)}
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Right Column: 4 Trapezoidal Tiles + Brushed Brass Composition Plate + Console Controls */}
-        <div className="controls-column">
-          <div className="console-bay-compact">
-            <div className="conf-row" style={{ marginBottom: 8 }}>
-              <span className="micro-label-brass">{t('live.recentTiles')}</span>
-              <span className="mono" style={{ fontSize: '0.72rem', color: 'var(--brass-muted)' }}>
-                {TUNING_META[tuning].notes.join('-')} · Capo {capo}
-              </span>
-            </div>
-            <div className="prog-tiles-grid">
-              {[0, 1, 2, 3].map((idx) => {
-                const entry = recentChords[idx];
-                const isAct = idx === activeTileIdx && activeTileIdx >= 0;
-                return (
-                  <div key={idx} className={`prog-tile-wrap ${isAct ? 'active' : ''}`}>
-                    <div className="prog-tile">{entry ? entry.symbol : '—'}</div>
-                    <span className="prog-tile-caption">
-                      {t('live.stepLabel')} {idx + 1}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Brushed Brass Plate A: Chord Tone Composition & Per-String Mapping */}
-          <ChordCompositionPanel
-            harteOrSymbol={committedSymbol === '—' ? 'N' : committedHarte !== 'N' ? committedHarte : committedSymbol}
-            state={activeState}
-            bass={activeBass}
-            voicing={latestUpdate?.voicing ?? null}
-            tuning={tuning}
-            capo={capo}
-          />
-
-          {/* Brushed Brass Plate B: Anti-Noise Stack + Smooth Tracking + Tuning / L_v */}
-          <div className="brass-plate" data-testid="noise-gate-panel">
-            <span className="rivet rivet-tl" aria-hidden="true" />
-            <span className="rivet rivet-tr" aria-hidden="true" />
-            <span className="rivet rivet-bl" aria-hidden="true" />
-            <span className="rivet rivet-br" aria-hidden="true" />
-
-            <div className="gate-panel-header">
-              <span className="micro-label-dark">{t('live.gateTitle')}</span>
-              <label className="clay-toggle-label">
-                <input
-                  type="checkbox"
-                  checked={noiseGate.gateEnabled}
-                  onChange={(e) =>
-                    setNoiseGate((prev) => ({ ...prev, gateEnabled: e.target.checked }))
-                  }
-                  data-testid="noise-gate-master-toggle"
-                />
-                <span>{t('live.gateMasterToggle')}</span>
-              </label>
-            </div>
-
-            <div className="pill-group" style={{ justifyContent: 'space-between' }}>
-              <div className="pill-group" role="group" aria-label="Noise gate presets">
+            <div className="transport-console">
+              {/* Unmistakable Primary & Room Calibration Buttons */}
+              <div className="primary-action-row">
                 <button
                   type="button"
-                  className={`ivory-btn ${noiseGate.preset === 'quiet' ? 'selected' : ''}`}
-                  onClick={() => handleSelectPreset('quiet')}
-                  data-testid="preset-quiet"
+                  className={`brass-cta-btn ${micActive ? 'danger' : ''}`}
+                  onClick={micActive ? stopMicPipeline : startMicPipeline}
+                  disabled={!modelReady && !micActive}
+                  data-testid="live-mic-toggle"
                 >
-                  {t('live.gatePresetQuiet')}
+                  <span aria-hidden="true">{micActive ? '■' : '●'}</span>
+                  <span>{micActive ? t('live.stopMic') : t('live.startMic')}</span>
                 </button>
+
                 <button
                   type="button"
-                  className={`ivory-btn ${noiseGate.preset === 'normal' ? 'selected' : ''}`}
-                  onClick={() => handleSelectPreset('normal')}
-                  data-testid="preset-normal"
+                  className={`outline-brass-btn ${calibrating ? 'active-glow' : ''}`}
+                  disabled={!micActive || calibrating || !noiseGate.gateEnabled}
+                  onClick={handleCalibrateRoomNoise}
+                  data-testid="calibrate-noise-btn"
                 >
-                  {t('live.gatePresetNormal')}
-                </button>
-                <button
-                  type="button"
-                  className={`ivory-btn ${noiseGate.preset === 'noisy' ? 'selected' : ''}`}
-                  onClick={() => handleSelectPreset('noisy')}
-                  data-testid="preset-noisy"
-                >
-                  {t('live.gatePresetNoisy')}
+                  <span>{calibrating ? t('live.gateCalibrating') : t('live.gateCalibrate')}</span>
                 </button>
               </div>
 
-              <span className="mono" style={{ fontSize: '0.74rem', fontWeight: 700, color: '#3F2B11' }}>
-                {t('live.gateNoiseFloor')}:{' '}
-                {(calibrationResult
-                  ? calibrationResult.noiseFloorDb
-                  : (latestUpdate?.noiseFloorDb ?? noiseGate.openDb - 10)
-                ).toFixed(1)}{' '}
-                dBFS · Log-HPS: {(latestUpdate?.harmonicityScore ?? 0).toFixed(2)}
-              </span>
-            </div>
-
-            <div className="gate-controls-row">
-              <div className="control-field">
-                <span className="control-label">
-                  {t('live.gateThreshold')}: {noiseGate.openDb} dBFS
-                </span>
-                <input
-                  type="range"
-                  min={-60}
-                  max={-20}
-                  step={1}
-                  value={noiseGate.openDb}
-                  disabled={!noiseGate.gateEnabled}
-                  onChange={(e) =>
-                    setNoiseGate((prev) => ({ ...prev, openDb: Number(e.target.value) }))
-                  }
-                  className="clay-range"
-                  data-testid="gate-threshold-slider"
-                />
-              </div>
-
-              <label className="clay-toggle-label">
-                <input
-                  type="checkbox"
-                  checked={noiseGate.harmonicGateEnabled}
-                  disabled={!noiseGate.gateEnabled}
-                  onChange={(e) =>
-                    setNoiseGate((prev) => ({
-                      ...prev,
-                      harmonicGateEnabled: e.target.checked,
-                    }))
-                  }
-                  data-testid="log-hps-toggle"
-                />
-                <span>{t('live.gateLogHpsToggle')}</span>
-              </label>
-            </div>
-
-            {/* Smooth Tracking Stack (RFC-0007) */}
-            <div className="stability-divider" data-testid="stability-panel">
-              <div className="gate-panel-header" style={{ marginBottom: 6 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span className="micro-label-dark">{t('live.stabilityTitle')}</span>
-                  {micActive && latestUpdate?.transientHoldActive && (
-                    <span className="badge badge-dark-solid" data-testid="transient-hold-badge">
-                      {t('live.stabilityHoldActive')}
-                    </span>
-                  )}
-                </div>
-                <label className="clay-toggle-label">
-                  <input
-                    type="checkbox"
-                    checked={stability.enabled}
-                    onChange={(e) =>
-                      setStability((prev) => ({ ...prev, enabled: e.target.checked }))
-                    }
-                    data-testid="stability-master-toggle"
-                  />
-                  <span>{t('live.stabilityMasterToggle')}</span>
-                </label>
-              </div>
-
-              <div className="pill-group" style={{ justifyContent: 'space-between' }}>
-                <div className="pill-group" role="group" aria-label={t('live.stabilityTitle')}>
-                  <button
-                    type="button"
-                    disabled={!stability.enabled}
-                    className={`ivory-btn ${stability.preset === 'responsive' ? 'selected' : ''}`}
-                    onClick={() => handleSelectStabilityPreset('responsive')}
-                    data-testid="stability-responsive"
-                  >
-                    {t('live.stabilityResponsive')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!stability.enabled}
-                    className={`ivory-btn ${stability.preset === 'balanced' ? 'selected' : ''}`}
-                    onClick={() => handleSelectStabilityPreset('balanced')}
-                    data-testid="stability-balanced"
-                  >
-                    {t('live.stabilityBalanced')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!stability.enabled}
-                    className={`ivory-btn ${stability.preset === 'ultra_stable' ? 'selected' : ''}`}
-                    onClick={() => handleSelectStabilityPreset('ultra_stable')}
-                    data-testid="stability-ultra"
-                  >
-                    {t('live.stabilityUltra')}
-                  </button>
-                </div>
-
-                <span className="mono" style={{ fontSize: '0.73rem', fontWeight: 700, color: '#3F2B11' }}>
-                  {t('live.stabilitySuppressed')}:{' '}
-                  <strong>{latestUpdate?.suppressedFlickerCount ?? 0}</strong>
-                </span>
-              </div>
-            </div>
-
-            <div className="stability-divider">
-              <div className="controls-grid" style={{ marginTop: 0 }}>
-                <div className="control-field">
-                  <span className="control-label">
-                    {t('live.lagLabel')} ({algoLatencyMs} {t('common.ms')})
+              {/* Quiet Detection Readout + Confidence */}
+              <div className="quiet-readout" data-testid="tentative-chord-card">
+                <div className="quiet-readout-row">
+                  <span>
+                    {t('live.tentative')}:{' '}
+                    <strong data-testid="tentative-chord-symbol">{tentativeSymbol}</strong>
+                    {top2Symbol !== '—' && top2Symbol !== 'N' && (
+                      <span style={{ color: 'var(--ivory-muted)', marginLeft: 10 }}>
+                        {t('live.top2Hint')}: {top2Symbol}
+                      </span>
+                    )}
                   </span>
-                  <div className="pill-group" role="group" aria-label={t('live.lagLabel')}>
-                    {ALLOWED_VITERBI_LAGS.map((lag) => (
-                      <button
-                        key={lag}
-                        type="button"
-                        className={`ivory-btn ${viterbiLag === lag ? 'selected' : ''}`}
-                        onClick={() => onChangeViterbiLag(lag)}
-                        data-testid={`lag-btn-${lag}`}
-                      >
-                        {lag}
-                      </button>
-                    ))}
-                  </div>
+                  <span className="mono" style={{ fontWeight: 700, color: 'var(--brass-light)' }}>
+                    {confidencePct}%
+                  </span>
                 </div>
+                <div className="conf-bar-bg">
+                  <div className="conf-bar-fill" style={{ width: `${confidencePct}%` }} />
+                </div>
+                {latestUpdate?.soloLikely && micActive && (
+                  <span className="badge badge-amber" style={{ alignSelf: 'flex-start' }}>
+                    {t('live.soloBadge')}
+                  </span>
+                )}
+              </div>
 
+              {/* Compact Side-by-Side Volume & Tuner */}
+              <div className="sub-grid-2">
+                <VuMeter
+                  dbfs={vuState.dbfs}
+                  clipped={vuState.clipped}
+                  active={micActive}
+                  gateOpen={latestUpdate?.gateOpen ?? false}
+                  gateEnabled={noiseGate.gateEnabled}
+                />
+                <LiveTunerBadge
+                  cents={latestUpdate?.tuningCents ?? 0}
+                  confidence={latestUpdate?.tuningConfidence ?? 0}
+                  active={Boolean(micActive && latestUpdate?.tuningActive)}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Right Column: Recent Chords + Chord Notes + Guitar Setup */}
+          <div className="controls-column">
+            <div className="calm-card">
+              <div className="conf-row" style={{ marginBottom: 10 }}>
+                <span className="micro-label">{t('live.recentTiles')}</span>
+                <span className="mono" style={{ fontSize: '0.72rem', color: 'var(--ivory-muted)' }}>
+                  {TUNING_META[tuning].notes.join('-')}
+                  {capo > 0 ? ` · Capo ${capo}` : ''}
+                </span>
+              </div>
+              <div className="prog-tiles-grid">
+                {[0, 1, 2, 3].map((idx) => {
+                  const entry = recentChords[idx];
+                  const isAct = idx === activeTileIdx && activeTileIdx >= 0;
+                  return (
+                    <div key={idx} className={`prog-tile-wrap ${isAct ? 'active' : ''}`}>
+                      <div className="prog-tile">{entry ? entry.symbol : '—'}</div>
+                      <span className="prog-tile-caption">
+                        {t('live.stepLabel')} {idx + 1}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <ChordCompositionPanel
+              harteOrSymbol={
+                committedSymbol === '—'
+                  ? 'N'
+                  : committedHarte !== 'N'
+                    ? committedHarte
+                    : committedSymbol
+              }
+              state={activeState}
+              bass={activeBass}
+              voicing={latestUpdate?.voicing ?? null}
+              tuning={tuning}
+              capo={capo}
+            />
+
+            {/* Quick Guitar Setup (3 Clean Equal Columns) */}
+            <div className="calm-card">
+              <div className="conf-row" style={{ marginBottom: 10 }}>
+                <span className="micro-label">{t('live.guitarSettingsTitle')}</span>
+              </div>
+              <div className="controls-grid-3">
                 <div className="control-field">
                   <label className="control-label" htmlFor="live-tuning-select">
                     {t('live.tuningLabel')}
                   </label>
                   <select
                     id="live-tuning-select"
-                    className="clay-select"
+                    className="studio-select"
                     value={tuning}
                     onChange={(e) => setTuning(e.target.value as TuningId)}
                   >
@@ -620,7 +458,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                   </label>
                   <select
                     id="live-profile-select"
-                    className="clay-select"
+                    className="studio-select"
                     value={profile}
                     onChange={(e) => setProfile(e.target.value as OptimizationProfileId)}
                   >
@@ -635,7 +473,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                   </label>
                   <select
                     id="live-capo-select"
-                    className="clay-select"
+                    className="studio-select"
                     value={capo}
                     onChange={(e) => setCapo(Number(e.target.value))}
                   >
@@ -652,8 +490,8 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         </div>
       </div>
 
-      {/* Bottom Recessed Console Dock: Rosewood Fretboard + Worker Telemetry */}
-      <div className="console-bay-compact" style={{ marginTop: 16 }}>
+      {/* Bottom Balanced Dock: Rosewood Fretboard + Calm Room Sound & Stability Settings */}
+      <div className="console-bay">
         <div className="bottom-dock-grid">
           <FretboardSvg
             voicing={latestUpdate?.voicing ?? null}
@@ -662,20 +500,205 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
             tuning={tuning}
             capo={capo}
           />
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="telemetry-strip mono" data-testid="live-telemetry-strip">
-              <span>
-                <strong>{t('live.telemetryTitle')}:</strong>
-              </span>
-              <span>RTF: {(latestUpdate?.rtf ?? 0).toFixed(3)}x</span>
-              <span>DSP: {(latestUpdate?.dspMs ?? 0).toFixed(2)} ms</span>
-              <span>ONNX: {(latestUpdate?.inferMs ?? 0).toFixed(2)} ms</span>
-              <span>Queue: {latestUpdate?.queueDepth ?? 0}</span>
-              <span>Algo Latency: {algoLatencyMs} ms</span>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="calm-card" data-testid="noise-gate-panel">
+              {/* Section 1: Room Sound / Anti-Noise */}
+              <div className="settings-group">
+                <div className="settings-row-head">
+                  <span className="micro-label">{t('live.gateTitle')}</span>
+                  <label className="studio-toggle">
+                    <input
+                      type="checkbox"
+                      checked={noiseGate.gateEnabled}
+                      onChange={(e) =>
+                        setNoiseGate((prev) => ({ ...prev, gateEnabled: e.target.checked }))
+                      }
+                      data-testid="noise-gate-master-toggle"
+                    />
+                    <span>{t('live.gateMasterToggle')}</span>
+                  </label>
+                </div>
+
+                <div className="settings-inline-row">
+                  <div className="seg-group" role="group" aria-label={t('live.gateTitle')}>
+                    <button
+                      type="button"
+                      className={`seg-btn ${noiseGate.preset === 'quiet' ? 'selected' : ''}`}
+                      onClick={() => handleSelectPreset('quiet')}
+                      data-testid="preset-quiet"
+                    >
+                      {t('live.gatePresetQuiet')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${noiseGate.preset === 'normal' ? 'selected' : ''}`}
+                      onClick={() => handleSelectPreset('normal')}
+                      data-testid="preset-normal"
+                    >
+                      {t('live.gatePresetNormal')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${noiseGate.preset === 'noisy' ? 'selected' : ''}`}
+                      onClick={() => handleSelectPreset('noisy')}
+                      data-testid="preset-noisy"
+                    >
+                      {t('live.gatePresetNoisy')}
+                    </button>
+                  </div>
+
+                  <label className="studio-toggle">
+                    <input
+                      type="checkbox"
+                      checked={noiseGate.harmonicGateEnabled}
+                      disabled={!noiseGate.gateEnabled}
+                      onChange={(e) =>
+                        setNoiseGate((prev) => ({
+                          ...prev,
+                          harmonicGateEnabled: e.target.checked,
+                        }))
+                      }
+                      data-testid="log-hps-toggle"
+                    />
+                    <span>{t('live.gateLogHpsToggle')}</span>
+                  </label>
+                </div>
+
+                <div className="slider-row">
+                  <span className="control-label" style={{ minWidth: 80 }}>
+                    {t('live.gateThreshold')}
+                  </span>
+                  <input
+                    type="range"
+                    min={-60}
+                    max={-20}
+                    step={1}
+                    value={noiseGate.openDb}
+                    disabled={!noiseGate.gateEnabled}
+                    onChange={(e) =>
+                      setNoiseGate((prev) => ({ ...prev, openDb: Number(e.target.value) }))
+                    }
+                    className="studio-range"
+                    aria-label={t('live.gateThreshold')}
+                    data-testid="gate-threshold-slider"
+                  />
+                  <span
+                    className="mono"
+                    style={{ fontSize: '0.73rem', color: 'var(--ivory-muted)', minWidth: 46, textAlign: 'right' }}
+                  >
+                    {noiseGate.openDb} dB
+                  </span>
+                </div>
+              </div>
+
+              {/* Section 2: Chord Stability & Smoothing */}
+              <div className="settings-divider settings-group" data-testid="stability-panel">
+                <div className="settings-row-head">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span className="micro-label">{t('live.stabilityTitle')}</span>
+                    {micActive && latestUpdate?.transientHoldActive && (
+                      <span className="badge badge-blue" data-testid="transient-hold-badge">
+                        {t('live.stabilityHoldActive')}
+                      </span>
+                    )}
+                  </div>
+                  <label className="studio-toggle">
+                    <input
+                      type="checkbox"
+                      checked={stability.enabled}
+                      onChange={(e) =>
+                        setStability((prev) => ({ ...prev, enabled: e.target.checked }))
+                      }
+                      data-testid="stability-master-toggle"
+                    />
+                    <span>{t('live.stabilityMasterToggle')}</span>
+                  </label>
+                </div>
+
+                <div className="settings-inline-row">
+                  <div className="seg-group" role="group" aria-label={t('live.stabilityTitle')}>
+                    <button
+                      type="button"
+                      disabled={!stability.enabled}
+                      className={`seg-btn ${stability.preset === 'responsive' ? 'selected' : ''}`}
+                      onClick={() => handleSelectStabilityPreset('responsive')}
+                      data-testid="stability-responsive"
+                    >
+                      {t('live.stabilityResponsive')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!stability.enabled}
+                      className={`seg-btn ${stability.preset === 'balanced' ? 'selected' : ''}`}
+                      onClick={() => handleSelectStabilityPreset('balanced')}
+                      data-testid="stability-balanced"
+                    >
+                      {t('live.stabilityBalanced')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!stability.enabled}
+                      className={`seg-btn ${stability.preset === 'ultra_stable' ? 'selected' : ''}`}
+                      onClick={() => handleSelectStabilityPreset('ultra_stable')}
+                      data-testid="stability-ultra"
+                    >
+                      {t('live.stabilityUltra')}
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span className="control-label">{t('live.lagLabel')}</span>
+                    <div className="seg-group" role="group" aria-label={t('live.lagLabel')}>
+                      {ALLOWED_VITERBI_LAGS.map((lag) => (
+                        <button
+                          key={lag}
+                          type="button"
+                          className={`seg-btn compact ${viterbiLag === lag ? 'selected' : ''}`}
+                          onClick={() => onChangeViterbiLag(lag)}
+                          title={`${computeAlgorithmicLatencyMs(lag)} ms`}
+                          data-testid={`lag-btn-${lag}`}
+                        >
+                          {lag}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
-            <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--brass-muted)' }}>
-              {t('live.micPermissionHint')}
-            </p>
+
+            {/* Collapsed Technical Details Drawer (Hidden from casual musicians by default) */}
+            <details className="tech-drawer">
+              <summary>
+                <span>{t('live.telemetryTitle')}</span>
+                <span aria-hidden="true">▾</span>
+              </summary>
+              <div className="tech-drawer-body">
+                <div className="telemetry-strip mono" data-testid="live-telemetry-strip">
+                  <span>RTF: {(latestUpdate?.rtf ?? 0).toFixed(3)}x</span>
+                  <span>DSP: {(latestUpdate?.dspMs ?? 0).toFixed(2)} ms</span>
+                  <span>ONNX: {(latestUpdate?.inferMs ?? 0).toFixed(2)} ms</span>
+                  <span>Queue: {latestUpdate?.queueDepth ?? 0}</span>
+                  <span>Latency: {algoLatencyMs} ms</span>
+                  <span>
+                    {t('live.gateNoiseFloor')}:{' '}
+                    {(calibrationResult
+                      ? calibrationResult.noiseFloorDb
+                      : (latestUpdate?.noiseFloorDb ?? noiseGate.openDb - 10)
+                    ).toFixed(1)}{' '}
+                    dBFS
+                  </span>
+                  <span>Log-HPS: {(latestUpdate?.harmonicityScore ?? 0).toFixed(2)}</span>
+                  <span>
+                    {t('live.stabilitySuppressed')}: {latestUpdate?.suppressedFlickerCount ?? 0}
+                  </span>
+                </div>
+                <p style={{ margin: 0, fontSize: '0.73rem', color: 'var(--ivory-muted)' }}>
+                  {t('live.micPermissionHint')}
+                </p>
+              </div>
+            </details>
           </div>
         </div>
       </div>

@@ -15,9 +15,8 @@ interface FretboardSvgProps {
 type FretLabelMode = 'notes' | 'fingers' | 'intervals';
 
 /**
- * Interactive Rosewood & Brushed Brass SVG Guitar Fretboard rendering 6 strings (`low -> high`),
- * Capo indicator, open/muted markers, note/finger/interval dot overlays, barre arcs, and
- * ergonomic cost metadata directly from `crates/fretcraft-core::voicing.rs`.
+ * Interactive Rosewood & Satin Brass SVG Guitar Fretboard rendering 6 strings (`low -> high`),
+ * Capo indicator, open/muted markers, note/finger/interval dot overlays, and barre arcs.
  */
 export const FretboardSvg: React.FC<FretboardSvgProps> = ({
   voicing,
@@ -70,20 +69,20 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
   const dotY = (relFret: number) => topPad + (relFret - startFret + 0.5) * fretGap;
 
   const cycleLabelMode = () => {
-    setLabelMode((prev) => (prev === 'notes' ? 'fingers' : prev === 'fingers' ? 'intervals' : 'notes'));
+    setLabelMode((prev) =>
+      prev === 'notes' ? 'fingers' : prev === 'fingers' ? 'intervals' : 'notes'
+    );
   };
 
   return (
     <div className="fretboard-card">
       <div className="conf-row" style={{ marginBottom: 0, flexWrap: 'wrap' }}>
-        <div>
-          <span className="micro-label-brass">{t('fretboard.title')}</span>
-        </div>
+        <span className="micro-label">{t('fretboard.title')}</span>
         <div className="pill-group">
           <button
             type="button"
             className="dark-btn"
-            style={{ padding: '3px 9px', fontSize: '0.7rem' }}
+            style={{ padding: '3px 9px', fontSize: '0.71rem' }}
             onClick={cycleLabelMode}
             data-testid="fretboard-label-toggle"
           >
@@ -109,9 +108,9 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
               alignItems: 'center',
               justifyContent: 'center',
               textAlign: 'center',
-              color: 'var(--brass-muted)',
-              padding: '0 16px',
-              fontSize: '0.84rem',
+              color: 'var(--ivory-muted)',
+              padding: '0 18px',
+              fontSize: '0.82rem',
             }}
           >
             {t('fretboard.empty')}
@@ -120,7 +119,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
           <svg
             viewBox={`0 0 ${width} ${height}`}
             width="100%"
-            style={{ maxWidth: 300, height: 'auto' }}
+            style={{ maxWidth: 292, height: 'auto' }}
             role="img"
             aria-label={`${chordSymbol} fretboard diagram`}
           >
@@ -131,12 +130,12 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
               width={gridWidth + 16}
               height={gridHeight}
               rx={5}
-              fill="#241710"
-              stroke="#4A3422"
+              fill="#221711"
+              stroke="#3E2D20"
               strokeWidth={1.2}
             />
 
-            {/* Ivory Bone Nut or Brushed Brass Capo Bar */}
+            {/* Ivory Bone Nut or Satin Brass Capo Bar */}
             {startFret === 1 ? (
               <rect
                 x={leftPad - 4}
@@ -144,7 +143,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                 width={gridWidth + 8}
                 height={activeCapo > 0 ? 10 : 6}
                 rx={3}
-                fill={activeCapo > 0 ? '#DFBE73' : '#F8F1E1'}
+                fill={activeCapo > 0 ? '#DDBB74' : '#F6EFE2'}
               />
             ) : (
               <text
@@ -153,13 +152,13 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                 textAnchor="end"
                 fontSize="12"
                 fontWeight="800"
-                fill="#DFBE73"
+                fill="#DDBB74"
               >
                 {startFret + activeCapo}fr
               </text>
             )}
 
-            {/* Brushed Brass Fret Wires */}
+            {/* Satin Brass Fret Wires */}
             {Array.from({ length: numVisibleFrets + 1 }, (_, i) => (
               <line
                 key={`fret-${i}`}
@@ -167,8 +166,8 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                 y1={fretLineY(i)}
                 x2={leftPad + gridWidth + 2}
                 y2={fretLineY(i)}
-                stroke={i === 0 ? '#DFBE73' : '#96722E'}
-                strokeWidth={i === 0 ? 2 : 1.5}
+                stroke={i === 0 ? '#DDBB74' : '#7E6130'}
+                strokeWidth={i === 0 ? 2 : 1.4}
               />
             ))}
 
@@ -182,14 +181,14 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                   y={topPad + (i + 0.58) * fretGap}
                   fontSize="10"
                   fontWeight="700"
-                  fill="#B69663"
+                  fill="#A68D64"
                 >
                   {absFret}
                 </text>
               );
             })}
 
-            {/* 6 Wound Brass / Silver Guitar Strings (thick low -> thin high) */}
+            {/* 6 Wound Brass / Silver Guitar Strings */}
             {Array.from({ length: 6 }, (_, s) => (
               <line
                 key={`str-${s}`}
@@ -197,12 +196,12 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                 y1={topPad}
                 x2={stringX(s)}
                 y2={topPad + gridHeight}
-                stroke={s < 3 ? '#C89B54' : '#D5D8DC'}
-                strokeWidth={2.5 - s * 0.28}
+                stroke={s < 3 ? '#B99254' : '#CFD3D8'}
+                strokeWidth={2.4 - s * 0.26}
               />
             ))}
 
-            {/* Brushed Gold Barre Arc */}
+            {/* Satin Gold Barre Arc */}
             {hasBarreBar && minPosFret >= startFret && minPosFret < startFret + numVisibleFrets && (
               <rect
                 x={stringX(barreStartStr) - 11}
@@ -210,9 +209,9 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                 width={stringX(barreEndStr) - stringX(barreStartStr) + 22}
                 height={22}
                 rx={11}
-                fill="rgba(223, 190, 115, 0.28)"
-                stroke="#F6E2A5"
-                strokeWidth={1.8}
+                fill="rgba(221, 187, 116, 0.24)"
+                stroke="#F3DFAC"
+                strokeWidth={1.6}
               />
             )}
 
@@ -228,7 +227,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                       y1={topPad - 24}
                       x2={x + 5}
                       y2={topPad - 14}
-                      stroke="#EE5D6C"
+                      stroke="#E86876"
                       strokeWidth={2}
                       strokeLinecap="round"
                     />
@@ -237,7 +236,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                       y1={topPad - 24}
                       x2={x - 5}
                       y2={topPad - 14}
-                      stroke="#EE5D6C"
+                      stroke="#E86876"
                       strokeWidth={2}
                       strokeLinecap="round"
                     />
@@ -250,10 +249,10 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                     <circle
                       cx={x}
                       cy={topPad - 19}
-                      r={6.5}
-                      fill={sn?.isRoot ? '#2CD492' : 'none'}
-                      stroke="#2CD492"
-                      strokeWidth={2.2}
+                      r={6.2}
+                      fill={sn?.isRoot ? '#38CFA0' : 'none'}
+                      stroke="#38CFA0"
+                      strokeWidth={2.1}
                     />
                     {labelMode !== 'fingers' && sn?.note && (
                       <text
@@ -262,7 +261,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                         textAnchor="middle"
                         fontSize="9"
                         fontWeight="800"
-                        fill="#F8F1E1"
+                        fill="#F6EFE2"
                       >
                         {labelMode === 'notes' ? sn.note : (sn.interval ?? '')}
                       </text>
@@ -289,8 +288,8 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                     cx={x}
                     cy={y}
                     r={11.5}
-                    fill={sn?.isRoot ? '#F6E2A5' : '#DFBE73'}
-                    stroke="#1A120B"
+                    fill={sn?.isRoot ? '#F3DFAC' : '#DDBB74'}
+                    stroke="#18120C"
                     strokeWidth={1.6}
                   />
                   {dotText && (
@@ -299,8 +298,8 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                       y={y + 3.8}
                       textAnchor="middle"
                       fontSize={dotText.length > 2 ? '8.5' : '10.5'}
-                      fontWeight="900"
-                      fill="#1A120B"
+                      fontWeight="800"
+                      fill="#18120C"
                     >
                       {dotText}
                     </text>
@@ -317,8 +316,8 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
                 y={height - 10}
                 textAnchor="middle"
                 fontSize="11"
-                fontWeight="800"
-                fill="#DFBE73"
+                fontWeight="700"
+                fill="#DDBB74"
               >
                 {note}
               </text>
@@ -329,7 +328,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
 
       {voicing && chordSymbol !== 'N' && (
         <div className="fretboard-meta">
-          <span className={`badge ${voicing.is_open_anchor ? 'badge-teal' : 'badge-purple'}`}>
+          <span className={`badge ${voicing.is_open_anchor ? 'badge-teal' : 'badge-neutral'}`}>
             {voicing.is_open_anchor ? t('fretboard.openAnchor') : t('fretboard.algorithmic')}
           </span>
           <span className="badge badge-neutral">
@@ -338,12 +337,6 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
               : voicing.barre === 'partial'
                 ? t('fretboard.barrePartial')
                 : t('fretboard.noBarre')}
-          </span>
-          <span className="badge badge-neutral mono">
-            {t('fretboard.spanMm')}: {voicing.span_mm.toFixed(1)} mm
-          </span>
-          <span className="badge badge-neutral mono">
-            {t('fretboard.cost')}: {voicing.cost_total.toFixed(2)}
           </span>
         </div>
       )}

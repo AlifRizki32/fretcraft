@@ -72,6 +72,7 @@ function buildInitialModelStatus(track: TrackId, precision: ModelPrecision): Loa
 
 const FretCraftShell: React.FC = () => {
   const [mode, setMode] = useState<AppMode>(() => resolveModeFromPath(window.location.pathname));
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [viterbiLag, setViterbiLag] = useState<ViterbiLag>(DSP_CONTRACT.liveViterbiLagDefault);
   const [modelStatus, setModelStatus] = useState<LoadedModelStatus>(() =>
     buildInitialModelStatus(DEFAULT_PRODUCTION_TRACK, DEFAULT_MODEL_PRECISION)
@@ -378,17 +379,27 @@ const FretCraftShell: React.FC = () => {
     loadModel(modelStatus.track, modelStatus.precision, true);
   }, [loadModel, modelStatus.precision, modelStatus.track]);
 
+  const showModelDrawer =
+    mode !== 'credits' && (aiDrawerOpen || modelStatus.loading || Boolean(modelStatus.error));
+
   return (
     <div className="app-shell">
-      <Navbar mode={mode} onNavigate={navigateTo} modelStatus={modelStatus} />
+      <Navbar
+        mode={mode}
+        onNavigate={navigateTo}
+        modelStatus={modelStatus}
+        aiDrawerOpen={aiDrawerOpen}
+        onToggleAiDrawer={() => setAiDrawerOpen((prev) => !prev)}
+      />
 
-      {mode !== 'credits' && (
+      {showModelDrawer && (
         <ModelManagerBar
           status={modelStatus}
           onSelectTrack={(tr) => loadModel(tr, modelStatus.precision)}
           onSelectPrecision={(pr) => loadModel(modelStatus.track, pr)}
           onRetry={() => loadModel(modelStatus.track, modelStatus.precision, true)}
           onClearCache={() => void handleClearCache()}
+          onClose={() => setAiDrawerOpen(false)}
         />
       )}
 

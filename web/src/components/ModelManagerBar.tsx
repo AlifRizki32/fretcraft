@@ -8,6 +8,7 @@ interface ModelManagerBarProps {
   onSelectPrecision: (precision: ModelPrecision) => void;
   onRetry: () => void;
   onClearCache: () => void;
+  onClose: () => void;
 }
 
 function formatMb(bytes: number): string {
@@ -20,6 +21,7 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
   onSelectPrecision,
   onRetry,
   onClearCache,
+  onClose,
 }) => {
   const { t } = useI18n();
 
@@ -41,9 +43,11 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
   })();
 
   return (
-    <section className="console-bay-compact model-bar" aria-label={t('model.title')}>
+    <section className="model-drawer" aria-label={t('model.title')}>
       <div className="model-bar-top">
         <div className="model-selectors">
+          <span className="micro-label">{t('model.title')}</span>
+
           <div className="track-toggle" role="group" aria-label="Model Track">
             <button
               type="button"
@@ -65,10 +69,10 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
             </button>
           </div>
 
-          <div className="pill-group" role="group" aria-label={t('model.precision')}>
+          <div className="seg-group" role="group" aria-label={t('model.precision')}>
             <button
               type="button"
-              className={`dark-btn ${status.precision === 'int8' ? 'selected' : ''}`}
+              className={`seg-btn ${status.precision === 'int8' ? 'selected' : ''}`}
               onClick={() => onSelectPrecision('int8')}
               disabled={status.loading}
             >
@@ -76,7 +80,7 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
             </button>
             <button
               type="button"
-              className={`dark-btn ${status.precision === 'fp16' ? 'selected' : ''}`}
+              className={`seg-btn ${status.precision === 'fp16' ? 'selected' : ''}`}
               onClick={() => onSelectPrecision('fp16')}
               disabled={status.loading}
             >
@@ -86,22 +90,6 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
         </div>
 
         <div className="pill-group">
-          {status.ready && status.sha256Verified && (
-            <span className="badge badge-teal" data-testid="model-sha-badge">
-              {t('model.shaVerified')}
-            </span>
-          )}
-          {status.source === 'cache' && (
-            <span className="badge badge-blue" data-testid="model-cache-badge">
-              {t('model.cacheHit')}
-            </span>
-          )}
-          {status.source === 'network' && status.ready && (
-            <span className="badge badge-neutral" data-testid="model-network-badge">
-              {t('model.cacheNet')}
-            </span>
-          )}
-          <span className="badge badge-neutral mono">{t('model.runtimeBadge')}</span>
           <button
             type="button"
             className="dark-btn"
@@ -110,14 +98,19 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
           >
             {t('model.clearCache')}
           </button>
+          {status.ready && !status.loading && (
+            <button type="button" className="dark-btn" onClick={onClose}>
+              {t('common.dismiss')}
+            </button>
+          )}
         </div>
       </div>
 
       {status.loading && (
         <div>
           <div className="conf-row">
-            <span>{stageLabel}</span>
-            <span className="mono">
+            <span style={{ color: 'var(--ivory-soft)' }}>{stageLabel}</span>
+            <span className="mono" style={{ color: 'var(--brass-light)' }}>
               {status.progress.percent}%
               {status.progress.totalBytes > 1024
                 ? ` (${formatMb(status.progress.loadedBytes)} / ${formatMb(status.progress.totalBytes)})`
@@ -140,12 +133,9 @@ export const ModelManagerBar: React.FC<ModelManagerBarProps> = ({
       )}
 
       <div className="model-meta-row">
-        <span>
-          <strong>{status.track === 'B' ? t('model.trackBHint') : t('model.trackAHint')}</strong>
-        </span>
+        <span>{status.track === 'B' ? t('model.trackBHint') : t('model.trackAHint')}</span>
         <span className="mono">
-          {status.repoId} @ {status.commitSha.slice(0, 12)} · COOP/COEP:{' '}
-          {status.ortConfig.crossOriginIsolated ? 'ON' : 'OFF'}
+          {status.repoId} @ {status.commitSha.slice(0, 10)} · {t('model.runtimeBadge')}
         </span>
       </div>
     </section>

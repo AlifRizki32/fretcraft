@@ -13,10 +13,10 @@ interface ChordCompositionPanelProps {
 }
 
 /**
- * Brushed Brass Hardware Plate displaying full Chord Tone Composition:
- * - Quality formula (`1 · 3 · 5`, `1 · b3 · 5 · b7`, ...)
- * - Constituent chord tone pills highlighting Root (`R`) and inversion/slash Bass
- * - Per-string sounded note + octave mapping (`Senar 6 -> 1`) synced to active tuning & Capo.
+ * Minimalist Dark Obsidian + Satin Champagne Accent card displaying Chord Tone Composition:
+ * - Chord name + clean formula (`1 · 3 · 5`)
+ * - Constituent note pills highlighting Root (`R`) and slash/inversion Bass
+ * - Per-string sounded note + octave mapping (`S6 -> S1`) synced to tuning & Capo.
  */
 export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = ({
   harteOrSymbol,
@@ -39,15 +39,14 @@ export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = ({
   );
 
   return (
-    <section className="brass-plate" data-testid="chord-composition-panel" aria-label={t('comp.title')}>
-      <span className="rivet rivet-tl" aria-hidden="true" />
-      <span className="rivet rivet-tr" aria-hidden="true" />
-      <span className="rivet rivet-bl" aria-hidden="true" />
-      <span className="rivet rivet-br" aria-hidden="true" />
-
+    <section
+      className="calm-card-brass-top"
+      data-testid="chord-composition-panel"
+      aria-label={t('comp.title')}
+    >
       <div className="comp-header">
         <div>
-          <div className="micro-label-dark">{t('comp.title')}</div>
+          <div className="micro-label">{t('comp.title')}</div>
           <div className="comp-chord-name">
             {composition.isNoChord
               ? '—'
@@ -57,14 +56,14 @@ export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = ({
           </div>
         </div>
         {!composition.isNoChord && (
-          <span className="badge badge-dark-solid mono">
+          <span className="badge badge-blue mono">
             {t('comp.formula')}: {composition.formula}
           </span>
         )}
       </div>
 
       {composition.isNoChord ? (
-        <p style={{ margin: '4px 0 0', fontSize: '0.82rem', fontWeight: 700, color: '#4B3513' }}>
+        <p style={{ margin: '2px 0 0', fontSize: '0.82rem', color: 'var(--ivory-muted)' }}>
           {t('comp.empty')}
         </p>
       ) : (
@@ -78,16 +77,12 @@ export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = ({
               >
                 <span>{tone.note}</span>
                 <span className="tone-interval mono">{tone.interval}</span>
-                {tone.isBass && (
-                  <span className="tone-interval mono" style={{ background: '#7C4F10', color: '#FAF0CA' }}>
-                    BASS
-                  </span>
-                )}
+                {tone.isBass && <span className="tone-bass-tag mono">BASS</span>}
               </span>
             ))}
           </div>
 
-          <div className="micro-label-dark" style={{ marginBottom: 6 }}>
+          <div className="micro-label" style={{ marginBottom: 7 }}>
             {t('comp.perString')}
           </div>
           <div className="comp-strings-grid" data-testid="composition-strings">
@@ -96,18 +91,18 @@ export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = ({
                 key={s.stringNumber}
                 className={`string-note-slot ${s.muted ? 'muted' : ''} ${s.isRoot ? 'root' : ''}`}
               >
-                <span className="mono" style={{ fontSize: '0.64rem', fontWeight: 800, color: '#5B411C' }}>
+                <span className="string-slot-open mono">
                   S{s.stringNumber} ({s.openLabel})
                 </span>
-                <strong className="mono" style={{ fontSize: '0.82rem', color: '#1A120B' }}>
+                <strong className="string-slot-note mono">
                   {s.muted ? 'X' : s.noteWithOctave}
                 </strong>
-                <span className="mono" style={{ fontSize: '0.62rem', fontWeight: 700, color: '#4B3513' }}>
+                <span className="string-slot-pos mono">
                   {s.muted
                     ? t('comp.muted')
                     : s.fret === 0
-                      ? `${t('comp.open')} [${s.interval ?? '·'}]`
-                      : `f${s.absFret} [${s.interval ?? '·'}]`}
+                      ? t('comp.open')
+                      : `Fret ${s.absFret}`}
                 </span>
               </div>
             ))}

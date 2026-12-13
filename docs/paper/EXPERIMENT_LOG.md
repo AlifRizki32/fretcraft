@@ -296,6 +296,7 @@
   - `pnpm --dir web run build` + `audit_web_dist.py`: **`CLOUDFLARE_DIST_AUDIT=PASS`** (`11` berkas, **`15,25 MiB`** total, berkas terbesar `14,16 MiB < 25 MiB`, `COOP_COEP=OFF`).
   - **Playwright E2E (`7/7 PASS`, `0` error konsol/halaman, `crossOriginIsolated === false`)**: Skenario File Studio & Live Mic memverifikasi panel Komposisi Nada Akor (`C -> C, E, G`) serta sinkronisasi real-time per-senar (`Drop-D S6 (D)`, `DADGAD S2 (A)`).
   - **Figur Publikasi [`fig7_web_studio_interface.{png,pdf}`](figures/fig7_web_studio_interface.png)**: Dirender ulang (300 DPI PNG + vektor PDF) menampilkan tema **Analog Brass & Obsidian** pada mode Live Mic (akor `C` aktif + komposisi + gate + fret rosewood) dan File Studio; `13/13` Stage-2 `LOCKS.json` utuh & `0` bobot/audio lokal di Git.
+  - **Penyempurnaan UX Minimalis Pasca-Tinjauan Pengguna**: Menyeimbangkan dominasi permukaan gelap obsidian (`~80%`) dengan aksen kuningan satin terkendali (`~5%` untuk pusat *Vinyl Dial*, ubin akor aktif, pil *Root*, dan tombol aksi utama), memulihkan tombol teks eksplisit **Mulai Mikrofon / Hentikan** & **Kalibrasi Ruangan (2 dtk)**, mengganti istilah rekayasa dengan bahasa ramah gitaris dwibahasa ID/EN (*Suara Ruangan*, *Stabilitas Akor*, *Gaya Jari: Pemula/Mahir*, *Tuner Gitar*), serta merapikan kontrol model AI & telemetri worker ke laci lipat (*collapsible drawer*) agar antarmuka tenang dan mudah dipahami tanpa mengubah kontrak E2E (`7/7 PASS`, `25/25` Vitest, `web/dist = 15,25 MiB`).
 
 
 

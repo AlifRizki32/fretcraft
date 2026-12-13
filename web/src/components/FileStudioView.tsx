@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { decodeAudioFileInBrowser } from '../lib/audioDecode';
 import { TUNING_META } from '../lib/chordMath';
+import { analyzeChordComposition } from '../lib/chordTheory';
 import {
   buildJsonExport,
   buildLabExport,
@@ -60,7 +61,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
   onRevoice,
   onDismissError,
 }) => {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -237,6 +238,14 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
     return studioResult.segments.find((s) => s.symbol !== 'N') ?? studioResult.segments[0];
   }, [studioResult, isPlaying, currentTimeSec, selectedSegIdx]);
 
+  const dialSubtitle = useMemo(() => {
+    if (!activeSegment || activeSegment.symbol === 'N') return t('live.noChord');
+    const comp = analyzeChordComposition(activeSegment.harte, activeSegment.state, activeSegment.bass);
+    const quality = locale === 'id' ? comp.qualityNameId : comp.qualityNameEn;
+    const capoSuffix = studioResult && studioResult.activeCapo > 0 ? ` · Capo ${studioResult.activeCapo}` : '';
+    return `${quality}${capoSuffix}`;
+  }, [activeSegment, studioResult, locale, t]);
+
   const tileSegments = useMemo(() => {
     if (!studioResult) return [];
     const musical = studioResult.segments.filter((s) => s.symbol !== 'N');
@@ -292,24 +301,12 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
   const maxCapoObj = capoStats.length > 0 ? Math.max(...capoStats.map((c) => c.objective), 0.001) : 1;
 
   return (
-    <section className="console-bay" aria-label={t('studio.heroTitle')}>
+    <section className="studio-stage" aria-label={t('studio.heroTitle')}>
       {audioUrl && <audio ref={audioRef} src={audioUrl} preload="auto" />}
 
-      {/* Compact Upload & Metadata Bar */}
+      {/* Clean Minimalist Song Upload Bar */}
       <div
-        className={`dropzone ${dragging ? 'dragging' : ''}`}
-        style={
-          studioResult
-            ? {
-                padding: '10px 16px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                textAlign: 'left',
-              }
-            : undefined
-        }
+        className={`dropzone ${dragging ? 'dragging' : ''} ${studioResult ? 'compact' : ''}`}
         onDragOver={(e) => {
           e.preventDefault();
           setDragging(true);
@@ -337,25 +334,26 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
           }}
         />
         <div>
-          <p style={{ margin: '0 0 2px', fontWeight: 800, fontSize: studioResult ? '0.9rem' : '1rem' }}>
+          <p
+            style={{
+              margin: '0 0 3px',
+              fontWeight: 700,
+              fontSize: studioResult ? '0.92rem' : '1rem',
+              color: 'var(--ivory)',
+            }}
+          >
             {studioResult ? studioResult.fileName : t('studio.dropTitle')}
           </p>
-          <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--brass-muted)' }}>
+          <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--ivory-muted)' }}>
             {t('studio.dropFormats')}
           </p>
         </div>
-        <div className="pill-group" onClick={(e) => e.stopPropagation()}>
-          {studioResult && (
-            <>
-              <span className="badge badge-teal mono">
-                RTF: {studioResult.timings.rtf.toFixed(3)}x ({(studioResult.timings.totalMs / 1000).toFixed(2)}s)
-              </span>
-              <span className="badge badge-blue mono">
-                {studioResult.meanTuningCents >= 0 ? '+' : ''}
-                {studioResult.meanTuningCents.toFixed(1)}¢
-              </span>
-            </>
-          )}
+
+        <div
+          className="pill-group"
+          style={studioResult ? undefined : { justifyContent: 'center', marginTop: 14 }}
+          onClick={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
             className="brass-cta-btn"
@@ -368,10 +366,12 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
       </div>
 
       {studioProgress && (
-        <div className="console-bay-compact" style={{ marginTop: 12 }}>
+        <div className="calm-card">
           <div className="conf-row">
-            <strong>{stageLabel}</strong>
-            <span className="mono">{studioProgress.percent}%</span>
+            <span style={{ color: 'var(--ivory)' }}>{stageLabel}</span>
+            <span className="mono" style={{ color: 'var(--brass-light)' }}>
+              {studioProgress.percent}%
+            </span>
           </div>
           <div className="progress-track">
             <div className="progress-fill" style={{ width: `${studioProgress.percent}%` }} />
@@ -380,7 +380,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
       )}
 
       {(decodeErr || studioError) && (
-        <div className="error-banner" role="alert" style={{ marginTop: 12 }}>
+        <div className="error-banner" role="alert">
           <span>{decodeErr || studioError}</span>
           <button
             type="button"
@@ -395,242 +395,250 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
         </div>
       )}
 
-      {/* Main Analog Brass & Obsidian Studio Workspace */}
+      {/* Main Minimalist File Studio Stage */}
       {studioResult && (
         <>
-          <div className="studio-hero-grid" style={{ marginTop: 16 }}>
-            {/* Left Column: Vinyl Chord Dial + Transport + LCD Clock */}
-            <div className="dial-column">
-              <ChordDial
-                chordSymbol={activeSegment ? activeSegment.symbol : '—'}
-                eyebrow="FRETCRAFT · HSMM"
-                subtitle={
-                  activeSegment
-                    ? `${activeSegment.harte} · Capo ${studioResult.activeCapo}`
-                    : TUNING_META[studioResult.tuning].notes.join('-')
-                }
-                active={Boolean(activeSegment && activeSegment.symbol !== 'N')}
-                spinning={isPlaying}
-              />
+          <div className="console-bay">
+            <div className="studio-hero-grid">
+              {/* Left Column: Vinyl Chord Dial + Clear Playback & Loop Controls */}
+              <div className="dial-column">
+                <ChordDial
+                  chordSymbol={activeSegment ? activeSegment.symbol : '—'}
+                  eyebrow="FILE STUDIO"
+                  subtitle={dialSubtitle}
+                  active={Boolean(activeSegment && activeSegment.symbol !== 'N')}
+                  spinning={isPlaying}
+                />
 
-              <div className="transport-console">
-                <div className="transport-round-row">
-                  <button
-                    type="button"
-                    className="brass-round-btn lg"
-                    onClick={togglePlay}
-                    title={isPlaying ? t('studio.pause') : t('studio.play')}
-                  >
-                    {isPlaying ? '❚❚' : '▶'}
-                  </button>
-
-                  {SPEED_OPTIONS.map((spd) => (
-                    <button
-                      key={spd}
-                      type="button"
-                      className={`dark-btn ${playbackSpeed === spd ? 'selected' : ''}`}
-                      onClick={() => setPlaybackSpeed(spd)}
-                      data-testid={`studio-speed-${spd}`}
-                    >
-                      {spd}x
-                    </button>
-                  ))}
-                </div>
-
-                <div className="pill-group" style={{ justifyContent: 'center' }}>
-                  <button
-                    type="button"
-                    className={`dark-btn ${loopA !== null ? 'selected' : ''}`}
-                    data-testid="studio-set-a"
-                    onClick={() => {
-                      setLoopA(currentTimeSec);
-                      if (loopB !== null && loopB <= currentTimeSec) setLoopB(null);
-                    }}
-                  >
-                    {t('studio.setA')}
-                    {loopA !== null ? ` (${formatClock(loopA)})` : ''}
-                  </button>
-                  <button
-                    type="button"
-                    className={`dark-btn ${loopB !== null ? 'selected' : ''}`}
-                    data-testid="studio-set-b"
-                    onClick={() => {
-                      const startA = loopA ?? 0;
-                      if (currentTimeSec > startA + 0.1) {
-                        setLoopA(startA);
-                        setLoopB(currentTimeSec);
-                      }
-                    }}
-                  >
-                    {t('studio.setB')}
-                    {loopB !== null ? ` (${formatClock(loopB)})` : ''}
-                  </button>
-                  {(loopA !== null || loopB !== null) && (
+                <div className="transport-console">
+                  <div className="primary-action-row">
                     <button
                       type="button"
-                      className="dark-btn"
-                      onClick={() => {
-                        setLoopA(null);
-                        setLoopB(null);
-                      }}
+                      className="brass-cta-btn"
+                      onClick={togglePlay}
                     >
-                      {t('studio.clearLoop')}
+                      <span aria-hidden="true">{isPlaying ? '❚❚' : '▶'}</span>
+                      <span>{isPlaying ? t('studio.pause') : t('studio.play')}</span>
                     </button>
-                  )}
-                </div>
 
-                <div className="lcd-readout mono">
-                  <span>
-                    {formatClock(currentTimeSec)} / {formatClock(durationSec)}
-                  </span>
-                  <span>Capo {studioResult.activeCapo}</span>
-                  <span>Cost {studioResult.totalVoicingCost.toFixed(1)}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Right Column: 4 Trapezoidal Tiles + Brushed Brass Composition Plate + Tuning/Auto-Capo */}
-            <div className="controls-column">
-              <div className="console-bay-compact">
-                <div className="conf-row" style={{ marginBottom: 8 }}>
-                  <span className="micro-label-brass">{t('studio.tileWindow')}</span>
-                  <span className="badge badge-blue mono">
-                    {activeSegment ? `${activeSegment.symbol} (${activeSegment.harte})` : '—'}
-                  </span>
-                </div>
-                <div className="prog-tiles-grid">
-                  {[0, 1, 2, 3].map((idx) => {
-                    const seg = tileSegments[idx];
-                    const isAct = Boolean(seg && activeSegment && seg.index === activeSegment.index);
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        disabled={!seg}
-                        className={`prog-tile-wrap ${isAct ? 'active' : ''}`}
-                        onClick={() => {
-                          if (!seg) return;
-                          setSelectedSegIdx(seg.index);
-                          seekTo(seg.startSec);
-                        }}
-                      >
-                        <div className="prog-tile">{seg ? seg.symbol : '—'}</div>
-                        <span className="prog-tile-caption">
-                          {seg ? formatClock(seg.startSec) : `${t('live.stepLabel')} ${idx + 1}`}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Brushed Brass Plate A: Chord Tone Composition */}
-              <ChordCompositionPanel
-                harteOrSymbol={activeSegment?.harte ?? 'N'}
-                state={activeSegment?.state ?? null}
-                bass={activeSegment?.bass ?? null}
-                voicing={activeSegment?.voicing ?? null}
-                tuning={studioResult.tuning}
-                capo={studioResult.activeCapo}
-              />
-
-              {/* Brushed Brass Plate B: 5 Tunings, DP Profile & Smart Auto-Capo */}
-              <div className="brass-plate">
-                <span className="rivet rivet-tl" aria-hidden="true" />
-                <span className="rivet rivet-tr" aria-hidden="true" />
-                <span className="rivet rivet-bl" aria-hidden="true" />
-                <span className="rivet rivet-br" aria-hidden="true" />
-
-                <div className="controls-grid" style={{ marginTop: 0 }}>
-                  <div className="control-field">
-                    <label className="control-label" htmlFor="studio-tuning-select">
-                      {t('studio.tuningLabel')}
-                    </label>
-                    <select
-                      id="studio-tuning-select"
-                      className="clay-select"
-                      value={tuning}
-                      onChange={(e) => triggerRevoice(e.target.value as TuningId, profile, capoChoice)}
-                    >
-                      {(Object.keys(TUNING_META) as TuningId[]).map((tid) => (
-                        <option key={tid} value={tid}>
-                          {TUNING_META[tid].label}
-                        </option>
+                    <div className="seg-group" role="group" aria-label={t('studio.speed')}>
+                      {SPEED_OPTIONS.map((spd) => (
+                        <button
+                          key={spd}
+                          type="button"
+                          className={`seg-btn compact ${playbackSpeed === spd ? 'selected' : ''}`}
+                          onClick={() => setPlaybackSpeed(spd)}
+                          data-testid={`studio-speed-${spd}`}
+                        >
+                          {spd}x
+                        </button>
                       ))}
-                    </select>
-                  </div>
-
-                  <div className="control-field">
-                    <label className="control-label" htmlFor="studio-profile-select">
-                      {t('studio.profileLabel')}
-                    </label>
-                    <select
-                      id="studio-profile-select"
-                      className="clay-select"
-                      value={profile}
-                      onChange={(e) =>
-                        triggerRevoice(tuning, e.target.value as OptimizationProfileId, capoChoice)
-                      }
-                    >
-                      <option value="beginner">{t('studio.profileBeginner')}</option>
-                      <option value="intermediate_advanced">{t('studio.profileAdvanced')}</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="stability-divider">
-                  <div className="conf-row">
-                    <span className="micro-label-dark">{t('studio.autoCapoTitle')}</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span className="badge badge-dark-solid">
-                        {t('studio.autoCapoBest')}: {t('common.fret')} {studioResult.autoCapo.bestCapo}
-                      </span>
-                      <button
-                        type="button"
-                        className={`ivory-btn ${capoChoice === 'auto' ? 'selected' : ''}`}
-                        data-testid="studio-autocapo-apply"
-                        onClick={() => triggerRevoice(tuning, profile, 'auto')}
-                      >
-                        {t('studio.autoCapoApply')}
-                      </button>
                     </div>
                   </div>
-                  <p style={{ margin: '0 0 8px', fontSize: '0.73rem', fontWeight: 600, color: '#4B3513' }}>
-                    {t('studio.capoCostHint')}
-                  </p>
 
-                  <div className="capo-grid">
-                    {capoStats.map((entry) => {
-                      const heightPct = Math.max(14, Math.round((entry.objective / maxCapoObj) * 100));
-                      const isBest = entry.capo === studioResult.autoCapo.bestCapo;
-                      const isActive = entry.capo === studioResult.activeCapo;
+                  <div className="primary-action-row">
+                    <button
+                      type="button"
+                      className={`dark-btn ${loopA !== null ? 'selected' : ''}`}
+                      data-testid="studio-set-a"
+                      onClick={() => {
+                        setLoopA(currentTimeSec);
+                        if (loopB !== null && loopB <= currentTimeSec) setLoopB(null);
+                      }}
+                    >
+                      {t('studio.setA')}
+                      {loopA !== null ? ` (${formatClock(loopA)})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      className={`dark-btn ${loopB !== null ? 'selected' : ''}`}
+                      data-testid="studio-set-b"
+                      onClick={() => {
+                        const startA = loopA ?? 0;
+                        if (currentTimeSec > startA + 0.1) {
+                          setLoopA(startA);
+                          setLoopB(currentTimeSec);
+                        }
+                      }}
+                    >
+                      {t('studio.setB')}
+                      {loopB !== null ? ` (${formatClock(loopB)})` : ''}
+                    </button>
+                    {(loopA !== null || loopB !== null) && (
+                      <button
+                        type="button"
+                        className="dark-btn"
+                        onClick={() => {
+                          setLoopA(null);
+                          setLoopB(null);
+                        }}
+                      >
+                        {t('studio.clearLoop')}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="quiet-readout">
+                    <div className="quiet-readout-row mono">
+                      <span>
+                        {formatClock(currentTimeSec)} / {formatClock(durationSec)}
+                      </span>
+                      <span style={{ color: 'var(--brass-light)' }}>
+                        {studioResult.activeCapo > 0
+                          ? `Capo ${studioResult.activeCapo}`
+                          : t('common.capoNone')}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: Progression Flow + Chord Notes + Tuning & Smart Capo */}
+              <div className="controls-column">
+                <div className="calm-card">
+                  <div className="conf-row" style={{ marginBottom: 10 }}>
+                    <span className="micro-label">{t('studio.tileWindow')}</span>
+                    <span className="mono" style={{ fontSize: '0.73rem', color: 'var(--ivory-muted)' }}>
+                      {TUNING_META[studioResult.tuning].notes.join('-')}
+                    </span>
+                  </div>
+                  <div className="prog-tiles-grid">
+                    {[0, 1, 2, 3].map((idx) => {
+                      const seg = tileSegments[idx];
+                      const isAct = Boolean(seg && activeSegment && seg.index === activeSegment.index);
                       return (
                         <button
-                          key={entry.capo}
+                          key={idx}
                           type="button"
-                          className={`capo-col ${isActive ? 'active' : ''} ${isBest ? 'best' : ''}`}
-                          onClick={() => triggerRevoice(tuning, profile, entry.capo)}
+                          disabled={!seg}
+                          className={`prog-tile-wrap ${isAct ? 'active' : ''}`}
+                          onClick={() => {
+                            if (!seg) return;
+                            setSelectedSegIdx(seg.index);
+                            seekTo(seg.startSec);
+                          }}
                         >
-                          <span className="mono" style={{ fontSize: '0.7rem', fontWeight: 800 }}>
-                            C{entry.capo}
-                          </span>
-                          <div className="capo-bar-track">
-                            <div className="capo-bar-fill" style={{ height: `${heightPct}%` }} />
-                          </div>
-                          <span className="mono" style={{ fontSize: '0.66rem', fontWeight: 700 }}>
-                            {entry.objective.toFixed(1)}
+                          <div className="prog-tile">{seg ? seg.symbol : '—'}</div>
+                          <span className="prog-tile-caption">
+                            {seg ? formatClock(seg.startSec) : `${t('live.stepLabel')} ${idx + 1}`}
                           </span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
+
+                <ChordCompositionPanel
+                  harteOrSymbol={activeSegment?.harte ?? 'N'}
+                  state={activeSegment?.state ?? null}
+                  bass={activeSegment?.bass ?? null}
+                  voicing={activeSegment?.voicing ?? null}
+                  tuning={studioResult.tuning}
+                  capo={studioResult.activeCapo}
+                />
+
+                {/* Calm Dark Tuning & Smart Capo Card */}
+                <div className="calm-card">
+                  <div className="controls-grid-2">
+                    <div className="control-field">
+                      <label className="control-label" htmlFor="studio-tuning-select">
+                        {t('studio.tuningLabel')}
+                      </label>
+                      <select
+                        id="studio-tuning-select"
+                        className="studio-select"
+                        value={tuning}
+                        onChange={(e) =>
+                          triggerRevoice(e.target.value as TuningId, profile, capoChoice)
+                        }
+                      >
+                        {(Object.keys(TUNING_META) as TuningId[]).map((tid) => (
+                          <option key={tid} value={tid}>
+                            {TUNING_META[tid].label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="control-field">
+                      <label className="control-label" htmlFor="studio-profile-select">
+                        {t('studio.profileLabel')}
+                      </label>
+                      <select
+                        id="studio-profile-select"
+                        className="studio-select"
+                        value={profile}
+                        onChange={(e) =>
+                          triggerRevoice(tuning, e.target.value as OptimizationProfileId, capoChoice)
+                        }
+                      >
+                        <option value="beginner">{t('studio.profileBeginner')}</option>
+                        <option value="intermediate_advanced">{t('studio.profileAdvanced')}</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="settings-divider">
+                    <div className="conf-row" style={{ flexWrap: 'wrap' }}>
+                      <span className="micro-label">{t('studio.autoCapoTitle')}</span>
+                      <div className="pill-group">
+                        <span className="badge badge-teal">
+                          {t('studio.autoCapoBest')}: {t('common.fret')}{' '}
+                          {studioResult.autoCapo.bestCapo}
+                        </span>
+                        <button
+                          type="button"
+                          className={`dark-btn ${capoChoice === 'auto' ? 'selected' : ''}`}
+                          data-testid="studio-autocapo-apply"
+                          onClick={() => triggerRevoice(tuning, profile, 'auto')}
+                        >
+                          {t('studio.autoCapoApply')}
+                        </button>
+                      </div>
+                    </div>
+                    <p
+                      style={{
+                        margin: '0 0 10px',
+                        fontSize: '0.74rem',
+                        color: 'var(--ivory-muted)',
+                      }}
+                    >
+                      {t('studio.capoCostHint')}
+                    </p>
+
+                    <div className="capo-grid">
+                      {capoStats.map((entry) => {
+                        const heightPct = Math.max(
+                          14,
+                          Math.round((entry.objective / maxCapoObj) * 100)
+                        );
+                        const isBest = entry.capo === studioResult.autoCapo.bestCapo;
+                        const isActive = entry.capo === studioResult.activeCapo;
+                        return (
+                          <button
+                            key={entry.capo}
+                            type="button"
+                            className={`capo-col ${isActive ? 'active' : ''} ${isBest ? 'best' : ''}`}
+                            onClick={() => triggerRevoice(tuning, profile, entry.capo)}
+                          >
+                            <span className="mono" style={{ fontSize: '0.72rem', fontWeight: 700 }}>
+                              C{entry.capo}
+                            </span>
+                            <div className="capo-bar-track">
+                              <div className="capo-bar-fill" style={{ height: `${heightPct}%` }} />
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Bottom Recessed Dock: Rosewood Fretboard + Waveform Timeline + Segments + Exports */}
-          <div className="console-bay-compact" style={{ marginTop: 16 }}>
+          {/* Bottom Dock: Rosewood Fretboard + Timeline + Chord List + Export */}
+          <div className="console-bay">
             <div className="bottom-dock-grid">
               <FretboardSvg
                 voicing={activeSegment?.voicing ?? null}
@@ -640,11 +648,11 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                 capo={studioResult.activeCapo}
               />
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div>
                   <div className="conf-row">
-                    <span className="micro-label-brass">{t('studio.waveformTitle')}</span>
-                    <span className="mono" style={{ fontSize: '0.76rem', color: 'var(--ivory-muted)' }}>
+                    <span className="micro-label">{t('studio.waveformTitle')}</span>
+                    <span className="mono" style={{ fontSize: '0.74rem', color: 'var(--ivory-muted)' }}>
                       {formatClock(currentTimeSec)} / {formatClock(durationSec)}
                     </span>
                   </div>
@@ -661,7 +669,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
 
                 <div>
                   <div className="conf-row">
-                    <span className="micro-label-brass">
+                    <span className="micro-label">
                       {t('studio.segmentsTitle')} ({studioResult.segments.length})
                     </span>
                   </div>
@@ -687,7 +695,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                 </div>
 
                 <div className="conf-row" style={{ marginBottom: 0, flexWrap: 'wrap' }}>
-                  <span className="micro-label-brass">{t('studio.exportTitle')}</span>
+                  <span className="micro-label">{t('studio.exportTitle')}</span>
                   <div className="pill-group">
                     <button
                       type="button"
@@ -715,6 +723,24 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                     </button>
                   </div>
                 </div>
+
+                <details className="tech-drawer">
+                  <summary>
+                    <span>{t('studio.techDrawer')}</span>
+                    <span aria-hidden="true">▾</span>
+                  </summary>
+                  <div className="tech-drawer-body">
+                    <div className="telemetry-strip mono">
+                      <span>RTF: {studioResult.timings.rtf.toFixed(3)}x</span>
+                      <span>Total: {(studioResult.timings.totalMs / 1000).toFixed(2)}s</span>
+                      <span>
+                        Detune: {studioResult.meanTuningCents >= 0 ? '+' : ''}
+                        {studioResult.meanTuningCents.toFixed(1)}¢
+                      </span>
+                      <span>Voicing Cost: {studioResult.totalVoicingCost.toFixed(2)}</span>
+                    </div>
+                  </div>
+                </details>
               </div>
             </div>
           </div>
