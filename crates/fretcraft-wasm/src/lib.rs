@@ -16,6 +16,7 @@ use fretcraft_core::resample::{
 };
 use fretcraft_core::stream::{Frame, StreamConfig, StreamProcessor as CoreStreamProcessor};
 use fretcraft_core::tuning::TuningConfig;
+use fretcraft_core::two_stage::{TwoStageChordVerifier as CoreTwoStageVerifier, TwoStageConfig};
 use fretcraft_core::viterbi::{
     ChordLabel, ChordSegment, FactoredHsmm as CoreFactoredHsmm, FrameEmission,
     LiveDecoder as CoreLiveDecoder, LiveDecoderConfig, LiveFrameDecision, LiveGatingOptions,
@@ -25,9 +26,7 @@ use fretcraft_core::voicing::{
     BarreType, ChordsDbAnchorSet, LiveVoicingTracker as CoreLiveVoicingTracker,
     OptimizationProfile, Tuning, Voicing, VoicingEngine as CoreVoicingEngine,
 };
-use fretcraft_core::{
-    FretCraftError, NUM_BASS_CLASSES, NUM_CHORD_STATES, NUM_CQT_BINS, NUM_ROOTS,
-};
+use fretcraft_core::{FretCraftError, NUM_BASS_CLASSES, NUM_CHORD_STATES, NUM_CQT_BINS, NUM_ROOTS};
 
 fn to_js_err(err: FretCraftError) -> JsValue {
     JsValue::from_str(&err.to_string())
@@ -881,7 +880,8 @@ impl WasmLiveSmoother {
     }
 
     pub fn set_vocab_mode(&mut self, vocab_mode: &str) {
-        self.inner.set_vocab_mode(LiveVocabMode::from_name(vocab_mode));
+        self.inner
+            .set_vocab_mode(LiveVocabMode::from_name(vocab_mode));
     }
 
     pub fn reset(&mut self) {
@@ -966,4 +966,73 @@ pub fn evaluate_live_side_channel(
         .map_err(|_| JsValue::from_str("raw_log_cqt_1x length mismatch (expected 144)"))?;
     let out = core_eval_side_channel(&arr, gate_open, prev_solo_streak);
     serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Two-Stage "Verify-Before-Display" Beginner Precision Verifier (`RFC-0010`).
+#[wasm_bindgen]
+pub struct WasmTwoStageVerifier {
+    inner: CoreTwoStageVerifier,
+}
+
+#[wasm_bindgen]
+impl WasmTwoStageVerifier {
+    #[wasm_bindgen(constructor)]
+    pub fn new(vocab_mode: Option<String>) -> Self {
+        let vm = vocab_mode
+            .as_deref()
+            .map(LiveVocabMode::from_name)
+            .unwrap_or(LiveVocabMode::Simple);
+        let cfg = TwoStageConfig {
+            vocab_mode: vm,
+            ..TwoStageConfig::default()
+        };
+        Self {
+            inner: CoreTwoStageVerifier::new(cfg),
+        }
+    }
+
+    pub fn set_vocab_mode(&mut self, vocab_mode: &str) {
+        self.inner
+            .set_vocab_mode(LiveVocabMode::from_name(vocab_mode));
+    }
+
+    pub fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    pub fn reset_latch(&mut self) {
+        self.inner.reset_latch();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        probs133: &[f32],
+        bass_probs: &[f32],
+        raw_log_cqt_1x: &[f32],
+        gate_open: bool,
+        rms_db: f32,
+        harmonicity: f32,
+        positive_flux: f32,
+    ) -> Result<JsValue, JsValue> {
+        let p_arr: [f32; NUM_CHORD_STATES] = probs133
+            .try_into()
+            .map_err(|_| JsValue::from_str("probs133 length mismatch (expected 133)"))?;
+        let b_arr: [f32; NUM_BASS_CLASSES] = bass_probs
+            .try_into()
+            .map_err(|_| JsValue::from_str("bass_probs length mismatch (expected 13)"))?;
+        let cqt_arr: [f32; NUM_CQT_BINS] = raw_log_cqt_1x
+            .try_into()
+            .map_err(|_| JsValue::from_str("raw_log_cqt_1x length mismatch (expected 144)"))?;
+        let dec = self.inner.step(
+            &p_arr,
+            &b_arr,
+            &cqt_arr,
+            gate_open,
+            rms_db,
+            harmonicity,
+            positive_flux,
+        );
+        serde_wasm_bindgen::to_value(&dec).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
 }

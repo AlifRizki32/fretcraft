@@ -20,6 +20,7 @@ import {
 import type {
   AppMode,
   LiveChordUpdate,
+  LiveDetectionModeId,
   LiveDiagnostic4WayReport,
   LiveInputAgcSettings,
   LiveNoiseGateSettings,
@@ -91,6 +92,7 @@ const FretCraftShell: React.FC = () => {
 
   const workerRef = useRef<Worker | null>(null);
   const activeReqIdRef = useRef<string>('');
+  const liveResetPerfRef = useRef<number>(0);
   const diagResolversRef = useRef<
     Map<
       string,
@@ -180,6 +182,9 @@ const FretCraftShell: React.FC = () => {
           });
           break;
         case 'live_update':
+          if (msg.update.emittedAtPerfMs < liveResetPerfRef.current) {
+            break;
+          }
           setLatestLive(msg.update);
           recordLiveTelemetry(msg.update);
           break;
@@ -307,9 +312,11 @@ const FretCraftShell: React.FC = () => {
       stability: LiveStabilitySettings;
       inputAgc: LiveInputAgcSettings;
       vocabMode: LiveVocabModeId;
+      detectionMode: LiveDetectionModeId;
     }) => {
       window.__FRETCRAFT_TELEMETRY__?.reset();
       setCalibrationResult(null);
+      setLatestLive(null);
       postToWorker({
         type: 'live_start',
         inputSampleRate: params.inputSampleRate,
@@ -322,6 +329,7 @@ const FretCraftShell: React.FC = () => {
         stability: params.stability,
         inputAgc: params.inputAgc,
         vocabMode: params.vocabMode,
+        detectionMode: params.detectionMode,
       });
     },
     [postToWorker]
@@ -337,6 +345,7 @@ const FretCraftShell: React.FC = () => {
       stability: LiveStabilitySettings;
       inputAgc: LiveInputAgcSettings;
       vocabMode: LiveVocabModeId;
+      detectionMode: LiveDetectionModeId;
     }) => {
       postToWorker({
         type: 'live_config',
@@ -348,10 +357,17 @@ const FretCraftShell: React.FC = () => {
         stability: params.stability,
         inputAgc: params.inputAgc,
         vocabMode: params.vocabMode,
+        detectionMode: params.detectionMode,
       });
     },
     [postToWorker]
   );
+
+  const handleResetLatch = useCallback(() => {
+    liveResetPerfRef.current = performance.now();
+    setLatestLive(null);
+    postToWorker({ type: 'live_reset_latch' });
+  }, [postToWorker]);
 
   const handleCalibrateStart = useCallback(() => {
     postToWorker({ type: 'live_calibrate_start' });
@@ -474,6 +490,7 @@ const FretCraftShell: React.FC = () => {
             onCalibrateStart={handleCalibrateStart}
             onCalibrateFinish={handleCalibrateFinish}
             onStopLive={handleStopLive}
+            onResetLatch={handleResetLatch}
           />
         )}
 

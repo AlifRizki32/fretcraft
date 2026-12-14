@@ -726,13 +726,13 @@ impl LiveDecoder {
             p_n_raw = probs[NO_CHORD_STATE];
 
             let mut hier_lin = [1e-13_f64; NUM_CHORD_STATES];
-            for r in 0..NUM_ROOTS {
+            for (r, root_mass_slot) in root_masses.iter_mut().enumerate().take(NUM_ROOTS) {
                 let base = r * NUM_QUALITIES;
                 let mut p_root = 0.0_f64;
                 for q in 0..NUM_QUALITIES {
                     p_root += probs[base + q];
                 }
-                root_masses[r] = p_root;
+                *root_mass_slot = p_root;
                 if p_root > strongest_root_mass {
                     strongest_root_mass = p_root;
                 }
@@ -933,8 +933,9 @@ impl LiveDecoder {
             } else {
                 (NUM_CHORD_STATES - 2) as f64
             };
-            let log_chord_switch_vit_eff =
-                ((1.0 - p_chord_self - p_n_entry) / switch_div).max(1e-7).ln();
+            let log_chord_switch_vit_eff = ((1.0 - p_chord_self - p_n_entry) / switch_div)
+                .max(1e-7)
+                .ln();
 
             for s in 0..NO_CHORD_STATE {
                 let e = f64::from(clamped_lp[s]);
@@ -1119,7 +1120,8 @@ impl LiveDecoder {
 
         self.backpointers.push(bp);
         self.pending_bass.push(smoothed_bass_lp);
-        self.pending_slash_masks.push(opts.slash_bass_allowed_by_root);
+        self.pending_slash_masks
+            .push(opts.slash_bass_allowed_by_root);
         self.pending_indices.push(frame_idx);
 
         let committed = if self.pending_indices.len() > self.config.lag {
@@ -2087,7 +2089,10 @@ mod tests {
             last_g7 = dec_std
                 .step_live_gated(
                     &FrameEmission {
-                        chord_log_probs: make_lp(&[(g_7, 0.78), (encode_chord_state(7, ChordQuality::Maj), 0.14)]),
+                        chord_log_probs: make_lp(&[
+                            (g_7, 0.78),
+                            (encode_chord_state(7, ChordQuality::Maj), 0.14),
+                        ]),
                         bass_log_probs: bass_g,
                         boundary_prob: 0.2,
                     },

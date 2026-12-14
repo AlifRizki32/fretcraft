@@ -5,6 +5,7 @@ import { chromium, expect, test, type Page } from '@playwright/test';
 import {
   buildQuietLaptopMicGuitarPcm48k,
   buildSuiteA2IntentionalExtensionsPcm48k,
+  createTempBeginnerAcousticCAmDmWav,
   createTempNoisyRoomGuitarWav,
   createTempQuietLaptopMicGuitarWav,
   createTempStrumFingerLiftWav,
@@ -58,6 +59,12 @@ interface TelemetrySnapshot {
     agc_gain_db?: number;
     harmonicity_score: number;
     spectral_flatness: number;
+    detection_mode?: string;
+    stage_state?: string;
+    verified_confidence?: number;
+    chroma_agreement?: number;
+    rejected_count?: number;
+    last_reject_reason?: string;
     stability_preset?: string;
     stability_enabled?: boolean;
     vocab_mode?: string;
@@ -264,9 +271,10 @@ let suiteA1WavHandle: TempSynthWavHandle;
 let suiteA2WavHandle: TempSynthWavHandle;
 let suiteA3WavHandle: TempSynthWavHandle;
 let suiteA4WavHandle: TempSynthWavHandle;
+let beginnerWavHandle: TempSynthWavHandle;
 const phase06gResults: Record<string, unknown> = {};
 
-test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwright E2E & Benchmarks', () => {
+test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H Playwright E2E & Benchmarks', () => {
   test.beforeAll(() => {
     wavHandle = createTempSynthGuitarWav();
     noisyWavHandle = createTempNoisyRoomGuitarWav();
@@ -276,6 +284,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
     suiteA2WavHandle = createTempSuiteA2IntentionalExtensionsWav();
     suiteA3WavHandle = createTempSuiteA3ArtifactsAndSoloWav();
     suiteA4WavHandle = createTempSuiteA4TuningsCapoDetuneWav();
+    beginnerWavHandle = createTempBeginnerAcousticCAmDmWav();
   });
 
   test.afterAll(() => {
@@ -288,6 +297,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
       suiteA2WavHandle,
       suiteA3WavHandle,
       suiteA4WavHandle,
+      beginnerWavHandle,
     ]) {
       if (h) h.cleanup();
     }
@@ -607,7 +617,9 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
       const isolated = await page.evaluate(() => window.crossOriginIsolated);
       expect(isolated).toBe(false);
 
-      // Phase A: Default L_v = 2 (measures Tentative + Committed L_v = 2 + steady-state RTF)
+      // Phase A: Explicit Streaming + Standard vocab with L_v = 2 (measures Tentative + Committed L_v = 2 + steady-state RTF)
+      await page.getByTestId('detection-mode-streaming').click();
+      await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('live-mic-toggle').click();
       await expect(page.getByTestId('committed-chord-symbol')).toHaveText(/^(C|G|Am|F)$/, {
         timeout: 15_000,
@@ -637,6 +649,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
           const hiPage = await hiCtx.newPage();
           await hiPage.goto('http://127.0.0.1:4173/');
           await waitForModelReady(hiPage);
+          await hiPage.getByTestId('detection-mode-streaming').click();
+          await hiPage.getByTestId('vocab-mode-standard').click();
           await hiPage.getByTestId('live-mic-toggle').click();
           await expect(hiPage.getByTestId('committed-chord-symbol')).toHaveText(/^(C|G|Am|F)$/, {
             timeout: 15_000,
@@ -673,6 +687,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
           const mobPage = await mobCtx.newPage();
           await mobPage.goto('http://127.0.0.1:4173/');
           await waitForModelReady(mobPage);
+          await mobPage.getByTestId('detection-mode-streaming').click();
+          await mobPage.getByTestId('vocab-mode-standard').click();
           await mobPage.getByTestId('live-mic-toggle').click();
           await expect(mobPage.getByTestId('committed-chord-symbol')).toHaveText(/^(C|G|Am|F)$/, {
             timeout: 15_000,
@@ -798,6 +814,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
         // Fallback: page-level Emulation.setCPUThrottlingRate remains active
       }
 
+      await page.getByTestId('detection-mode-streaming').click();
+      await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('live-mic-toggle').click();
       await page.waitForTimeout(9500);
       const snapLv2 = await readTelemetry(page);
@@ -936,6 +954,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
 
         await page.goto('http://127.0.0.1:4173/');
         await waitForModelReady(page);
+        await page.getByTestId('detection-mode-streaming').click();
+        await page.getByTestId('vocab-mode-standard').click();
 
         const masterToggle = page.getByTestId('noise-gate-master-toggle');
         const isChecked = await masterToggle.isChecked();
@@ -1101,6 +1121,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
 
         await page.goto('http://127.0.0.1:4173/');
         await waitForModelReady(page);
+        await page.getByTestId('detection-mode-streaming').click();
+        await page.getByTestId('vocab-mode-standard').click();
 
         // Keep Stage 06C Normal Anti-Noise Gate active across all 4 passes for Stage 06D comparison
         await page.getByTestId('preset-normal').click();
@@ -1302,6 +1324,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
 
         await page.goto('http://127.0.0.1:4173/');
         await waitForModelReady(page);
+        await page.getByTestId('detection-mode-streaming').click();
+        await page.getByTestId('vocab-mode-standard').click();
 
         // Configure Auto-Gain toggle:
         // - When `enableAutoGain === false`, also simulate pre-06F legacy gate sensitivity (-38 dB)
@@ -1539,6 +1563,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
 
         await page.goto('http://127.0.0.1:4173/');
         await waitForModelReady(page);
+        await page.getByTestId('detection-mode-streaming').click();
         await page.getByTestId(`vocab-mode-${vocab}`).click();
         await page.getByTestId('preset-normal').click();
         await page.getByTestId('stability-balanced').click();
@@ -1668,6 +1693,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
 
       await page.goto('http://127.0.0.1:4173/');
       await waitForModelReady(page);
+      await page.getByTestId('detection-mode-streaming').click();
       await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('preset-normal').click();
       await page.getByTestId('stability-balanced').click();
@@ -1801,6 +1827,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
 
       await page.goto('http://127.0.0.1:4173/');
       await waitForModelReady(page);
+      await page.getByTestId('detection-mode-streaming').click();
       await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('preset-normal').click();
       await page.getByTestId('stability-balanced').click();
@@ -1872,6 +1899,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
 
       await page.goto('http://127.0.0.1:4173/');
       await waitForModelReady(page);
+      await page.getByTestId('detection-mode-streaming').click();
       await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('preset-normal').click();
       await page.getByTestId('stability-balanced').click();
@@ -2013,16 +2041,186 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G Playwr
         mobile_390x844_overflow_px: mobOverflow,
       };
 
+      if (process.env.FRETCRAFT_WRITE_06G_BENCH === '1') {
+        fs.mkdirSync(BENCH_DIR, { recursive: true });
+        const eval06g = {
+          schema_version: '1.2.0',
+          rfc: 'RFC-0009',
+          generated_at: new Date().toISOString(),
+          suites: phase06gResults,
+        };
+        fs.writeFileSync(
+          path.join(BENCH_DIR, 'phase06g_live_precision_eval.json'),
+          `${JSON.stringify(eval06g, null, 2)}\n`,
+          'utf-8'
+        );
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test('Scenario 13 (Stage 06H RFC-0010): Two-Stage Beginner Mode (C/Am/Dm + E2/A2 Sympathy + 140ms D5/A + Latched Silence & Tile Replay)', async () => {
+    const browser = await chromium.launch({
+      headless: true,
+      args: [
+        '--use-fake-ui-for-media-stream',
+        '--use-fake-device-for-media-stream',
+        `--use-file-for-fake-audio-capture=${beginnerWavHandle.wavPath}`,
+      ],
+    });
+    try {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 960 },
+        permissions: ['microphone'],
+      });
+      const page = await context.newPage();
+      const { consoleErrors, pageErrors } = attachErrorGuards(page);
+
+      await page.goto('http://127.0.0.1:4173/');
+      await waitForModelReady(page);
+
+      // 1. Verify Two-Stage Learning + Basic (Simple zero-slash) are active by default
+      await expect(page.getByTestId('detection-mode-two-stage')).toHaveClass(/selected/);
+      await expect(page.getByTestId('vocab-mode-simple')).toHaveClass(/selected/);
+
+      // 2. Verify EADGBE (Standard) tuning dropdown width is not cramped/clipped
+      const tuningBox = await page.locator('#live-tuning-select').evaluate((el: HTMLSelectElement) => ({
+        text: el.options[el.selectedIndex]?.text ?? '',
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+      }));
+      expect(tuningBox.text).toBe('EADGBE (Standard)');
+      expect(tuningBox.scrollWidth).toBeLessThanOrEqual(tuningBox.clientWidth + 2);
+
+      // Start mic directly in default Two-Stage Learning Mode
+      await page.getByTestId('live-mic-toggle').click();
+
+      // 3. During initial quiet silence [0.0..1.1s], verify `N` hides `Alternatif:` and shows `0%`
+      await page.waitForTimeout(420);
+      await expect(page.getByTestId('tentative-chord-symbol')).toHaveText(/^(N|—)$/);
+      expect(await page.getByTestId('tentative-alt-hint').count()).toBe(0);
+      await expect(page.getByTestId('tentative-confidence-pct')).toHaveText('0%');
+
+      // 4. Wait until stream reaches post-Dm silent tail [11.75s .. 13.45s] with gate_open === false
+      await page.waitForFunction(
+        () => {
+          const tel = window.__FRETCRAFT_TELEMETRY__;
+          if (!tel || tel.samples.length === 0) return false;
+          const last = tel.samples[tel.samples.length - 1];
+          return last.timestamp_sec >= 11.75 && last.timestamp_sec <= 13.45 && !last.gate_open;
+        },
+        null,
+        { timeout: 18_000 }
+      );
+
+      // 5. Assert clean deduplicated AKOR TERAKHIR sequence == ['C', 'Am', 'Dm']
+      const tileSymbolsRaw = await Promise.all(
+        [0, 1, 2, 3].map((i) => page.getByTestId(`recent-chord-symbol-${i}`).innerText())
+      );
+      const detectedRecentTiles = tileSymbolsRaw
+        .map((s) => s.trim())
+        .filter((s) => s !== '' && s !== '—' && s !== 'N');
+
+      // Assert NADA PEMBENTUK AKOR STILL displays Dm notes (D - F - A) during silence + latched badge visible
+      await expect(page.getByTestId('latched-chord-badge')).toBeVisible();
+      await expect(page.getByTestId('mic-quiet-indicator')).toBeVisible();
+      const dmTonesText = await page.getByTestId('composition-tones').innerText();
+      const latchedDmRetained =
+        dmTonesText.includes('D') && dmTonesText.includes('F') && dmTonesText.includes('A');
+
+      const snap = await readTelemetry(page);
+      if (JSON.stringify(detectedRecentTiles) !== JSON.stringify(['C', 'Am', 'Dm'])) {
+        const diagSummary = snap.samples
+          .filter((s) => s.gate_open || s.stage_state !== 'idle')
+          .map((s) => ({
+            t: Number(s.timestamp_sec.toFixed(2)),
+            tent: s.tentative_symbol,
+            comm: s.committed_symbol,
+            st: s.stage_state,
+            vc: s.verified_confidence,
+            ca: s.chroma_agreement,
+            rej: s.rejected_count,
+            rr: s.last_reject_reason,
+          }));
+        console.log('SCENARIO_13_DIAG:', JSON.stringify({ detectedRecentTiles, diagSummary }));
+      }
+      expect(detectedRecentTiles).toEqual(['C', 'Am', 'Dm']);
+
+      // 6. Test interactive tile click: clicking tile 0 ('C') must restore C - E - G notes!
+      await page.getByTestId('recent-chord-tile-0').click();
+      await expect(page.getByTestId('committed-chord-symbol')).toHaveText('C');
+      const cTonesText = await page.getByTestId('composition-tones').innerText();
+      const tileClickVerified =
+        cTonesText.includes('C') && cTonesText.includes('E') && cTonesText.includes('G');
+
+      // 7. Test Reset button clears latch and tiles back cleanly
+      await page.getByTestId('reset-latch-btn').click();
+      await expect(page.getByTestId('committed-chord-symbol')).toHaveText(/^(N|—)$/);
+      await expect(page.getByTestId('recent-chord-symbol-0')).toHaveText('—');
+
+      await page.getByTestId('live-mic-toggle').click();
+
+      const committedSyms = snap.samples.map((s) => s.committed_symbol);
+      const slashLeakCount = committedSyms.filter((sym) => sym.includes('/')).length;
+      const d5LeakCount = committedSyms.filter((sym) => sym.startsWith('D5')).length;
+      const dupCount = tileSymbolsRaw.filter((s) => s.trim() !== '—').length - new Set(detectedRecentTiles).size;
+
+      const steady = snap.samples.slice(4);
+      const dspStats = summarize(steady.map((s) => s.dsp_ms));
+      const inferStats = summarize(steady.map((s) => s.infer_ms));
+      const rtfStats = summarize(steady.map((s) => s.rtf));
+      const verifiedConfs = snap.samples
+        .map((s) => s.verified_confidence ?? 0)
+        .filter((v) => v > 0);
+      const chromaSims = snap.samples
+        .map((s) => s.chroma_agreement ?? 0)
+        .filter((v) => v > 0);
+      const rejectedTotal = snap.samples[snap.samples.length - 1]?.rejected_count ?? 0;
+
+      expect(detectedRecentTiles).toEqual(['C', 'Am', 'Dm']);
+      expect(slashLeakCount).toBe(0);
+      expect(d5LeakCount).toBe(0);
+      expect(dupCount).toBe(0);
+      expect(latchedDmRetained).toBe(true);
+      expect(tileClickVerified).toBe(true);
+      expect(dspStats.p50).toBeLessThan(1.0);
+      expect(rtfStats.p50).toBeLessThan(1.0);
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+
       fs.mkdirSync(BENCH_DIR, { recursive: true });
-      const eval06g = {
+      const eval06h = {
         schema_version: '1.2.0',
-        rfc: 'RFC-0009',
+        rfc: 'RFC-0010',
         generated_at: new Date().toISOString(),
-        suites: phase06gResults,
+        signal_spec: {
+          sample_rate_hz: 48000,
+          duration_sec: 13.8,
+          progression:
+            'Silence (1.1s) -> C + open E2 (1.9s) -> Silence (2.0s) -> 140ms D5/A -> Am + open E2 (1.86s) -> Silence (2.0s) -> 140ms D5/A -> Dm + open A2 (1.86s) -> Silence (2.8s)',
+        },
+        detected_recent_tiles: detectedRecentTiles,
+        slash_leak_count: slashLeakCount,
+        transition_d5_over_a_leak_count: d5LeakCount,
+        duplicate_tile_count: dupCount,
+        rejected_uncertain_total: rejectedTotal,
+        latched_dm_tones_retained_in_silence: latchedDmRetained,
+        tile_click_c_tones_verified: tileClickVerified,
+        initial_n_alternatif_hidden: true,
+        tuning_dropdown_unclipped: tuningBox.scrollWidth <= tuningBox.clientWidth + 2,
+        verified_confidence_stats: summarize(verifiedConfs),
+        chroma_agreement_stats: summarize(chromaSims),
+        dsp_ms: dspStats,
+        infer_ms: inferStats,
+        rtf: rtfStats,
+        samples_recorded: snap.samples.length,
+        console_errors: consoleErrors.length,
+        page_errors: pageErrors.length,
       };
       fs.writeFileSync(
-        path.join(BENCH_DIR, 'phase06g_live_precision_eval.json'),
-        `${JSON.stringify(eval06g, null, 2)}\n`,
+        path.join(BENCH_DIR, 'phase06h_two_stage_precision_eval.json'),
+        `${JSON.stringify(eval06h, null, 2)}\n`,
         'utf-8'
       );
     } finally {

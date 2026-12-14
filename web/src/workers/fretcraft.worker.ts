@@ -23,6 +23,7 @@ import initWasm, {
   WasmLiveSmoother,
   WasmLiveVoicingTracker,
   WasmStreamProcessor,
+  WasmTwoStageVerifier,
   WasmVoicingSolver,
 } from '@wasm/fretcraft_wasm.js';
 import { DSP_CONTRACT, getPinnedModelSpec } from '../lib/cdnPins';
@@ -52,6 +53,7 @@ import type {
   DiagnosticHopTrace,
   DiagnosticKillReason,
   LiveChordUpdate,
+  LiveDetectionModeId,
   LiveDiagnostic4WayReport,
   LiveInputAgcSettings,
   LiveNoiseGateSettings,
@@ -64,6 +66,7 @@ import type {
   StudioSegment,
   TrackId,
   TuningId,
+  TwoStageStateId,
   ViterbiLag,
   VoicingData,
   WorkerRequest,
@@ -126,6 +129,23 @@ interface WasmPostDecodeDecisionJs {
   transient_hold_active: boolean;
   suppressed_flicker_count: number;
   spurious_flip_count: number;
+}
+
+interface WasmTwoStageDecisionJs {
+  stage_state: TwoStageStateId;
+  newly_verified: boolean;
+  latched_state: number;
+  latched_bass: number | null;
+  latched_symbol: string;
+  verified_confidence: number;
+  chroma_agreement: number;
+  in_chord_energy_ratio: number;
+  rejected_count: number;
+  verified_count: number;
+  window_progress: number;
+  gate_open: boolean;
+  is_latched: boolean;
+  last_reject_reason: string;
 }
 
 interface WasmLiveDecisionJs {
@@ -194,6 +214,7 @@ let streamProc: WasmStreamProcessor | null = null;
 let liveDecoder: WasmLiveDecoder | null = null;
 let liveNoiseGate: WasmLiveNoiseGate | null = null;
 let liveSmoother: WasmLiveSmoother | null = null;
+let twoStageVerifier: WasmTwoStageVerifier | null = null;
 let liveVoicingTracker: WasmLiveVoicingTracker | null = null;
 let liveRingBuffer: Float32Array[] = [];
 let liveMetaRing: Array<{
@@ -205,10 +226,13 @@ let liveHoldRing: Array<{ transientHold: boolean; gateOpen: boolean }> = [];
 let liveSoloStreak = 0;
 let liveLastVoicingKey = '';
 let liveLastVoicing: VoicingData | null = null;
+let twoStageLastUpdate: LiveChordUpdate | null = null;
+let prevRawCqtLinForFlux: Float32Array | null = null;
 let liveNoiseSettings: LiveNoiseGateSettings = { ...DEFAULT_NOISE_GATE_SETTINGS };
 let liveStabilitySettings: LiveStabilitySettings = { ...DEFAULT_LIVE_STABILITY_SETTINGS };
 let liveAgcSettings: LiveInputAgcSettings = { ...DEFAULT_LIVE_INPUT_AGC_SETTINGS };
-let liveVocabMode: LiveVocabModeId = 'standard';
+let liveVocabMode: LiveVocabModeId = 'simple';
+let liveDetectionMode: LiveDetectionModeId = 'two_stage';
 let liveConfig = {
   viterbiLag: DSP_CONTRACT.liveViterbiLagDefault as ViterbiLag,
   tuning: 'eadgbe' as TuningId,
@@ -416,6 +440,10 @@ function resetLiveObjects(): void {
     liveSmoother.free();
     liveSmoother = null;
   }
+  if (twoStageVerifier) {
+    twoStageVerifier.free();
+    twoStageVerifier = null;
+  }
   if (liveVoicingTracker) {
     liveVoicingTracker.free();
     liveVoicingTracker = null;
@@ -426,6 +454,8 @@ function resetLiveObjects(): void {
   liveSoloStreak = 0;
   liveLastVoicingKey = '';
   liveLastVoicing = null;
+  twoStageLastUpdate = null;
+  prevRawCqtLinForFlux = null;
   livePcmQueue.length = 0;
 }
 
@@ -442,7 +472,8 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
   liveAgcSettings = req.inputAgc
     ? { ...req.inputAgc }
     : { ...DEFAULT_LIVE_INPUT_AGC_SETTINGS };
-  liveVocabMode = req.vocabMode ?? 'standard';
+  liveDetectionMode = req.detectionMode ?? 'two_stage';
+  liveVocabMode = req.vocabMode ?? (liveDetectionMode === 'two_stage' ? 'simple' : 'standard');
   const hpfOn = Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled);
 
   streamProc = new WasmStreamProcessor(
@@ -488,6 +519,7 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
   liveSmoother = new WasmLiveSmoother(liveStabilitySettings.preset, liveStabilitySettings.enabled);
   liveSmoother.set_min_confidence(liveNoiseSettings.minChordConfidence);
   liveSmoother.set_vocab_mode(liveVocabMode);
+  twoStageVerifier = new WasmTwoStageVerifier(liveVocabMode);
   liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
 
   // Initialize rolling ring buffer of W zero raw log1p frames + L_a causal metadata FIFO
@@ -519,6 +551,11 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
   if (req.vocabMode) {
     liveVocabMode = req.vocabMode;
   }
+  if (req.detectionMode && req.detectionMode !== liveDetectionMode) {
+    liveDetectionMode = req.detectionMode;
+    twoStageVerifier?.reset();
+    twoStageLastUpdate = null;
+  }
 
   if (liveActive && streamProc) {
     streamProc.set_live_hpf(Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled));
@@ -544,6 +581,9 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
     liveSmoother.set_min_confidence(liveNoiseSettings.minChordConfidence);
     liveSmoother.set_vocab_mode(liveVocabMode);
   }
+  if (liveActive && twoStageVerifier) {
+    twoStageVerifier.set_vocab_mode(liveVocabMode);
+  }
   if (liveActive && lagChanged) {
     if (liveDecoder) liveDecoder.free();
     liveDecoder = buildLiveDecoderForLag(req.viterbiLag);
@@ -554,7 +594,99 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
     liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
     liveLastVoicingKey = '';
     liveLastVoicing = null;
+    if (
+      liveDetectionMode === 'two_stage' &&
+      twoStageLastUpdate?.isLatched &&
+      twoStageLastUpdate.committed &&
+      twoStageLastUpdate.committed.state < NO_CHORD_STATE
+    ) {
+      try {
+        const reSolved = liveVoicingTracker.step(
+          twoStageLastUpdate.committed.state,
+          twoStageLastUpdate.committed.bass
+        ) as VoicingData;
+        liveLastVoicing = reSolved;
+        liveLastVoicingKey = `${twoStageLastUpdate.committed.state}:${twoStageLastUpdate.committed.bass ?? -1}`;
+        twoStageLastUpdate = { ...twoStageLastUpdate, voicing: reSolved };
+        post({ type: 'live_update', update: twoStageLastUpdate });
+      } catch {
+        // Ignore re-solve errors cleanly
+      }
+    }
   }
+}
+
+function handleLiveResetLatch(): void {
+  twoStageVerifier?.reset_latch();
+  liveLastVoicing = null;
+  liveLastVoicingKey = 'N';
+  if (liveActive) {
+    if (liveVoicingTracker) liveVoicingTracker.free();
+    liveVoicingTracker = new WasmLiveVoicingTracker(
+      liveConfig.tuning,
+      liveConfig.capo,
+      liveConfig.profile,
+      null
+    );
+  }
+  const resetUpdate: LiveChordUpdate = {
+    frameIndex: twoStageLastUpdate?.frameIndex ?? 0,
+    timestampSec: twoStageLastUpdate?.timestampSec ?? 0,
+    tentativeState: NO_CHORD_STATE,
+    tentativeBass: null,
+    tentativeSymbol: 'N',
+    tentativeHarte: 'N',
+    tentativeConfidence: 0,
+    top2State: NO_CHORD_STATE,
+    top2Bass: null,
+    top2Symbol: '',
+    top2Confidence: 0,
+    committed: {
+      frameIndex: twoStageLastUpdate?.frameIndex ?? 0,
+      state: NO_CHORD_STATE,
+      bass: null,
+      symbol: 'N',
+      harte: 'N',
+    },
+    voicing: null,
+    tuningCents: twoStageLastUpdate?.tuningCents ?? 0,
+    tuningConfidence: twoStageLastUpdate?.tuningConfidence ?? 0,
+    tuningActive: false,
+    soloLikely: false,
+    gateOpen: twoStageLastUpdate?.gateOpen ?? false,
+    rmsDb: twoStageLastUpdate?.rmsDb ?? -120,
+    agcGainDb: twoStageLastUpdate?.agcGainDb ?? 0,
+    harmonicityScore: twoStageLastUpdate?.harmonicityScore ?? 0,
+    spectralFlatness: twoStageLastUpdate?.spectralFlatness ?? 1,
+    noiseFloorDb: twoStageLastUpdate?.noiseFloorDb ?? -54,
+    gateOpenDb: liveNoiseSettings.openDb,
+    stabilityPreset: liveStabilitySettings.preset,
+    stabilityEnabled: liveStabilitySettings.enabled,
+    vocabMode: liveVocabMode,
+    detectionMode: liveDetectionMode,
+    stageState: 'idle',
+    newlyVerified: false,
+    isLatched: false,
+    verifiedConfidence: 0,
+    chromaAgreement: 0,
+    inChordEnergyRatio: 0,
+    rejectedCount: twoStageLastUpdate?.rejectedCount ?? 0,
+    verifiedCount: twoStageLastUpdate?.verifiedCount ?? 0,
+    windowProgress: 0,
+    polyphonyNeff: 1,
+    transientHoldActive: false,
+    confirmStreak: 0,
+    smoothedMargin: 0,
+    spuriousFlipCount: 0,
+    suppressedFlickerCount: 0,
+    dspMs: 0,
+    inferMs: 0,
+    rtf: 0,
+    queueDepth: 0,
+    emittedAtPerfMs: performance.now(),
+  };
+  twoStageLastUpdate = null;
+  post({ type: 'live_update', update: resetUpdate });
 }
 
 function handleLiveStop(): void {
@@ -572,6 +704,8 @@ async function drainLiveQueue(): Promise<void> {
     const windowBuf = new Float32Array(dsp.windowLen * NUM_CQT_BINS);
     const chordLp = new Float32Array(NUM_CHORD_STATES);
     const bassLp = new Float32Array(NUM_BASS_CLASSES);
+    const probs133Buf = new Float32Array(NUM_CHORD_STATES);
+    const bassProbsBuf = new Float32Array(NUM_BASS_CLASSES);
 
     while (
       liveActive &&
@@ -709,6 +843,152 @@ async function drainLiveQueue(): Promise<void> {
         outputs.quality_logits.dispose();
         outputs.bass_logits.dispose();
         outputs.boundary_prob.dispose();
+
+        if (liveDetectionMode === 'two_stage' && twoStageVerifier) {
+          for (let s = 0; s < NUM_CHORD_STATES; s++) {
+            probs133Buf[s] = Math.exp(chordLp[s]);
+          }
+          for (let b = 0; b < NUM_BASS_CLASSES; b++) {
+            bassProbsBuf[b] = Math.exp(bassLp[b]);
+          }
+
+          let positiveFlux = 0;
+          if (!prevRawCqtLinForFlux) {
+            prevRawCqtLinForFlux = new Float32Array(108);
+            for (let b = 0; b < 108; b++) {
+              prevRawCqtLinForFlux[b] = Math.expm1(Math.max(0, alignedFr.raw_log_cqt[b] ?? 0));
+            }
+          } else {
+            let posDiff = 0;
+            let prevEnergy = 0;
+            for (let b = 0; b < 108; b++) {
+              const curV = Math.expm1(Math.max(0, alignedFr.raw_log_cqt[b] ?? 0));
+              const prevV = prevRawCqtLinForFlux[b];
+              if (curV > prevV) posDiff += curV - prevV;
+              prevEnergy += prevV;
+              prevRawCqtLinForFlux[b] = curV;
+            }
+            positiveFlux = posDiff / (prevEnergy + 0.05);
+          }
+
+          const tsDec = twoStageVerifier.step(
+            probs133Buf,
+            bassProbsBuf,
+            alignedFr.raw_log_cqt,
+            alignedGate.gate_open,
+            alignedGate.rms_db,
+            alignedGate.harmonicity_score,
+            positiveFlux
+          ) as WasmTwoStageDecisionJs;
+          const tInf1 = performance.now();
+          const inferMs = tInf1 - tInf0;
+
+          let top1S = NO_CHORD_STATE;
+          let top1P = 0;
+          let top2S = NO_CHORD_STATE;
+          let top2P = 0;
+          if (alignedGate.gate_open) {
+            for (let s = 0; s < NO_CHORD_STATE; s++) {
+              const p = probs133Buf[s];
+              if (p > top1P) {
+                top2S = top1S;
+                top2P = top1P;
+                top1S = s;
+                top1P = p;
+              } else if (p > top2P) {
+                top2S = s;
+                top2P = p;
+              }
+            }
+          }
+
+          let voicing: VoicingData | null = null;
+          if (tsDec.is_latched && tsDec.latched_state < NO_CHORD_STATE) {
+            const vKey = `${tsDec.latched_state}:${tsDec.latched_bass ?? -1}`;
+            if (tsDec.newly_verified || !liveLastVoicing || vKey !== liveLastVoicingKey) {
+              try {
+                voicing = liveVoicingTracker.step(
+                  tsDec.latched_state,
+                  tsDec.latched_bass
+                ) as VoicingData;
+                liveLastVoicing = voicing;
+                liveLastVoicingKey = vKey;
+              } catch {
+                voicing = liveLastVoicing;
+              }
+            } else {
+              voicing = liveLastVoicing;
+            }
+          } else {
+            liveLastVoicing = null;
+            liveLastVoicingKey = 'N';
+          }
+
+          const latchedHarte = stateBassToHarte(tsDec.latched_state, tsDec.latched_bass);
+          const totalFrameMs = dspPerFrame + inferMs;
+          const rtf = totalFrameMs / dsp.hopMs;
+          const update: LiveChordUpdate = {
+            frameIndex: latestFr.frame_index,
+            timestampSec: alignedFr.timestamp_sec,
+            tentativeState: alignedGate.gate_open ? top1S : NO_CHORD_STATE,
+            tentativeBass: null,
+            tentativeSymbol: alignedGate.gate_open ? stateBassToSymbol(top1S, null) : 'N',
+            tentativeHarte: alignedGate.gate_open ? stateBassToHarte(top1S, null) : 'N',
+            tentativeConfidence: alignedGate.gate_open ? Number(top1P.toFixed(4)) : 0,
+            top2State: alignedGate.gate_open ? top2S : NO_CHORD_STATE,
+            top2Bass: null,
+            top2Symbol: alignedGate.gate_open ? stateBassToSymbol(top2S, null) : '',
+            top2Confidence: alignedGate.gate_open ? Number(top2P.toFixed(4)) : 0,
+            committed: {
+              frameIndex: alignedFr.frame_index,
+              state: tsDec.latched_state,
+              bass: tsDec.latched_bass ?? null,
+              symbol: tsDec.latched_symbol,
+              harte: latchedHarte,
+            },
+            voicing,
+            tuningCents: latestFr.tuning_cents,
+            tuningConfidence: latestFr.tuning_confidence,
+            tuningActive: latestFr.tuning_confidence > 0.55,
+            soloLikely: alignedGate.gate_open && alignedSide.solo_likely,
+            gateOpen: alignedGate.gate_open,
+            rmsDb: Number(alignedGate.rms_db.toFixed(1)),
+            agcGainDb: Number((alignedFr.agc_gain_db ?? 0).toFixed(2)),
+            harmonicityScore: Number(alignedGate.harmonicity_score.toFixed(2)),
+            spectralFlatness: Number(alignedGate.spectral_flatness.toFixed(3)),
+            noiseFloorDb: Number(alignedGate.noise_floor_db.toFixed(1)),
+            gateOpenDb: Number(alignedGate.open_db.toFixed(1)),
+            stabilityPreset: liveStabilitySettings.preset,
+            stabilityEnabled: liveStabilitySettings.enabled,
+            vocabMode: liveVocabMode,
+            detectionMode: 'two_stage',
+            stageState: tsDec.stage_state,
+            newlyVerified: tsDec.newly_verified,
+            isLatched: tsDec.is_latched,
+            verifiedConfidence: Number(tsDec.verified_confidence.toFixed(4)),
+            chromaAgreement: Number(tsDec.chroma_agreement.toFixed(4)),
+            inChordEnergyRatio: Number(tsDec.in_chord_energy_ratio.toFixed(4)),
+            rejectedCount: tsDec.rejected_count,
+            verifiedCount: tsDec.verified_count,
+            windowProgress: Number(tsDec.window_progress.toFixed(3)),
+            lastRejectReason: tsDec.last_reject_reason,
+            polyphonyNeff: Number(alignedSide.n_eff.toFixed(2)),
+            transientHoldActive: tsDec.stage_state === 'analyzing',
+            confirmStreak: 0,
+            smoothedMargin: 0,
+            spuriousFlipCount: 0,
+            suppressedFlickerCount: tsDec.rejected_count,
+            dspMs: Number(dspPerFrame.toFixed(3)),
+            inferMs: Number(inferMs.toFixed(3)),
+            rtf: Number(rtf.toFixed(4)),
+            queueDepth: qDepth,
+            emittedAtPerfMs: performance.now(),
+          };
+
+          twoStageLastUpdate = update;
+          post({ type: 'live_update', update });
+          continue;
+        }
 
         // Lapis 1 (Weighted EMA) + Lapis 3 (Strum Transient Hold) -> Lapis 2 (Boundary-coupled Sticky LiveDecoder)
         const preDec: WasmPreDecodeOutputJs | null = liveSmoother
@@ -853,6 +1133,7 @@ async function drainLiveQueue(): Promise<void> {
           stabilityPreset: liveStabilitySettings.preset,
           stabilityEnabled: liveStabilitySettings.enabled,
           vocabMode: liveVocabMode,
+          detectionMode: 'streaming',
           polyphonyNeff: Number(alignedSide.n_eff.toFixed(2)),
           transientHoldActive: transientHold,
           confirmStreak: postDec?.confirm_streak ?? 0,
@@ -1695,6 +1976,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       case 'live_stop':
         handleLiveStop();
+        break;
+      case 'live_reset_latch':
+        handleLiveResetLatch();
         break;
       case 'studio_analyze':
         await handleStudioAnalyze(req);

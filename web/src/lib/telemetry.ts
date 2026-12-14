@@ -6,10 +6,12 @@
 
 import type {
   LiveChordUpdate,
+  LiveDetectionModeId,
   LiveDiagnostic4WayReport,
   LiveStabilityPresetId,
   LiveVocabModeId,
   LoadedModelStatus,
+  TwoStageStateId,
   ViterbiLag,
 } from '../types/fretcraft';
 
@@ -51,6 +53,12 @@ export interface FretCraftTelemetrySample {
   stability_preset: LiveStabilityPresetId;
   stability_enabled: boolean;
   vocab_mode: LiveVocabModeId;
+  detection_mode: LiveDetectionModeId;
+  stage_state: TwoStageStateId;
+  verified_confidence: number;
+  chroma_agreement: number;
+  rejected_count: number;
+  last_reject_reason?: string;
   polyphony_neff: number;
   solo_likely: boolean;
   transient_hold_active: boolean;
@@ -88,6 +96,11 @@ export interface FretCraftTelemetryState {
     stability_preset: LiveStabilityPresetId;
     stability_enabled: boolean;
     vocab_mode: LiveVocabModeId;
+    detection_mode: LiveDetectionModeId;
+    stage_state: TwoStageStateId;
+    verified_confidence: number;
+    chroma_agreement: number;
+    rejected_count: number;
     polyphony_neff: number;
     solo_likely: boolean;
     transient_hold_active: boolean;
@@ -153,7 +166,12 @@ export function initTelemetryHook(): FretCraftTelemetryState {
         noise_floor_db: -54,
         stability_preset: 'balanced',
         stability_enabled: true,
-        vocab_mode: 'standard',
+        vocab_mode: 'simple',
+        detection_mode: 'two_stage',
+        stage_state: 'idle',
+        verified_confidence: 0,
+        chroma_agreement: 0,
+        rejected_count: 0,
         polyphony_neff: 1,
         solo_likely: false,
         transient_hold_active: false,
@@ -287,6 +305,11 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
   t.latest.stability_preset = update.stabilityPreset;
   t.latest.stability_enabled = update.stabilityEnabled;
   t.latest.vocab_mode = update.vocabMode;
+  t.latest.detection_mode = update.detectionMode;
+  t.latest.stage_state = update.stageState ?? 'idle';
+  t.latest.verified_confidence = update.verifiedConfidence ?? 0;
+  t.latest.chroma_agreement = update.chromaAgreement ?? 0;
+  t.latest.rejected_count = update.rejectedCount ?? 0;
   t.latest.polyphony_neff = update.polyphonyNeff;
   t.latest.solo_likely = update.soloLikely;
   t.latest.transient_hold_active = update.transientHoldActive;
@@ -316,6 +339,12 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
     stability_preset: update.stabilityPreset,
     stability_enabled: update.stabilityEnabled,
     vocab_mode: update.vocabMode,
+    detection_mode: update.detectionMode,
+    stage_state: update.stageState ?? 'idle',
+    verified_confidence: update.verifiedConfidence ?? 0,
+    chroma_agreement: update.chromaAgreement ?? 0,
+    rejected_count: update.rejectedCount ?? 0,
+    last_reject_reason: update.lastRejectReason,
     polyphony_neff: update.polyphonyNeff,
     solo_likely: update.soloLikely,
     transient_hold_active: update.transientHoldActive,

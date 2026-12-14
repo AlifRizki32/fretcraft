@@ -263,7 +263,11 @@ pub const fn pitch_class_octave_to_cqt_bin(pitch_class: u8, octave: usize) -> us
 
 /// Pools `[bin - 1, bin, bin + 1]` (`±50¢` quarter-tone tolerance) safely within `0..end_bin`.
 #[inline]
-fn pool_quarter_tone_peak(spectrum: &[f32; NUM_CQT_BINS], center_bin: usize, end_bin: usize) -> f32 {
+fn pool_quarter_tone_peak(
+    spectrum: &[f32; NUM_CQT_BINS],
+    center_bin: usize,
+    end_bin: usize,
+) -> f32 {
     if center_bin >= end_bin {
         return 0.0;
     }
@@ -451,19 +455,23 @@ pub fn evaluate_live_side_channel(
     let (lin_1x, _) = decode_unscaled_linear_cqt(raw_log_cqt_1x, 0.0);
     let mut semi_amp = [0.0_f64; NEFF_SEMIS];
     let mut max_semi = 0.0_f64;
-    for s in 0..NEFF_SEMIS {
+    for (s, amp_slot) in semi_amp.iter_mut().enumerate().take(NEFF_SEMIS) {
         let cb = s * 2;
         let lo = cb.saturating_sub(1);
         let hi = (cb + 1).min(NEFF_BINS - 1);
         let mut best_pk = 0.0_f64;
         for b in lo..=hi {
             let prev = if b > 0 { lin_1x[b - 1] } else { 0.0 };
-            let next = if b + 1 < NUM_CQT_BINS { lin_1x[b + 1] } else { 0.0 };
+            let next = if b + 1 < NUM_CQT_BINS {
+                lin_1x[b + 1]
+            } else {
+                0.0
+            };
             if lin_1x[b] >= prev && lin_1x[b] >= next && lin_1x[b] > best_pk {
                 best_pk = lin_1x[b];
             }
         }
-        semi_amp[s] = best_pk;
+        *amp_slot = best_pk;
         if best_pk > max_semi {
             max_semi = best_pk;
         }
@@ -488,8 +496,8 @@ pub fn evaluate_live_side_channel(
     let mut chroma = [0.0_f64; 12];
     let mut chroma_sum = 0.0_f64;
     let floor_amp = 0.14 * max_semi;
-    for s in 0..NEFF_SEMIS {
-        let a = if semi_amp[s] >= floor_amp { semi_amp[s] } else { 0.0 };
+    for (s, &amp_val) in semi_amp.iter().enumerate().take(NEFF_SEMIS) {
+        let a = if amp_val >= floor_amp { amp_val } else { 0.0 };
         let pc = (s + 2) % 12; // bin 0 = D2 -> s=0 is D2 (pc=2)
         let e = a * a;
         if e > chroma[pc] {
@@ -796,7 +804,14 @@ impl LivePreAgc {
     }
 
     #[inline]
-    fn step_subblock_gain_db(&mut self, blk: &[f32], sr: f64, freeze_thr_db: f32, min_g: f32, max_g: f32) -> (f32, f32) {
+    fn step_subblock_gain_db(
+        &mut self,
+        blk: &[f32],
+        sr: f64,
+        freeze_thr_db: f32,
+        min_g: f32,
+        max_g: f32,
+    ) -> (f32, f32) {
         let dt = blk.len() as f64 / sr;
         let mut sum_sq = 0.0_f64;
         for &s in blk {
@@ -866,7 +881,8 @@ impl LivePreAgc {
         let sr = f64::from(TARGET_SAMPLE_RATE);
         let freeze_thr_db = (self.config.noise_floor_db + 7.5).max(-50.0);
         let min_g = self.config.min_gain_db.min(0.0);
-        let max_g = (self.config.max_boost_db + self.config.manual_boost_db.max(0.0)).clamp(0.0, 30.0);
+        let max_g =
+            (self.config.max_boost_db + self.config.manual_boost_db.max(0.0)).clamp(0.0, 30.0);
 
         let mut hop_gains = Vec::with_capacity(n_hops.max(1));
         let mut hop_acc = 0.0_f64;
@@ -876,7 +892,9 @@ impl LivePreAgc {
 
         while offset < unboosted_22k.len() {
             let rem_hop = hop - samples_in_hop;
-            let step = Self::SUBBLOCK_LEN.min(rem_hop).min(unboosted_22k.len() - offset);
+            let step = Self::SUBBLOCK_LEN
+                .min(rem_hop)
+                .min(unboosted_22k.len() - offset);
             let blk = &unboosted_22k[offset..offset + step];
             let (_, next_g) = self.step_subblock_gain_db(blk, sr, freeze_thr_db, min_g, max_g);
             hop_acc += f64::from(next_g);
@@ -915,7 +933,8 @@ impl LivePreAgc {
 
         let freeze_thr_db = (self.config.noise_floor_db + 7.5).max(-50.0);
         let min_g = self.config.min_gain_db.min(0.0);
-        let max_g = (self.config.max_boost_db + self.config.manual_boost_db.max(0.0)).clamp(0.0, 30.0);
+        let max_g =
+            (self.config.max_boost_db + self.config.manual_boost_db.max(0.0)).clamp(0.0, 30.0);
 
         let mut offset = 0;
         while offset < unboosted_22k.len() {
@@ -1117,8 +1136,8 @@ impl LiveNoiseGate {
             sum_vert_med += p_vert;
 
             let tf = self.hpr_filled;
-            for t in 0..tf {
-                temp_win[t] = self.hpr_ring[t][b];
+            for (t, tw_slot) in temp_win.iter_mut().enumerate().take(tf) {
+                *tw_slot = self.hpr_ring[t][b];
             }
             temp_win[..tf].sort_by(|a, b| a.total_cmp(b));
             let h_temp = f64::from(temp_win[tf / 2]);
@@ -1508,9 +1527,7 @@ mod tests {
 
         // 1. Ambient room noise at -50 dBFS (< freeze_thr = -46 dBFS) must NOT be boosted
         let mut rng = 42_u32;
-        let mut ambient: Vec<f32> = (0..(sr as usize))
-            .map(|_| lcg_next(&mut rng))
-            .collect();
+        let mut ambient: Vec<f32> = (0..(sr as usize)).map(|_| lcg_next(&mut rng)).collect();
         scale_to_dbfs(&mut ambient, -50.0);
         let (amb_out, amb_gain_db) = agc.process_cqt_branch(&ambient);
         let amb_out_rms = compute_rms_db(&amb_out);
@@ -1552,7 +1569,10 @@ mod tests {
         let gtr_frames = cqt.compute_batch_log1p(&boosted);
         let open_cnt = gtr_frames
             .iter()
-            .filter(|fr| gate.process_frame_with_agc(-38.0, fr, mean_gain_db).gate_open)
+            .filter(|fr| {
+                gate.process_frame_with_agc(-38.0, fr, mean_gain_db)
+                    .gate_open
+            })
             .count();
         assert!(
             open_cnt as f32 / gtr_frames.len() as f32 >= 0.90,
@@ -1633,14 +1653,21 @@ mod tests {
                 assert!(!solo_flag, "Must wait > 6 hops before flagging solo_likely");
             }
         }
-        assert!(solo_flag, "Sustained single-note melody > 6 hops must set solo_likely");
+        assert!(
+            solo_flag,
+            "Sustained single-note melody > 6 hops must set solo_likely"
+        );
 
         let mut e5_log = [0.001_f32; NUM_CQT_BINS];
-        e5_log[4] = 1.4_f32.ln_1p();  // E2
+        e5_log[4] = 1.4_f32.ln_1p(); // E2
         e5_log[18] = 1.3_f32.ln_1p(); // B2
         e5_log[28] = 1.1_f32.ln_1p(); // E3
         let sc_e5 = evaluate_live_side_channel(&e5_log, true, 0);
-        assert!(sc_e5.n_eff >= 1.85, "E5 power chord must have N_eff >= 1.85, got {}", sc_e5.n_eff);
+        assert!(
+            sc_e5.n_eff >= 1.85,
+            "E5 power chord must have N_eff >= 1.85, got {}",
+            sc_e5.n_eff
+        );
 
         // Leaky hysteresis: from solo_streak=12, 1 polyphonic transition hop stays solo_likely (8 > 6),
         // and 2 consecutive polyphonic hops clear solo_likely (4 <= 6).
@@ -1693,6 +1720,9 @@ mod tests {
             e5_streak = sc.solo_streak;
             e5_solo = e5_solo || sc.solo_likely;
         }
-        assert!(!e5_solo, "Karplus-Strong E5 power chord must NOT trigger solo_likely");
+        assert!(
+            !e5_solo,
+            "Karplus-Strong E5 power chord must NOT trigger solo_likely"
+        );
     }
 }

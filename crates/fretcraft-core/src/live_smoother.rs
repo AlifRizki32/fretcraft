@@ -506,7 +506,12 @@ impl LiveChordSmoother {
         (root_mass, best_state_per_root)
     }
 
-    fn commit_display_switch(&mut self, next_state: usize, next_bass: Option<u8>, is_same_root_refinement: bool) {
+    fn commit_display_switch(
+        &mut self,
+        next_state: usize,
+        next_bass: Option<u8>,
+        is_same_root_refinement: bool,
+    ) {
         if !is_same_root_refinement
             && self.displayed_state != NO_CHORD_STATE
             && next_state != self.displayed_state
@@ -550,17 +555,17 @@ impl LiveChordSmoother {
         } else {
             NO_CHORD_STATE
         };
-        let eff_raw_bass = if self.vocab_mode == LiveVocabMode::Simple || clamped_raw == NO_CHORD_STATE
-        {
-            None
-        } else {
-            let cand_r = (clamped_raw / NUM_QUALITIES) as u8;
-            if raw_bass == Some(cand_r) {
+        let eff_raw_bass =
+            if self.vocab_mode == LiveVocabMode::Simple || clamped_raw == NO_CHORD_STATE {
                 None
             } else {
-                raw_bass
-            }
-        };
+                let cand_r = (clamped_raw / NUM_QUALITIES) as u8;
+                if raw_bass == Some(cand_r) {
+                    None
+                } else {
+                    raw_bass
+                }
+            };
 
         let (root_mass, _) = self.compute_root_family_masses();
         let min_conf_thr = self.config.min_confirm_conf.clamp(0.0, 0.95);
@@ -635,7 +640,8 @@ impl LiveChordSmoother {
                 self.candidate_root = None;
                 self.confirm_streak = 0;
             }
-        } else if transient_hold_active && gate_open && !continuing_candidate && !decisive_new_chord {
+        } else if transient_hold_active && gate_open && !continuing_candidate && !decisive_new_chord
+        {
             // 2. Strum-attack transient hold: shield active label while 6 strings sweep in.
             self.current_display_run_len += 1;
             if clamped_raw != self.displayed_state {
@@ -647,7 +653,10 @@ impl LiveChordSmoother {
         } else if clamped_raw == self.displayed_state {
             // 3. Same active chord confirmed — debounce bass-head changes with `confirm_k >= 2`.
             self.current_display_run_len += 1;
-            if clamped_raw != NO_CHORD_STATE && bass_changed && self.bass_confirm_streak >= req_bass_k {
+            if clamped_raw != NO_CHORD_STATE
+                && bass_changed
+                && self.bass_confirm_streak >= req_bass_k
+            {
                 self.displayed_bass = eff_raw_bass;
                 self.candidate_bass = None;
                 self.bass_confirm_streak = 0;
@@ -691,11 +700,13 @@ impl LiveChordSmoother {
                     self.confirm_streak = 1;
                 }
                 if self.confirm_streak >= req_q_k {
-                    let confirmed_bass = if eff_raw_bass.is_none() || self.bass_confirm_streak >= req_bass_k {
-                        eff_raw_bass
-                    } else {
-                        self.displayed_bass.filter(|&b| b != (clamped_raw / NUM_QUALITIES) as u8)
-                    };
+                    let confirmed_bass =
+                        if eff_raw_bass.is_none() || self.bass_confirm_streak >= req_bass_k {
+                            eff_raw_bass
+                        } else {
+                            self.displayed_bass
+                                .filter(|&b| b != (clamped_raw / NUM_QUALITIES) as u8)
+                        };
                     self.commit_display_switch(clamped_raw, confirmed_bass, true);
                 } else {
                     self.suppressed_flicker_count += 1;
@@ -759,13 +770,12 @@ impl LiveChordSmoother {
                         // Trust the hierarchical Viterbi quality decision directly (no extension hijack)
                         // and enforce `confirm_k >= 2` on slash bass during Root switches too (`RFC-0009`).
                         let target_s = clamped_raw;
-                        let confirmed_bass = if eff_raw_bass.is_some()
-                            && self.bass_confirm_streak >= req_bass_k
-                        {
-                            eff_raw_bass
-                        } else {
-                            None
-                        };
+                        let confirmed_bass =
+                            if eff_raw_bass.is_some() && self.bass_confirm_streak >= req_bass_k {
+                                eff_raw_bass
+                            } else {
+                                None
+                            };
                         self.commit_display_switch(target_s, confirmed_bass, false);
                     } else {
                         self.suppressed_flicker_count += 1;
@@ -1180,11 +1190,25 @@ mod tests {
         ));
         let em_df = make_prob_emission(&[(d_maj, 0.88)], 6, 0.8);
         let _ = sm_resp.pre_decode(
-            &em_df.chord_log_probs, em_df.boundary_prob, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+            &em_df.chord_log_probs,
+            em_df.boundary_prob,
+            &cqt,
+            -20.0,
+            2.5,
+            0.25,
+            true,
+            -44.0,
         );
         let r0 = sm_resp.post_decode(d_maj, Some(6), 0, true, false);
         let _ = sm_resp.pre_decode(
-            &em_df.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+            &em_df.chord_log_probs,
+            0.05,
+            &cqt,
+            -20.0,
+            2.5,
+            0.25,
+            true,
+            -44.0,
         );
         let r1 = sm_resp.post_decode(d_maj, Some(6), 1, true, false);
         assert_eq!(
@@ -1204,29 +1228,67 @@ mod tests {
         let em_c = make_prob_emission(&[(c_maj, 0.88)], 0, 0.1);
         for f in 0..3 {
             let _ = sm_bal.pre_decode(
-                &em_c.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+                &em_c.chord_log_probs,
+                0.05,
+                &cqt,
+                -20.0,
+                2.5,
+                0.25,
+                true,
+                -44.0,
             );
             let _ = sm_bal.post_decode(c_maj, None, f, true, false);
         }
         let em_d = make_prob_emission(&[(d_maj, 0.88)], 2, 0.7);
         let _ = sm_bal.pre_decode(
-            &em_d.chord_log_probs, 0.7, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+            &em_d.chord_log_probs,
+            0.7,
+            &cqt,
+            -20.0,
+            2.5,
+            0.25,
+            true,
+            -44.0,
         );
         let _ = sm_bal.post_decode(d_maj, Some(7), 3, true, false); // hop 1 glitch D/G
         let _ = sm_bal.pre_decode(
-            &em_d.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+            &em_d.chord_log_probs,
+            0.05,
+            &cqt,
+            -20.0,
+            2.5,
+            0.25,
+            true,
+            -44.0,
         );
         let b1 = sm_bal.post_decode(d_maj, None, 4, true, false); // hop 2 settles D
-        assert_eq!(b1.symbol, "D", "Transient slash on hop 1 must NOT leak into committed D");
+        assert_eq!(
+            b1.symbol, "D",
+            "Transient slash on hop 1 must NOT leak into committed D"
+        );
 
         // Sustained 2-hop D/F# on Balanced commits D/F#
         let _ = sm_bal.pre_decode(
-            &em_df.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+            &em_df.chord_log_probs,
+            0.05,
+            &cqt,
+            -20.0,
+            2.5,
+            0.25,
+            true,
+            -44.0,
         );
         let b2 = sm_bal.post_decode(d_maj, Some(6), 5, true, false);
         assert_eq!(b2.symbol, "D");
         let _ = sm_bal.pre_decode(
-            &em_df.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+            &em_df.chord_log_probs,
+            0.05,
+            &cqt,
+            -20.0,
+            2.5,
+            0.25,
+            true,
+            -44.0,
         );
         let b3 = sm_bal.post_decode(d_maj, Some(6), 6, true, false);
         assert_eq!(b3.symbol, "D/F#");
@@ -1244,7 +1306,14 @@ mod tests {
         let em_d5 = make_prob_emission(&[(d_5, 0.88)], 2, 0.15);
         for f in 0..4 {
             let _ = sm.pre_decode(
-                &em_d5.chord_log_probs, 0.08, &cqt, -19.0, 2.5, 0.25, true, -44.0,
+                &em_d5.chord_log_probs,
+                0.08,
+                &cqt,
+                -19.0,
+                2.5,
+                0.25,
+                true,
+                -44.0,
             );
             let _ = sm.post_decode(d_5, None, f, true, false);
         }
@@ -1253,7 +1322,14 @@ mod tests {
         let em_n = make_prob_emission(&[(NO_CHORD_STATE, 0.85)], 12, 0.10);
         for f in 4..14 {
             let _ = sm.pre_decode(
-                &em_n.chord_log_probs, 0.10, &cqt, -20.0, 2.0, 0.30, true, -44.0,
+                &em_n.chord_log_probs,
+                0.10,
+                &cqt,
+                -20.0,
+                2.0,
+                0.30,
+                true,
+                -44.0,
             );
             let dec = sm.post_decode(NO_CHORD_STATE, None, f, true, false);
             assert_eq!(
@@ -1264,7 +1340,14 @@ mod tests {
 
         // True silence closes gate -> drops cleanly to N in 1 hop
         let _ = sm.pre_decode(
-            &em_n.chord_log_probs, 0.85, &cqt, -58.0, 0.4, 0.78, false, -44.0,
+            &em_n.chord_log_probs,
+            0.85,
+            &cqt,
+            -58.0,
+            0.4,
+            0.78,
+            false,
+            -44.0,
         );
         let dropped = sm.post_decode(NO_CHORD_STATE, None, 14, false, false);
         assert_eq!(dropped.symbol, "N");

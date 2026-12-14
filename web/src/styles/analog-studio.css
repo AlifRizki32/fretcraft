@@ -617,13 +617,13 @@ summary:focus-visible {
   background-color: var(--surface-inset);
   background-image: linear-gradient(45deg, transparent 50%, var(--brass-muted) 50%),
     linear-gradient(135deg, var(--brass-muted) 50%, transparent 50%);
-  background-position: calc(100% - 14px) 52%, calc(100% - 9px) 52%;
+  background-position: calc(100% - 11px) 52%, calc(100% - 6px) 52%;
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
-  padding: 9px 28px 9px 12px;
-  font-size: 0.8rem;
+  padding: 8px 22px 8px 10px;
+  font-size: 0.79rem;
   font-weight: 600;
   color: var(--ivory);
   cursor: pointer;
@@ -823,10 +823,26 @@ summary:focus-visible {
     0 24px 50px -16px rgba(0, 0, 0, 0.72),
     inset 0 1px 0 rgba(255, 238, 204, 0.06);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 10px;
   max-width: 100%;
   contain: layout style;
+}
+
+.vinyl-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 22px;
+}
+
+.vinyl-stage.analyzing .vinyl-platter-ring {
+  opacity: 1;
+  box-shadow: 0 0 22px rgba(224, 191, 120, 0.36);
 }
 
 .vinyl-stage {
@@ -1366,8 +1382,25 @@ summary:focus-visible {
 
 .controls-grid-3 {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(185px, 1.6fr) minmax(105px, 1fr) minmax(105px, 1fr);
   gap: 10px;
+}
+
+.mode-switch-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.mode-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .controls-grid-2 {
@@ -1835,10 +1868,12 @@ summary:focus-visible {
 
   .seg-group {
     width: 100%;
+    flex-wrap: wrap;
+    max-width: 100%;
   }
 
   .seg-btn {
-    flex: 1;
+    flex: 1 1 auto;
     min-height: 38px;
     text-align: center;
   }

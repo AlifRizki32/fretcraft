@@ -18,8 +18,13 @@ pub mod noise_gate;
 pub mod resample;
 pub mod stream;
 pub mod tuning;
+pub mod two_stage;
 pub mod viterbi;
 pub mod voicing;
+
+pub use two_stage::{
+    extract_cqt_chroma_12, TwoStageChordVerifier, TwoStageConfig, TwoStageDecision, TwoStageState,
+};
 
 use thiserror::Error;
 

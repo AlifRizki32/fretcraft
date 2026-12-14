@@ -121,6 +121,10 @@ export type LiveStabilityPresetId = 'responsive' | 'balanced' | 'ultra_stable';
 
 export type LiveVocabModeId = 'simple' | 'standard' | 'pro';
 
+export type LiveDetectionModeId = 'two_stage' | 'streaming';
+
+export type TwoStageStateId = 'idle' | 'analyzing' | 'verified' | 'rejected_uncertain';
+
 export interface LiveStabilitySettings {
   preset: LiveStabilityPresetId;
   enabled: boolean;
@@ -238,6 +242,17 @@ export interface LiveChordUpdate {
   stabilityPreset: LiveStabilityPresetId;
   stabilityEnabled: boolean;
   vocabMode: LiveVocabModeId;
+  detectionMode: LiveDetectionModeId;
+  stageState?: TwoStageStateId;
+  newlyVerified?: boolean;
+  isLatched?: boolean;
+  verifiedConfidence?: number;
+  chromaAgreement?: number;
+  inChordEnergyRatio?: number;
+  rejectedCount?: number;
+  verifiedCount?: number;
+  windowProgress?: number;
+  lastRejectReason?: string;
   polyphonyNeff: number;
   transientHoldActive: boolean;
   confirmStreak: number;
@@ -346,6 +361,7 @@ export type WorkerRequest =
       stability: LiveStabilitySettings;
       inputAgc?: LiveInputAgcSettings;
       vocabMode?: LiveVocabModeId;
+      detectionMode?: LiveDetectionModeId;
     }
   | {
       type: 'live_config';
@@ -357,6 +373,10 @@ export type WorkerRequest =
       stability: LiveStabilitySettings;
       inputAgc?: LiveInputAgcSettings;
       vocabMode?: LiveVocabModeId;
+      detectionMode?: LiveDetectionModeId;
+    }
+  | {
+      type: 'live_reset_latch';
     }
   | {
       type: 'live_diagnose_pcm';

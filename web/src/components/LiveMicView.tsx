@@ -7,6 +7,11 @@ import {
 } from '../lib/chordMath';
 import { analyzeChordComposition } from '../lib/chordTheory';
 import {
+  formatConfidenceAndAltDisplay,
+  pushDeduplicatedHistory,
+  type RecentChordEntry,
+} from '../lib/liveHistory';
+import {
   applyLiveStabilityPreset,
   DEFAULT_LIVE_STABILITY_SETTINGS,
 } from '../lib/liveStabilityPresets';
@@ -18,6 +23,7 @@ import {
 import { recordAudioChunkLevel, recordDomChordPaint } from '../lib/telemetry';
 import type {
   LiveChordUpdate,
+  LiveDetectionModeId,
   LiveInputAgcSettings,
   LiveNoiseGateSettings,
   LiveStabilityPresetId,
@@ -51,6 +57,7 @@ interface LiveMicViewProps {
     stability: LiveStabilitySettings;
     inputAgc: LiveInputAgcSettings;
     vocabMode: LiveVocabModeId;
+    detectionMode: LiveDetectionModeId;
   }) => void;
   onUpdateLiveConfig: (params: {
     viterbiLag: ViterbiLag;
@@ -61,11 +68,13 @@ interface LiveMicViewProps {
     stability: LiveStabilitySettings;
     inputAgc: LiveInputAgcSettings;
     vocabMode: LiveVocabModeId;
+    detectionMode: LiveDetectionModeId;
   }) => void;
   onPushPcm: (samples: Float32Array) => void;
   onCalibrateStart: () => void;
   onCalibrateFinish: () => void;
   onStopLive: () => void;
+  onResetLatch: () => void;
 }
 
 export const LiveMicView: React.FC<LiveMicViewProps> = ({
@@ -80,6 +89,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   onCalibrateStart,
   onCalibrateFinish,
   onStopLive,
+  onResetLatch,
 }) => {
   const { locale, t } = useI18n();
   const [micActive, setMicActive] = useState(false);
@@ -96,12 +106,16 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const [inputAgc, setInputAgc] = useState<LiveInputAgcSettings>(() => ({
     ...DEFAULT_LIVE_INPUT_AGC_SETTINGS,
   }));
-  const [vocabMode, setVocabMode] = useState<LiveVocabModeId>('standard');
+  const [detectionMode, setDetectionMode] = useState<LiveDetectionModeId>('two_stage');
+  const [vocabMode, setVocabMode] = useState<LiveVocabModeId>('simple');
   const [calibrating, setCalibrating] = useState(false);
   const [vuState, setVuState] = useState({ dbfs: -120, clipped: false });
-  const [recentChords, setRecentChords] = useState<Array<{ symbol: string; harte: string }>>([]);
+  const [recentChords, setRecentChords] = useState<RecentChordEntry[]>([]);
+  const [selectedHistoryIdx, setSelectedHistoryIdx] = useState<number | null>(null);
   const [osApoSuspected, setOsApoSuspected] = useState(false);
   const [osApoDismissed, setOsApoDismissed] = useState(false);
+  const lastVerifiedCountRef = useRef<number>(0);
+  const lastResetPerfRef = useRef<number>(0);
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -176,6 +190,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         stability,
         inputAgc,
         vocabMode,
+        detectionMode,
       });
     }
   }, [
@@ -188,6 +203,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     stability,
     inputAgc,
     vocabMode,
+    detectionMode,
     onUpdateLiveConfig,
   ]);
 
@@ -215,6 +231,9 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     setMicError(null);
     lastVuRenderMsRef.current = 0;
     setRecentChords([]);
+    setSelectedHistoryIdx(null);
+    lastVerifiedCountRef.current = 0;
+    lastResetPerfRef.current = 0;
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -265,6 +284,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         stability,
         inputAgc,
         vocabMode,
+        detectionMode,
       });
 
       worklet.port.onmessage = (ev: MessageEvent) => {
@@ -355,34 +375,177 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   }, [micActive, tentativeSymbol, viterbiLag]);
 
   useEffect(() => {
-    if (micActive && committedSymbol !== '—') {
-      recordDomChordPaint('committed', committedSymbol, viterbiLag);
-      if (committedSymbol !== 'N') {
-        setRecentChords((prev) => {
-          const last = prev[prev.length - 1];
-          if (last && last.symbol === committedSymbol) return prev;
-          return [...prev.slice(-3), { symbol: committedSymbol, harte: committedHarte }];
-        });
+    if (!micActive || committedSymbol === '—') return;
+    recordDomChordPaint('committed', committedSymbol, viterbiLag);
+    if (committedSymbol === 'N') return;
+
+    const isTwoStageUpdate = detectionMode === 'two_stage';
+    if (isTwoStageUpdate) {
+      if (!latestUpdate || latestUpdate.emittedAtPerfMs < lastResetPerfRef.current) {
+        return;
       }
+      const vCnt = latestUpdate.verifiedCount ?? 0;
+      const shouldPush = vCnt > lastVerifiedCountRef.current && Boolean(latestUpdate.isLatched);
+      if (!shouldPush) {
+        // Refresh voicing/metadata on active tile if tuning/capo re-solved while latched
+        if (latestUpdate.isLatched && latestUpdate.voicing) {
+          setRecentChords((prev) => {
+            const last = prev[prev.length - 1];
+            if (!last || last.symbol !== committedSymbol) return prev;
+            const next = [...prev];
+            next[next.length - 1] = { ...last, voicing: latestUpdate.voicing };
+            return next;
+          });
+        }
+        return;
+      }
+      lastVerifiedCountRef.current = vCnt;
     }
-  }, [micActive, committedSymbol, committedHarte, viterbiLag]);
+
+    setSelectedHistoryIdx(null);
+    setRecentChords((prev) => {
+      const res = pushDeduplicatedHistory(
+        prev,
+        {
+          symbol: committedSymbol,
+          harte: committedHarte,
+          state: activeState,
+          bass: activeBass,
+          voicing: latestUpdate?.voicing ?? null,
+          verifiedConfidence: latestUpdate?.verifiedConfidence,
+          chromaAgreement: latestUpdate?.chromaAgreement,
+        },
+        4
+      );
+      return res.next;
+    });
+  }, [
+    micActive,
+    detectionMode,
+    committedSymbol,
+    committedHarte,
+    activeState,
+    activeBass,
+    viterbiLag,
+    latestUpdate?.newlyVerified,
+    latestUpdate?.verifiedCount,
+    latestUpdate?.isLatched,
+    latestUpdate?.voicing,
+    latestUpdate?.verifiedConfidence,
+    latestUpdate?.chromaAgreement,
+  ]);
+
+  const selectedEntry =
+    selectedHistoryIdx !== null ? (recentChords[selectedHistoryIdx] ?? null) : null;
+  const isTwoStage = detectionMode === 'two_stage';
+  const displayedSymbol = selectedEntry
+    ? selectedEntry.symbol
+    : isTwoStage
+      ? latestUpdate?.isLatched
+        ? (latestUpdate.committed?.symbol ?? '—')
+        : micActive
+          ? 'N'
+          : '—'
+      : committedSymbol;
+  const displayedHarte = selectedEntry
+    ? selectedEntry.harte
+    : isTwoStage
+      ? latestUpdate?.isLatched
+        ? (latestUpdate.committed?.harte ?? 'N')
+        : 'N'
+      : committedHarte;
+  const displayedState = selectedEntry
+    ? selectedEntry.state
+    : isTwoStage
+      ? latestUpdate?.isLatched
+        ? activeState
+        : null
+      : activeState;
+  const displayedBass = selectedEntry
+    ? selectedEntry.bass
+    : isTwoStage
+      ? latestUpdate?.isLatched
+        ? activeBass
+        : null
+      : activeBass;
+  const displayedVoicing = selectedEntry
+    ? selectedEntry.voicing
+    : isTwoStage
+      ? latestUpdate?.isLatched
+        ? (latestUpdate.voicing ?? null)
+        : null
+      : (latestUpdate?.voicing ?? null);
 
   const dialSubtitle = useMemo(() => {
-    if (!micActive) return t('live.waitingSignal');
-    if (committedSymbol === 'N' || committedSymbol === '—') return t('live.noChord');
+    if (!micActive && !selectedEntry && !(isTwoStage && latestUpdate?.isLatched)) {
+      return t('live.waitingSignal');
+    }
+    if (displayedSymbol === 'N' || displayedSymbol === '—') return t('live.noChord');
     const comp = analyzeChordComposition(
-      committedHarte !== 'N' ? committedHarte : committedSymbol,
-      activeState,
-      activeBass
+      displayedHarte !== 'N' ? displayedHarte : displayedSymbol,
+      displayedState,
+      displayedBass
     );
     if (comp.isNoChord) return t('live.noChord');
     return locale === 'id' ? comp.qualityNameId : comp.qualityNameEn;
-  }, [micActive, committedSymbol, committedHarte, activeState, activeBass, locale, t]);
+  }, [
+    micActive,
+    selectedEntry,
+    isTwoStage,
+    latestUpdate?.isLatched,
+    displayedSymbol,
+    displayedHarte,
+    displayedState,
+    displayedBass,
+    locale,
+    t,
+  ]);
 
-  const confidencePct = Math.round((latestUpdate?.tentativeConfidence ?? 0) * 100);
-  const top2Symbol = latestUpdate?.top2Symbol ?? '—';
+  const isAnalyzing = Boolean(
+    micActive && isTwoStage && latestUpdate?.stageState === 'analyzing'
+  );
+  const isLatchedDisplay = Boolean(
+    isTwoStage &&
+      (selectedEntry !== null || (latestUpdate?.isLatched && displayedSymbol !== 'N'))
+  );
+  const dialStatusTag = isAnalyzing
+    ? t('live.verifyingNotes')
+    : isLatchedDisplay
+      ? t('live.latchedBadge')
+      : null;
+  const dialStatusTone: 'brass' | 'emerald' | 'muted' = isAnalyzing
+    ? 'brass'
+    : isLatchedDisplay
+      ? 'emerald'
+      : 'muted';
+  const micQuietNote =
+    micActive && isTwoStage && !latestUpdate?.gateOpen ? t('live.silentIndicator') : null;
+
+  const confAlt = formatConfidenceAndAltDisplay({
+    micActive,
+    detectionMode,
+    tentativeSymbol,
+    tentativeConfidence: latestUpdate?.tentativeConfidence ?? 0,
+    top2Symbol: latestUpdate?.top2Symbol ?? '—',
+    gateOpen: Boolean(latestUpdate?.gateOpen),
+    isLatched: isLatchedDisplay,
+    verifiedConfidence:
+      selectedEntry?.verifiedConfidence ?? latestUpdate?.verifiedConfidence ?? 0,
+  });
   const algoLatencyMs = computeAlgorithmicLatencyMs(viterbiLag);
-  const activeTileIdx = recentChords.length - 1;
+  const activeTileIdx =
+    selectedHistoryIdx !== null ? selectedHistoryIdx : recentChords.length - 1;
+
+  const handleResetLatch = () => {
+    lastResetPerfRef.current = performance.now();
+    lastVerifiedCountRef.current = Math.max(
+      lastVerifiedCountRef.current,
+      latestUpdate?.verifiedCount ?? 0
+    );
+    setRecentChords([]);
+    setSelectedHistoryIdx(null);
+    onResetLatch();
+  };
 
   return (
     <section className="studio-stage" aria-label={t('live.heroTitle')}>
@@ -416,17 +579,27 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
           {/* Left Column: Minimalist Vinyl Dial + Clear Action Buttons + Live Gauges */}
           <div className="dial-column">
             <ChordDial
-              chordSymbol={committedSymbol}
-              eyebrow="LIVE MIC"
+              chordSymbol={displayedSymbol}
+              eyebrow={isTwoStage ? t('live.modeTwoStage') : 'LIVE MIC'}
               subtitle={dialSubtitle}
-              active={micActive}
-              spinning={Boolean(micActive && committedSymbol !== 'N' && committedSymbol !== '—')}
+              active={micActive || isLatchedDisplay}
+              spinning={Boolean(
+                micActive &&
+                  displayedSymbol !== 'N' &&
+                  displayedSymbol !== '—' &&
+                  (isTwoStage ? latestUpdate?.gateOpen : true)
+              )}
+              analyzing={isAnalyzing}
+              latched={isLatchedDisplay}
+              statusTag={dialStatusTag}
+              statusTone={dialStatusTone}
+              micQuietNote={micQuietNote}
               symbolTestId="committed-chord-symbol"
               cardTestId="committed-chord-card"
             />
 
             <div className="transport-console">
-              {/* Unmistakable Primary & Room Calibration Buttons */}
+              {/* Unmistakable Primary, Calibration & Reset Buttons */}
               <div className="primary-action-row">
                 <button
                   type="button"
@@ -448,26 +621,57 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                 >
                   <span>{calibrating ? t('live.gateCalibrating') : t('live.gateCalibrate')}</span>
                 </button>
+
+                {(isLatchedDisplay || recentChords.length > 0) && (
+                  <button
+                    type="button"
+                    className="dark-btn"
+                    onClick={handleResetLatch}
+                    data-testid="reset-latch-btn"
+                  >
+                    {t('live.resetLatch')}
+                  </button>
+                )}
               </div>
 
-              {/* Quiet Detection Readout + Confidence */}
+              {/* Quiet Detection Readout + Confidence (Hides bogus Alternatif on N/Hening) */}
               <div className="quiet-readout" data-testid="tentative-chord-card">
                 <div className="quiet-readout-row">
                   <span>
                     {t('live.tentative')}:{' '}
                     <strong data-testid="tentative-chord-symbol">{tentativeSymbol}</strong>
-                    {top2Symbol !== '—' && top2Symbol !== 'N' && (
-                      <span style={{ color: 'var(--ivory-muted)', marginLeft: 10 }}>
-                        {t('live.top2Hint')}: {top2Symbol}
+                    {confAlt.showAlt ? (
+                      <span
+                        data-testid="tentative-alt-hint"
+                        style={{ color: 'var(--ivory-muted)', marginLeft: 10 }}
+                      >
+                        {t('live.top2Hint')}: {confAlt.altSymbol}
                       </span>
-                    )}
+                    ) : confAlt.isWaiting ? (
+                      <span style={{ color: 'var(--ivory-muted)', marginLeft: 10 }}>
+                        {t('live.waitingForStrum')}
+                      </span>
+                    ) : null}
                   </span>
-                  <span className="mono" style={{ fontWeight: 700, color: 'var(--brass-light)' }}>
-                    {confidencePct}%
+                  <span
+                    className="mono"
+                    data-testid="tentative-confidence-pct"
+                    style={{
+                      fontWeight: 700,
+                      color: confAlt.isWaiting ? 'var(--ivory-muted)' : 'var(--brass-light)',
+                    }}
+                  >
+                    {confAlt.barPercent}%
                   </span>
                 </div>
                 <div className="conf-bar-bg">
-                  <div className="conf-bar-fill" style={{ width: `${confidencePct}%` }} />
+                  <div
+                    className="conf-bar-fill"
+                    style={{
+                      width: `${confAlt.barPercent}%`,
+                      opacity: confAlt.barPercent === 0 ? 0.25 : 1,
+                    }}
+                  />
                 </div>
                 {latestUpdate?.soloLikely && micActive && (
                   <span className="badge badge-amber" style={{ alignSelf: 'flex-start' }}>
@@ -498,7 +702,10 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
           <div className="controls-column">
             <div className="calm-card">
               <div className="conf-row" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
-                <span className="micro-label">{t('live.recentTiles')}</span>
+                <span className="micro-label">
+                  {t('live.recentTiles')}
+                  {recentChords.length > 0 ? ` · ${t('live.clickTileHint')}` : ''}
+                </span>
                 <span
                   className="mono"
                   style={{ fontSize: '0.72rem', color: 'var(--ivory-muted)', whiteSpace: 'nowrap' }}
@@ -507,17 +714,28 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                   {capo > 0 ? ` · Capo\u00A0${capo}` : ''}
                 </span>
               </div>
-              <div className="prog-tiles-grid">
+              <div className="prog-tiles-grid" data-testid="recent-chords-strip">
                 {[0, 1, 2, 3].map((idx) => {
                   const entry = recentChords[idx];
                   const isAct = idx === activeTileIdx && activeTileIdx >= 0;
                   return (
-                    <div key={idx} className={`prog-tile-wrap ${isAct ? 'active' : ''}`}>
-                      <div className="prog-tile">{entry ? entry.symbol : '—'}</div>
+                    <button
+                      type="button"
+                      key={idx}
+                      disabled={!entry}
+                      onClick={() =>
+                        entry && setSelectedHistoryIdx((prev) => (prev === idx ? null : idx))
+                      }
+                      className={`prog-tile-wrap ${isAct ? 'active' : ''}`}
+                      data-testid={`recent-chord-tile-${idx}`}
+                    >
+                      <div className="prog-tile" data-testid={`recent-chord-symbol-${idx}`}>
+                        {entry ? entry.symbol : '—'}
+                      </div>
                       <span className="prog-tile-caption">
                         {t('live.stepLabel')} {idx + 1}
                       </span>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -525,24 +743,83 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
 
             <ChordCompositionPanel
               harteOrSymbol={
-                committedSymbol === '—'
+                displayedSymbol === '—'
                   ? 'N'
-                  : committedHarte !== 'N'
-                    ? committedHarte
-                    : committedSymbol
+                  : displayedHarte !== 'N'
+                    ? displayedHarte
+                    : displayedSymbol
               }
-              state={activeState}
-              bass={activeBass}
-              voicing={latestUpdate?.voicing ?? null}
+              state={displayedState}
+              bass={displayedBass}
+              voicing={displayedVoicing}
               tuning={tuning}
               capo={capo}
             />
 
-            {/* Quick Guitar Setup (3 Clean Equal Columns) */}
+            {/* Main Mode, Vocabulary, & Guitar Setup (Prominent in Main Right Panel) */}
             <div className="calm-card">
               <div className="conf-row" style={{ marginBottom: 10 }}>
                 <span className="micro-label">{t('live.guitarSettingsTitle')}</span>
               </div>
+
+              <div className="mode-switch-stack">
+                <div className="mode-switch-row">
+                  <span className="control-label">{t('live.detectionModeLabel')}</span>
+                  <div
+                    className="seg-group"
+                    role="group"
+                    aria-label={t('live.detectionModeLabel')}
+                    data-testid="detection-mode-selector"
+                  >
+                    <button
+                      type="button"
+                      className={`seg-btn ${detectionMode === 'two_stage' ? 'selected' : ''}`}
+                      onClick={() => setDetectionMode('two_stage')}
+                      data-testid="detection-mode-two-stage"
+                    >
+                      {t('live.modeTwoStage')}
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${detectionMode === 'streaming' ? 'selected' : ''}`}
+                      onClick={() => setDetectionMode('streaming')}
+                      data-testid="detection-mode-streaming"
+                    >
+                      {t('live.modeStreaming')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mode-switch-row">
+                  <span className="control-label">
+                    {t('live.vocabModeLabel')}
+                    {vocabMode === 'simple' ? ` · ${t('live.vocabSimpleHint')}` : ''}
+                  </span>
+                  <div
+                    className="seg-group"
+                    role="group"
+                    aria-label={t('live.vocabModeLabel')}
+                    data-testid="vocab-mode-selector"
+                  >
+                    {(['simple', 'standard', 'pro'] as LiveVocabModeId[]).map((vm) => (
+                      <button
+                        key={vm}
+                        type="button"
+                        className={`seg-btn ${vocabMode === vm ? 'selected' : ''}`}
+                        onClick={() => setVocabMode(vm)}
+                        data-testid={`vocab-mode-${vm}`}
+                      >
+                        {vm === 'simple'
+                          ? t('live.vocabSimple')
+                          : vm === 'standard'
+                            ? t('live.vocabStandard')
+                            : t('live.vocabPro')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
               <div className="controls-grid-3">
                 <div className="control-field">
                   <label className="control-label" htmlFor="live-tuning-select">
@@ -604,9 +881,9 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
       <div className="console-bay">
         <div className="bottom-dock-grid">
           <FretboardSvg
-            voicing={latestUpdate?.voicing ?? null}
-            chordSymbol={committedSymbol === '—' ? tentativeSymbol : committedSymbol}
-            harteLabel={committedHarte}
+            voicing={displayedVoicing}
+            chordSymbol={displayedSymbol === '—' ? tentativeSymbol : displayedSymbol}
+            harteLabel={displayedHarte}
             tuning={tuning}
             capo={capo}
           />
@@ -811,32 +1088,6 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                         </button>
                       ))}
                     </div>
-                  </div>
-                </div>
-
-                <div className="settings-inline-row" style={{ marginTop: 8 }}>
-                  <span className="control-label">{t('live.vocabModeLabel')}</span>
-                  <div
-                    className="seg-group"
-                    role="group"
-                    aria-label={t('live.vocabModeLabel')}
-                    data-testid="vocab-mode-selector"
-                  >
-                    {(['simple', 'standard', 'pro'] as LiveVocabModeId[]).map((vm) => (
-                      <button
-                        key={vm}
-                        type="button"
-                        className={`seg-btn ${vocabMode === vm ? 'selected' : ''}`}
-                        onClick={() => setVocabMode(vm)}
-                        data-testid={`vocab-mode-${vm}`}
-                      >
-                        {vm === 'simple'
-                          ? t('live.vocabSimple')
-                          : vm === 'standard'
-                            ? t('live.vocabStandard')
-                            : t('live.vocabPro')}
-                      </button>
-                    ))}
                   </div>
                 </div>
               </div>

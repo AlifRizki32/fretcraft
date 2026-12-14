@@ -225,7 +225,10 @@ impl StreamProcessor {
             self.pending_hop_rms.push_back(compute_rms_db(hop_slice));
             let g_hop = if agc_active {
                 let gains = self.live_agc.track_hop_gains_db(hop_slice, hop);
-                gains.first().copied().unwrap_or(self.live_agc.current_gain_db())
+                gains
+                    .first()
+                    .copied()
+                    .unwrap_or(self.live_agc.current_gain_db())
             } else {
                 0.0
             };
@@ -464,8 +467,16 @@ mod tests {
             "raw_log_cqt must stay strictly 1.0x Pre-AGC-isolated, got max diff {raw_diff}"
         );
         assert!(last_agc.agc_gain_db > 10.0);
-        let peak_off = last_off.tuned_log_cqt.iter().copied().fold(0.0_f32, f32::max);
-        let peak_agc = last_agc.tuned_log_cqt.iter().copied().fold(0.0_f32, f32::max);
+        let peak_off = last_off
+            .tuned_log_cqt
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max);
+        let peak_agc = last_agc
+            .tuned_log_cqt
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max);
         assert!(
             peak_agc > peak_off * 2.5,
             "NN tuned_log_cqt branch must still receive Pre-AGC boost ({peak_off:.4} -> {peak_agc:.4})"

@@ -7,6 +7,11 @@ interface ChordDialProps {
   subtitle: string;
   active?: boolean;
   spinning?: boolean;
+  analyzing?: boolean;
+  latched?: boolean;
+  statusTag?: string | null;
+  statusTone?: 'brass' | 'emerald' | 'muted';
+  micQuietNote?: string | null;
   symbolTestId?: string;
   cardTestId?: string;
 }
@@ -22,6 +27,11 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
   subtitle,
   active = false,
   spinning = false,
+  analyzing = false,
+  latched = false,
+  statusTag = null,
+  statusTone = 'muted',
+  micQuietNote = null,
   symbolTestId,
   cardTestId,
 }) => {
@@ -72,7 +82,7 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
   return (
     <div className="vinyl-plinth">
       <div
-        className={`vinyl-stage ${active ? 'active' : ''} ${spinning ? 'spinning' : ''}`}
+        className={`vinyl-stage ${active ? 'active' : ''} ${spinning ? 'spinning' : ''} ${analyzing ? 'analyzing' : ''}`}
         data-testid={cardTestId}
       >
         <div className="vinyl-platter-ring" aria-hidden="true" />
@@ -129,6 +139,30 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
           <span className="vinyl-chord-sub">{subtitle}</span>
         </div>
       </div>
+
+      {(statusTag || micQuietNote || latched) && (
+        <div className="vinyl-status-strip">
+          {statusTag && (
+            <span
+              className={`badge ${
+                statusTone === 'emerald'
+                  ? 'badge-teal'
+                  : statusTone === 'brass'
+                    ? 'badge-blue'
+                    : 'badge-neutral'
+              }`}
+              data-testid={analyzing ? 'analyzing-status-badge' : latched ? 'latched-chord-badge' : 'dial-status-badge'}
+            >
+              {statusTag}
+            </span>
+          )}
+          {micQuietNote && (
+            <span className="badge badge-neutral mono" data-testid="mic-quiet-indicator">
+              {micQuietNote}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 });

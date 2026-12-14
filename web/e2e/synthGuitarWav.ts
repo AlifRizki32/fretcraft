@@ -1174,3 +1174,87 @@ export function createTempSuiteA4TuningsCapoDetuneWav(): TempSynthWavHandle {
   for (let i = 0; i < totalSamples; i++) mixed[i] = ambient[i] + guitar[i];
   return writeUnnormalizedWav('fretcraft-e2e-a4-', 'suite_a4_tunings_capo_detune_48k.wav', mixed, sr);
 }
+
+/**
+ * Stage 06H (`RFC-0010`): Realistic beginner acoustic steel-string reproduction of user's 3 real tests:
+ * - `[0.00 s .. 1.10 s]`: Quiet room (`-68 dBFS`) to verify `N` hides `Alternatif:` & shows `0%`.
+ * - `[1.10 s .. 3.00 s]`: Open `C` + sympathetic open 6th string `E2` (`MIDI 40`, amp 0.28) + `2.0 s` silence.
+ * - `[5.00 s .. 5.14 s]`: 140 ms messy `D5/A` transition immediately before `Am`.
+ * - `[5.14 s .. 7.00 s]`: Open `Am` + sympathetic open 6th string `E2` (`MIDI 40`, amp 0.28) + `2.0 s` silence.
+ * - `[9.00 s .. 9.14 s]`: 140 ms messy `D5/A` transition immediately before `Dm`.
+ * - `[9.14 s .. 11.00 s]`: Open `Dm` + sympathetic open 5th string `A2` (`MIDI 45`, amp 0.30) + `2.8 s` silence.
+ */
+export function createTempBeginnerAcousticCAmDmWav(): TempSynthWavHandle {
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(13.8 * sr);
+  const ambient = makeRoomNoise(totalSamples, sr, -68, -72, mulberry32(20260801));
+  const guitar = new Float32Array(totalSamples);
+  const rng = mulberry32(20260802);
+
+  const renderSingleStrumWithSympathetic = (
+    midis: number[],
+    sympMidi: number,
+    sympAmp: number,
+    startSec: number,
+    endSec: number,
+    targetDbfs: number,
+    decay = 0.9985
+  ) => {
+    const segBuf = new Float32Array(totalSamples);
+    const s0 = Math.round(startSec * sr);
+    const s1 = Math.round(endSec * sr);
+    const perStrGain = 0.72 / Math.sqrt(midis.length);
+    midis.forEach((m, idx) => {
+      const stag = Math.round(idx * 0.004 * sr);
+      renderAcousticSteelString(
+        segBuf,
+        sr,
+        midiToHz(m),
+        s0 + stag,
+        Math.max(1024, s1 - (s0 + stag)),
+        perStrGain,
+        rng,
+        decay
+      );
+    });
+    if (sympAmp > 0) {
+      renderAcousticSteelString(
+        segBuf,
+        sr,
+        midiToHz(sympMidi),
+        s0,
+        Math.max(1024, s1 - s0),
+        sympAmp,
+        rng,
+        decay
+      );
+    }
+    applyAcousticBodyAndRoom(segBuf, sr);
+    scaleActiveRegionToDbfs(segBuf, startSec, Math.max(startSec + 0.1, endSec - 0.06), sr, targetDbfs);
+    for (let i = s0; i < Math.min(totalSamples, s1 + Math.round(0.05 * sr)); i++) {
+      guitar[i] += segBuf[i];
+    }
+  };
+
+  // C major [1.10 .. 3.00] + open E2 sympathy -> 2.0 s silence [3.00 .. 5.00]
+  renderSingleStrumWithSympathetic([48, 52, 55, 60, 64], 40, 0.28, 1.1, 3.0, -17.5);
+  // Messy 140 ms D5/A finger transition [5.00 .. 5.14]
+  renderSingleStrumWithSympathetic([45, 50, 57], 40, 0.0, 5.0, 5.14, -28.0, 0.996);
+  // Am [5.14 .. 7.00] + open E2 sympathy -> 2.0 s silence [7.00 .. 9.00]
+  renderSingleStrumWithSympathetic([45, 52, 57, 60, 64], 40, 0.28, 5.14, 7.0, -17.5);
+  // Messy 140 ms D5/A finger transition [9.00 .. 9.14]
+  renderSingleStrumWithSympathetic([45, 50, 57], 45, 0.0, 9.0, 9.14, -28.0, 0.996);
+  // Dm [9.14 .. 11.00] + open A2 sympathy -> 2.8 s silence [11.00 .. 13.80]
+  renderSingleStrumWithSympathetic([50, 57, 62, 65], 45, 0.30, 9.14, 11.0, -17.5);
+
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    mixed[i] = Math.max(-0.98, Math.min(0.98, ambient[i] + guitar[i]));
+  }
+  return writeUnnormalizedWav(
+    'fretcraft-e2e-06h-',
+    'beginner_c_am_dm_sympathetic_48k.wav',
+    mixed,
+    sr
+  );
+}

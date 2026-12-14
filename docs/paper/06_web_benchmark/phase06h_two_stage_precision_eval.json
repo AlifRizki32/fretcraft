@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.2.0",
+  "rfc": "RFC-0010",
+  "generated_at": "2026-12-14T15:59:14.204Z",
+  "signal_spec": {
+    "sample_rate_hz": 48000,
+    "duration_sec": 13.8,
+    "progression": "Silence (1.1s) -> C + open E2 (1.9s) -> Silence (2.0s) -> 140ms D5/A -> Am + open E2 (1.86s) -> Silence (2.0s) -> 140ms D5/A -> Dm + open A2 (1.86s) -> Silence (2.8s)"
+  },
+  "detected_recent_tiles": [
+    "C",
+    "Am",
+    "Dm"
+  ],
+  "slash_leak_count": 0,
+  "transition_d5_over_a_leak_count": 0,
+  "duplicate_tile_count": 0,
+  "rejected_uncertain_total": 1,
+  "latched_dm_tones_retained_in_silence": true,
+  "tile_click_c_tones_verified": true,
+  "initial_n_alternatif_hidden": true,
+  "tuning_dropdown_unclipped": true,
+  "verified_confidence_stats": {
+    "count": 213,
+    "p50": 0.947,
+    "p95": 0.949,
+    "mean": 0.88,
+    "min": 0.761,
+    "max": 0.949
+  },
+  "chroma_agreement_stats": {
+    "count": 213,
+    "p50": 0.882,
+    "p95": 0.898,
+    "mean": 0.859,
+    "min": 0.802,
+    "max": 0.898
+  },
+  "dsp_ms": {
+    "count": 252,
+    "p50": 0.5,
+    "p95": 1.2,
+    "mean": 0.596,
+    "min": 0.2,
+    "max": 3.3
+  },
+  "infer_ms": {
+    "count": 252,
+    "p50": 13.7,
+    "p95": 23.2,
+    "mean": 14.769,
+    "min": 9.3,
+    "max": 42.8
+  },
+  "rtf": {
+    "count": 252,
+    "p50": 0.308,
+    "p95": 0.519,
+    "mean": 0.331,
+    "min": 0.207,
+    "max": 0.934
+  },
+  "samples_recorded": 256,
+  "console_errors": 0,
+  "page_errors": 0
+}
