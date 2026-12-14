@@ -18,7 +18,7 @@ type FretLabelMode = 'notes' | 'fingers' | 'intervals';
  * Interactive Rosewood & Satin Brass SVG Guitar Fretboard rendering 6 strings (`low -> high`),
  * Capo indicator, open/muted markers, note/finger/interval dot overlays, and barre arcs.
  */
-export const FretboardSvg: React.FC<FretboardSvgProps> = ({
+export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
   voicing,
   chordSymbol,
   harteLabel,
@@ -342,4 +342,4 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = ({
       )}
     </div>
   );
-};
+});

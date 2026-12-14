@@ -40,8 +40,28 @@ class FretCraftPcmCaptureProcessor extends AudioWorkletProcessor {
     const ch1 = input.length > 1 ? input[1] : null;
     const len = ch0.length;
 
+    // Select dominant mono channel if secondary channel is silent (e.g., 1-input USB interface)
+    // to prevent -6 dB SNR loss from averaging `0.5 * (ch0 + 0)` (`RFC-0009`).
+    let mixMode = 0; // 0 = ch0 only, 1 = ch1 only, 2 = balanced average
+    if (ch1 && ch1.length === len) {
+      let e0 = 0;
+      let e1 = 0;
+      for (let i = 0; i < len; i++) {
+        e0 += ch0[i] * ch0[i];
+        e1 += ch1[i] * ch1[i];
+      }
+      if (e1 < 0.01 * e0) {
+        mixMode = 0;
+      } else if (e0 < 0.01 * e1) {
+        mixMode = 1;
+      } else {
+        mixMode = 2;
+      }
+    }
+
     for (let i = 0; i < len; i++) {
-      const sample = ch1 ? 0.5 * (ch0[i] + ch1[i]) : ch0[i];
+      const sample =
+        mixMode === 2 ? 0.5 * (ch0[i] + ch1[i]) : mixMode === 1 ? ch1[i] : ch0[i];
       this.buffer[this.writeIndex++] = sample;
       this.sumSq += sample * sample;
       const absVal = Math.abs(sample);

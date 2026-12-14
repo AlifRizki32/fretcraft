@@ -47,3 +47,21 @@ Uji dilakukan pada URL produksi HTTPS Cloudflare Pages (HTTPS wajib untuk `getUs
    - Pastikan halaman `/credits` terbuka lancar saat refresh langsung dan tombol `ID -> EN` mengganti seluruh teks tanpa teks terpotong pada layar mobile.
 
 > Setelah uji manual selesai, salin nilai aktual ke `docs/paper/06_web_benchmark/real_device_results_pending.json` dan ubah status menjadi `"verified_real_hardware"` sebelum penyusunan tabel final Tahap 07.
+
+---
+
+## 3. Tier B — Protokol Uji Akustik Gitar Nyata Pasca-Tahap 06G (`RFC-0009`)
+
+> **Status Eksekusi Perangkat Nyata**: `pending_manual_hardware_test` (checklist verifikasi langsung pada gitar akustik steel/nilon & mikrofon nyata pasca-penyempurnaan *Hierarchical Precision* — `0` data hardware fiktif).
+
+1. **Verifikasi 3 Mode Kosakata (`Cakupan Akor`: `Sederhana` / `Standar` / `Pro`)**:
+   - Pastikan mode default aktif **`Standar`** (`73`-state + *verified slash*), lalu uji perpindahan cepat **`Sederhana`** (hanya `Maj / Min / 5 / N` tanpa *slash*) dan **`Pro`** (`133`-state penuh).
+2. **Uji Triad Murni & Penekanan *"Anak Chord"* (`C -> G -> Am -> F -> D`)**:
+   - Petik lambat hingga tempo sedang (`~80–110 BPM`) dengan membiarkan setiap akor berdengung `>= 2 detik`; catat apakah terjadi kebocoran ekstensi (`maj7`, `7`, `sus2`, `sus4`) atau *slash bass* palsu (`C/G`, `C/E`) serta kestabilan *sustain* hingga ekor nada.
+3. **Uji Ekstensi Disengaja, *Power-5*, & *Verified Slash* (`G7 -> Cmaj7 -> Am7 -> E5 -> D/F#`)**:
+   - Pastikan `G7`, `Cmaj7`, `Am7`, dan `E5` dikenali akurat di mode `Standar`; saat berpindah ke `D/F#` (ibu jari memetik `F#2` di senar 6 fret 2), verifikasi `D/F#` muncul stabil sedangkan pada mode `Sederhana` disederhanakan bersih menjadi `D` dan `E5` tetap dipertahankan.
+4. **Uji Artefak Non-Akor, Deteksi Solo ($N_{\text{eff}}$), & *Arpeggio Let-Ring***:
+   - Lakukan *finger squeak* pergeseran fret, ketukan bodi kayu gitar, dan *pick scrape* pelan saat tidak memetik akor -> verifikasi layar bertahan di `Hening` (`N`).
+   - Petik melodi satu per satu (*single-note scale*) `>= 2 detik` -> verifikasi lencana **`Kemungkinan Melodi / Solo`** (`Single-Note Melody Likely`) muncul tanpa menutup gerbang secara keliru saat langsung masuk ke *arpeggio* `Am` yang dibiarkan bergema (*let-ring*).
+5. **Uji Tuning Alternatif, `Capo 5`, & Reset Hening Tuner (`5 detik`)**:
+   - Uji `Drop-D` (`D5/D`), `DADGAD`, serta `Capo Fret 5`, lalu hentikan permainan selama **`5 detik`** dalam kondisi hening -> verifikasi indikator **Tuner Gitar** kembali bersih ke `~0.0¢` dan tidak memicu akor hantu selama jeda hening.

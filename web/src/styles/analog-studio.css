@@ -108,6 +108,8 @@ body::before {
   pointer-events: none;
   z-index: 0;
   opacity: 0.035;
+  will-change: transform;
+  contain: strict;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.85'/%3E%3C/svg%3E");
 }
 
@@ -162,6 +164,7 @@ summary:focus-visible {
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
   padding: 18px 20px;
+  contain: layout style;
 }
 
 .calm-card-brass-top {
@@ -172,6 +175,7 @@ summary:focus-visible {
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
   padding: 20px;
+  contain: layout style;
 }
 
 .calm-card-brass-top::before {
@@ -822,6 +826,7 @@ summary:focus-visible {
   align-items: center;
   justify-content: center;
   max-width: 100%;
+  contain: layout style;
 }
 
 .vinyl-stage {
@@ -834,6 +839,7 @@ summary:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
+  contain: layout style;
 }
 
 .vinyl-platter-ring {
@@ -908,6 +914,7 @@ summary:focus-visible {
 }
 
 .vinyl-stage.spinning .vinyl-disc {
+  will-change: transform;
   animation: spinSlow 28s linear infinite;
 }
 
@@ -1477,6 +1484,7 @@ summary:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  contain: layout style;
 }
 
 .fretboard-svg-wrap {

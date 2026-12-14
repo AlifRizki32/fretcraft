@@ -77,6 +77,7 @@ pub struct TuningTracker {
     ema_weight: f64,
     estimated_cents: f64,
     confidence: f64,
+    closed_gate_hops: usize,
 }
 
 impl Default for TuningTracker {
@@ -113,6 +114,7 @@ impl TuningTracker {
             ema_weight: 0.0,
             estimated_cents: 0.0,
             confidence: 0.0,
+            closed_gate_hops: 0,
         }
     }
 
@@ -148,6 +150,7 @@ impl TuningTracker {
         self.ema_weight = 0.0;
         self.estimated_cents = 0.0;
         self.confidence = 0.0;
+        self.closed_gate_hops = 0;
     }
 
     /// Updates tuning estimation from one linear CQT magnitude frame (`144` bins).
@@ -271,6 +274,66 @@ impl TuningTracker {
         let est = self.update(linear_cqt);
         let comp_linear = compensate_linear_lanczos3(linear_cqt, est.cents);
         (linear_to_log1p(comp_linear), est)
+    }
+
+    /// Live-Mic gate-aware tuning update (`RFC-0009`) operating strictly on `1.0x` pre-AGC linear
+    /// CQT magnitudes. Leaves [`Self::update`] untouched for 100% Golden Vector bit parity.
+    ///
+    /// - When `gate_open == true`, resets silence counter and updates normally.
+    /// - When `gate_open == false`, freezes circular phase accumulators so noise/hum never corrupts
+    ///   estimated cents, and decays smoothly toward `0.0` cents after `4.5–6.0 s` continuous silence.
+    pub fn update_live(
+        &mut self,
+        linear_cqt_1x: &[f32; NUM_CQT_BINS],
+        gate_open: bool,
+    ) -> TuningEstimate {
+        if gate_open {
+            self.closed_gate_hops = 0;
+            return self.update(linear_cqt_1x);
+        }
+
+        self.closed_gate_hops = self.closed_gate_hops.saturating_add(1);
+        // Freeze phase accumulators during short rests; decay toward 0.0¢ after ~4.5 s silence.
+        if self.closed_gate_hops >= 96 {
+            self.estimated_cents *= 0.85;
+            if self.estimated_cents.abs() < 0.15 {
+                self.estimated_cents = 0.0;
+            }
+            self.z_re *= 0.85;
+            self.z_im *= 0.85;
+            self.ema_weight *= 0.85;
+            self.confidence *= 0.85;
+            if self.confidence < 0.02 {
+                self.confidence = 0.0;
+                self.z_re = 0.0;
+                self.z_im = 0.0;
+                self.ema_weight = 0.0;
+            }
+        }
+
+        TuningEstimate {
+            cents: self.estimated_cents as f32,
+            confidence: self.confidence as f32,
+            spectral_flux: 0.0,
+            updated: false,
+        }
+    }
+
+    /// Live-Mic tuning + optional Lanczos-3 compensation returning **linear** magnitudes (`1.0x`),
+    /// allowing callers to isolate Pre-AGC scaling exclusively to the neural-network branch.
+    pub fn process_frame_live_linear(
+        &mut self,
+        linear_cqt_1x: &[f32; NUM_CQT_BINS],
+        compensate: bool,
+        gate_open: bool,
+    ) -> ([f32; NUM_CQT_BINS], TuningEstimate) {
+        let est = self.update_live(linear_cqt_1x, gate_open);
+        let out_lin = if compensate {
+            compensate_linear_lanczos3(linear_cqt_1x, est.cents)
+        } else {
+            *linear_cqt_1x
+        };
+        (out_lin, est)
     }
 }
 
@@ -437,5 +500,46 @@ mod tests {
         // Sharp impulse at bin 40 shifted by +25 cents would produce negative sidelobes without clamp
         let shifted = compensate_linear_lanczos3(&mag, 25.0);
         assert!(shifted.iter().all(|&v| v >= 0.0 && v.is_finite()));
+    }
+
+    #[test]
+    fn live_tuning_freezes_on_closed_gate_and_decays_after_silence() {
+        let mut engine = CqtEngine::new(CqtConfig {
+            window: CausalWindow::hybrid_asym_vqt_default(),
+            hop_size: HOP_SIZE,
+        })
+        .unwrap();
+        let sig_flat = synth_detuned_chord(-25.0, 4.0);
+        let frames = engine.compute_batch_linear(&sig_flat);
+
+        let mut tracker = TuningTracker::default();
+        for fr in &frames {
+            let _ = tracker.update_live(fr, true);
+        }
+        let est_before_silence = tracker.current_cents();
+        assert!(
+            (est_before_silence - (-25.0)).abs() < 3.0,
+            "Expected ~-25c before silence, got {est_before_silence:.2}c"
+        );
+
+        // Short pause (~1.0 s = 22 hops) with closed gate + random noise spectrum: MUST freeze!
+        let noise_frame = [0.05_f32; NUM_CQT_BINS];
+        for _ in 0..22 {
+            let est = tracker.update_live(&noise_frame, false);
+            assert!(
+                (est.cents - est_before_silence).abs() < 1e-4,
+                "Tuning must freeze during short closed-gate gaps"
+            );
+        }
+
+        // Extended closed-gate silence (~6.0 s total = +110 more hops): MUST decay smoothly toward 0.0c
+        let mut final_cents = tracker.current_cents();
+        for _ in 0..110 {
+            final_cents = tracker.update_live(&noise_frame, false).cents;
+        }
+        assert!(
+            final_cents.abs() < 0.25,
+            "Expected tuning decay to ~0.0c after 4.5-6.0s silence, got {final_cents:.3}c"
+        );
     }
 }

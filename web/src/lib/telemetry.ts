@@ -8,6 +8,7 @@ import type {
   LiveChordUpdate,
   LiveDiagnostic4WayReport,
   LiveStabilityPresetId,
+  LiveVocabModeId,
   LoadedModelStatus,
   ViterbiLag,
 } from '../types/fretcraft';
@@ -49,11 +50,15 @@ export interface FretCraftTelemetrySample {
   spectral_flatness: number;
   stability_preset: LiveStabilityPresetId;
   stability_enabled: boolean;
+  vocab_mode: LiveVocabModeId;
+  polyphony_neff: number;
+  solo_likely: boolean;
   transient_hold_active: boolean;
   confirm_streak: number;
   smoothed_margin: number;
   spurious_flip_count: number;
   suppressed_flicker_count: number;
+  tuning_cents: number;
   tentative_symbol: string;
   committed_symbol: string;
 }
@@ -82,6 +87,9 @@ export interface FretCraftTelemetryState {
     noise_floor_db: number;
     stability_preset: LiveStabilityPresetId;
     stability_enabled: boolean;
+    vocab_mode: LiveVocabModeId;
+    polyphony_neff: number;
+    solo_likely: boolean;
     transient_hold_active: boolean;
     confirm_streak: number;
     smoothed_margin: number;
@@ -145,6 +153,9 @@ export function initTelemetryHook(): FretCraftTelemetryState {
         noise_floor_db: -54,
         stability_preset: 'balanced',
         stability_enabled: true,
+        vocab_mode: 'standard',
+        polyphony_neff: 1,
+        solo_likely: false,
         transient_hold_active: false,
         confirm_streak: 0,
         smoothed_margin: 0,
@@ -212,9 +223,19 @@ export function recordAudioChunkLevel(dbfs: number): void {
 
   const jumpAboveFloor = clamped - recentFloorDb;
   const firesLoud = clamped > -22;
-  const firesQuietGuitar = clamped > -46.5 && jumpAboveFloor >= 6.5;
+  const firesQuietGuitar = clamped > -44.8 && jumpAboveFloor >= 7.0;
 
-  if (onsetArmed && (firesLoud || firesQuietGuitar) && now - lastOnsetPerfMs >= 400) {
+  if (
+    firesLoud &&
+    t.audioOnsets.length > 0 &&
+    now - lastOnsetPerfMs < 400 &&
+    t.audioOnsets[t.audioOnsets.length - 1].dbfs < -26
+  ) {
+    onsetArmed = false;
+    lastOnsetPerfMs = now;
+    recentPeakDb = clamped;
+    t.audioOnsets[t.audioOnsets.length - 1] = { perfMs: now, dbfs: Number(dbfs.toFixed(2)) };
+  } else if (onsetArmed && (firesLoud || firesQuietGuitar) && now - lastOnsetPerfMs >= 400) {
     onsetArmed = false;
     lastOnsetPerfMs = now;
     recentPeakDb = clamped;
@@ -265,6 +286,9 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
   t.latest.noise_floor_db = update.noiseFloorDb;
   t.latest.stability_preset = update.stabilityPreset;
   t.latest.stability_enabled = update.stabilityEnabled;
+  t.latest.vocab_mode = update.vocabMode;
+  t.latest.polyphony_neff = update.polyphonyNeff;
+  t.latest.solo_likely = update.soloLikely;
   t.latest.transient_hold_active = update.transientHoldActive;
   t.latest.confirm_streak = update.confirmStreak;
   t.latest.smoothed_margin = update.smoothedMargin;
@@ -291,11 +315,15 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
     spectral_flatness: update.spectralFlatness,
     stability_preset: update.stabilityPreset,
     stability_enabled: update.stabilityEnabled,
+    vocab_mode: update.vocabMode,
+    polyphony_neff: update.polyphonyNeff,
+    solo_likely: update.soloLikely,
     transient_hold_active: update.transientHoldActive,
     confirm_streak: update.confirmStreak,
     smoothed_margin: update.smoothedMargin,
     spurious_flip_count: update.spuriousFlipCount,
     suppressed_flicker_count: update.suppressedFlickerCount,
+    tuning_cents: update.tuningCents,
     tentative_symbol: update.tentativeSymbol,
     committed_symbol: update.committed?.symbol ?? t.latest.committed_symbol,
   });

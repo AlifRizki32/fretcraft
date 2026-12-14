@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::viterbi::{
-    ChordLabel, FrameEmission, LiveDecoder, LiveFrameDecision, LiveGatingOptions,
+    ChordLabel, FrameEmission, LiveDecoder, LiveFrameDecision, LiveGatingOptions, LiveVocabMode,
 };
 use crate::{NO_CHORD_STATE, NUM_CHORD_STATES, NUM_QUALITIES, NUM_ROOTS};
 
@@ -25,6 +25,18 @@ pub enum LiveStabilityPreset {
     Responsive,
     Balanced,
     UltraStable,
+}
+
+/// Canonical preset metadata exported to TypeScript/WASM (`RFC-0009` single source of truth).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStabilityPresetSpec {
+    pub id: &'static str,
+    pub confirm_k: usize,
+    pub transient_hold_hops: usize,
+    pub switch_margin: f32,
+    pub stay_bias: f64,
+    pub min_chord_confidence: f32,
 }
 
 impl LiveStabilityPreset {
@@ -45,6 +57,30 @@ impl LiveStabilityPreset {
             Self::Responsive => "responsive",
             Self::Balanced => "balanced",
             Self::UltraStable => "ultra_stable",
+        }
+    }
+
+    /// Returns all canonical UI stability preset specifications directly from Rust (`RFC-0009`).
+    #[must_use]
+    pub const fn all_specs() -> [LiveStabilityPresetSpec; 3] {
+        [
+            Self::Responsive.to_spec(),
+            Self::Balanced.to_spec(),
+            Self::UltraStable.to_spec(),
+        ]
+    }
+
+    /// Converts this preset enum into its canonical [`LiveStabilityPresetSpec`].
+    #[must_use]
+    pub const fn to_spec(self) -> LiveStabilityPresetSpec {
+        let cfg = LiveSmootherConfig::from_preset(self);
+        LiveStabilityPresetSpec {
+            id: self.as_str(),
+            confirm_k: cfg.confirm_k,
+            transient_hold_hops: cfg.transient_hold_hops,
+            switch_margin: cfg.switch_margin,
+            stay_bias: cfg.stay_bias,
+            min_chord_confidence: cfg.min_confirm_conf,
         }
     }
 }
@@ -92,8 +128,8 @@ impl LiveSmootherConfig {
     pub const fn from_preset(preset: LiveStabilityPreset) -> Self {
         match preset {
             LiveStabilityPreset::Responsive => Self {
-                ema_alpha_min: 0.45,
-                ema_alpha_max: 0.85,
+                ema_alpha_min: 1.0,
+                ema_alpha_max: 1.0,
                 boundary_reset_threshold: 0.35,
                 stay_bias: 0.40,
                 boundary_release_threshold: 0.28,
@@ -107,25 +143,25 @@ impl LiveSmootherConfig {
                 enabled: true,
             },
             LiveStabilityPreset::Balanced => Self {
-                ema_alpha_min: 0.28,
-                ema_alpha_max: 0.72,
+                ema_alpha_min: 1.0,
+                ema_alpha_max: 1.0,
                 boundary_reset_threshold: 0.40,
-                stay_bias: 0.85,
+                stay_bias: 0.80,
                 boundary_release_threshold: 0.35,
                 transient_hold_hops: 1,
-                strum_rms_jump_db: 4.5,
-                strum_flux_threshold: 0.80,
+                strum_rms_jump_db: 6.5,
+                strum_flux_threshold: 1.15,
                 strum_cooldown_hops: 3,
                 confirm_k: 2,
                 min_confirm_conf: 0.36,
-                switch_margin: 0.09,
+                switch_margin: 0.08,
                 enabled: true,
             },
             LiveStabilityPreset::UltraStable => Self {
-                ema_alpha_min: 0.18,
-                ema_alpha_max: 0.52,
+                ema_alpha_min: 1.0,
+                ema_alpha_max: 1.0,
                 boundary_reset_threshold: 0.50,
-                stay_bias: 1.65,
+                stay_bias: 1.55,
                 boundary_release_threshold: 0.45,
                 transient_hold_hops: 2,
                 strum_rms_jump_db: 4.0,
@@ -133,7 +169,7 @@ impl LiveSmootherConfig {
                 strum_cooldown_hops: 3,
                 confirm_k: 4,
                 min_confirm_conf: 0.44,
-                switch_margin: 0.15,
+                switch_margin: 0.14,
                 enabled: true,
             },
         }
@@ -180,15 +216,17 @@ pub struct PostDecodeDecision {
     pub spurious_flip_count: usize,
 }
 
-/// Stateful 4-layer Live Mic chord stabilization engine (`RFC-0007`).
+/// Stateful Live Mic chord stabilization engine (`RFC-0007` + `RFC-0009` consolidated).
 #[derive(Debug, Clone)]
 pub struct LiveChordSmoother {
     config: LiveSmootherConfig,
+    vocab_mode: LiveVocabMode,
     ema_probs: [f64; NUM_CHORD_STATES],
     ema_initialized: bool,
     prev_lin_cqt: [f32; ACTIVE_BAND_BINS],
     has_prev_cqt: bool,
     prev_rms_db: f32,
+    last_open_db: f32,
     transient_hold_remaining: usize,
     strum_cooldown_remaining: usize,
     displayed_state: usize,
@@ -221,11 +259,13 @@ impl LiveChordSmoother {
         }
         Self {
             config,
+            vocab_mode: LiveVocabMode::Standard,
             ema_probs,
             ema_initialized: false,
             prev_lin_cqt: [0.0; ACTIVE_BAND_BINS],
             has_prev_cqt: false,
             prev_rms_db: -120.0,
+            last_open_db: -44.0,
             transient_hold_remaining: 0,
             strum_cooldown_remaining: 0,
             displayed_state: NO_CHORD_STATE,
@@ -247,6 +287,21 @@ impl LiveChordSmoother {
         self.config
     }
 
+    /// Synchronizes the single active confidence threshold (`RFC-0009` consolidation).
+    pub fn set_min_confidence(&mut self, min_conf: f32) {
+        self.config.min_confirm_conf = min_conf.clamp(0.05, 0.95);
+    }
+
+    /// Updates active Live Mic vocabulary granularity (`Simple` suppresses all slash display).
+    pub fn set_vocab_mode(&mut self, vocab_mode: LiveVocabMode) {
+        self.vocab_mode = vocab_mode;
+        if vocab_mode == LiveVocabMode::Simple {
+            self.displayed_bass = None;
+            self.candidate_bass = None;
+            self.bass_confirm_streak = 0;
+        }
+    }
+
     /// Updates smoother parameters smoothly without wiping active chord state.
     pub fn set_config(&mut self, config: LiveSmootherConfig) {
         self.config = config;
@@ -259,10 +314,12 @@ impl LiveChordSmoother {
         }
     }
 
-    /// Resets all EMA, onset detection, hysteresis, and telemetry counters.
+    /// Resets all onset detection, hysteresis, and telemetry counters.
     pub fn reset(&mut self) {
         let cfg = self.config;
+        let vm = self.vocab_mode;
         *self = Self::new(cfg);
+        self.vocab_mode = vm;
     }
 
     /// Keeps spectral-flux, RMS envelope, and transient cooldown state continuous when an
@@ -349,6 +406,7 @@ impl LiveChordSmoother {
         };
         self.prev_lin_cqt = cur_lin;
         self.prev_rms_db = rms_db;
+        self.last_open_db = open_db;
         self.has_prev_cqt = true;
 
         if self.strum_cooldown_remaining > 0 {
@@ -388,59 +446,18 @@ impl LiveChordSmoother {
             };
         }
 
-        // Lapis 1: Harmonicity & RMS-weighted adaptive EMA with boundary forgetting.
-        let alpha_t = if !self.ema_initialized {
-            self.ema_initialized = true;
-            self.ema_probs = p_raw;
-            1.0
-        } else {
-            let h_norm = f64::from(((harmonicity_score - 0.8) / 1.6).clamp(0.0, 1.0));
-            let rms_norm = f64::from(((rms_db - (open_db - 4.0)) / 18.0).clamp(0.0, 1.0));
-            let sfm_penalty = 1.0 - f64::from(((spectral_flatness - 0.45) / 0.40).clamp(0.0, 1.0));
-            let q_t = (0.50 * h_norm + 0.30 * rms_norm + 0.20 * sfm_penalty).clamp(0.0, 1.0);
+        // `RFC-0009` Stack Consolidation: Remove pre-Viterbi 133-state EMA (eliminating ~100 ms
+        // compounding lag before Viterbi). Store current-frame posteriors (`alpha = 1.0`) directly
+        // while keeping Lapis 3 strum-attack transient hold + Lapis 2 boundary-coupled `stay_bias`.
+        let _ = (boundary_prob, harmonicity_score, spectral_flatness);
+        self.ema_probs = p_raw;
+        self.ema_initialized = true;
+        let smoothed_chord_log_probs = raw_chord_log_probs[..NUM_CHORD_STATES].to_vec();
 
-            let a_min = f64::from(self.config.ema_alpha_min.clamp(0.05, 0.99));
-            let a_max = f64::from(self.config.ema_alpha_max.clamp(a_min as f32, 0.99));
-            let mut alpha = a_min + (a_max - a_min) * q_t;
-
-            if !gate_open {
-                alpha = 0.85;
-            } else if transient_hold_active {
-                alpha = (alpha * 0.35).max(0.08);
-            } else {
-                let bnd = f64::from(boundary_prob.clamp(0.0, 1.0));
-                let bnd_thr = f64::from(self.config.boundary_reset_threshold.clamp(0.10, 0.95));
-                if bnd >= bnd_thr {
-                    let forget = ((bnd - bnd_thr) / (1.0 - bnd_thr)).clamp(0.0, 1.0);
-                    alpha += (0.90 - alpha) * forget * 0.75;
-                }
-            }
-
-            let one_minus = 1.0 - alpha;
-            let mut norm = 0.0_f64;
-            for (slot, &p_r) in self.ema_probs.iter_mut().zip(p_raw.iter()) {
-                let updated = one_minus * *slot + alpha * p_r;
-                *slot = updated;
-                norm += updated;
-            }
-            let inv_norm = 1.0 / norm.max(1e-12);
-            for slot in &mut self.ema_probs {
-                *slot *= inv_norm;
-            }
-            alpha as f32
-        };
-
-        let smoothed_chord_log_probs: Vec<f32> = self
-            .ema_probs
-            .iter()
-            .map(|&p| p.max(1e-12).ln() as f32)
-            .collect();
-
-        // `RFC-0008`: Relax sticky `stay_bias` proportionally when the active EMA Root family
-        // diverges clearly from the currently displayed Root (helps soft strums at 90–130 BPM
-        // where `boundary_prob` only fires mildly).
+        // Relax sticky `stay_bias` proportionally when the current Root family diverges from
+        // the displayed Root so soft 90-130 BPM transitions remain responsive.
         let mut effective_stay_bias = self.config.stay_bias;
-        if self.displayed_state < NO_CHORD_STATE && gate_open && !transient_hold_active {
+        if self.displayed_state < NO_CHORD_STATE && gate_open {
             let disp_r = self.displayed_state / NUM_QUALITIES;
             let (root_mass, _) = self.compute_root_family_masses();
             let disp_mass = root_mass[disp_r];
@@ -451,7 +468,7 @@ impl LiveChordSmoother {
                 .map(|(_, &m)| m)
                 .fold(0.0_f64, f64::max);
             if best_other_mass > disp_mass + 0.18 {
-                effective_stay_bias *= 0.45;
+                effective_stay_bias = 0.0;
             }
         }
 
@@ -461,7 +478,7 @@ impl LiveChordSmoother {
             stay_bias: effective_stay_bias,
             boundary_release_threshold: self.config.boundary_release_threshold,
             spectral_flux,
-            ema_alpha: alpha_t,
+            ema_alpha: 1.0,
         }
     }
 
@@ -512,11 +529,14 @@ impl LiveChordSmoother {
         self.candidate_state = None;
         self.candidate_root = None;
         self.confirm_streak = 0;
-        self.candidate_bass = None;
-        self.bass_confirm_streak = 0;
+        if next_state == NO_CHORD_STATE || self.candidate_bass == self.displayed_bass {
+            self.candidate_bass = None;
+            self.bass_confirm_streak = 0;
+        }
     }
 
-    /// Executes Lapis 4 (`RFC-0007` + `RFC-0008`): Hierarchical Root-Family Mass Hysteresis & `K`-frame confirmation.
+    /// Executes Lapis 4 (`RFC-0007` + `RFC-0009`): Hierarchical Hysteresis, `K`-Frame confirmation,
+    /// `Maj`/`Min`-only attack triad upgrade, and universal `confirm_k` Bass/Slash debouncing.
     pub fn post_decode(
         &mut self,
         raw_state: usize,
@@ -525,33 +545,26 @@ impl LiveChordSmoother {
         gate_open: bool,
         transient_hold_active: bool,
     ) -> PostDecodeDecision {
-        let mut clamped_raw = if raw_state < NUM_CHORD_STATES {
+        let clamped_raw = if raw_state < NUM_CHORD_STATES {
             raw_state
         } else {
             NO_CHORD_STATE
         };
+        let eff_raw_bass = if self.vocab_mode == LiveVocabMode::Simple || clamped_raw == NO_CHORD_STATE
+        {
+            None
+        } else {
+            let cand_r = (clamped_raw / NUM_QUALITIES) as u8;
+            if raw_bass == Some(cand_r) {
+                None
+            } else {
+                raw_bass
+            }
+        };
 
-        let (root_mass, best_state_per_root) = self.compute_root_family_masses();
+        let (root_mass, _) = self.compute_root_family_masses();
         let min_conf_thr = self.config.min_confirm_conf.clamp(0.0, 0.95);
         let switch_margin_thr = self.config.switch_margin.clamp(0.0, 0.95);
-
-        // `RFC-0008` Root-Family Rescue: If individual quality splitting caused flat 133-state Viterbi
-        // to pick undivided `N` while `gate_open == true` and a single Root family holds majority mass
-        // above `min_confirm_conf` and comfortably above `P(N)`, rescue the winning Root's best quality!
-        if self.config.enabled && gate_open && !transient_hold_active && clamped_raw == NO_CHORD_STATE {
-            let mut best_r = 0_usize;
-            let mut best_m = 0.0_f64;
-            for (r, &m) in root_mass.iter().enumerate() {
-                if m > best_m {
-                    best_m = m;
-                    best_r = r;
-                }
-            }
-            let p_n = self.ema_probs[NO_CHORD_STATE];
-            if (best_m as f32) >= min_conf_thr && best_m > p_n + 0.06 {
-                clamped_raw = best_state_per_root[best_r];
-            }
-        }
 
         let cand_prob = if clamped_raw < NO_CHORD_STATE {
             root_mass[clamped_raw / NUM_QUALITIES] as f32
@@ -567,11 +580,11 @@ impl LiveChordSmoother {
 
         if !self.config.enabled {
             if clamped_raw != self.displayed_state {
-                self.commit_display_switch(clamped_raw, raw_bass, false);
+                self.commit_display_switch(clamped_raw, eff_raw_bass, false);
             } else {
                 self.current_display_run_len += 1;
                 if clamped_raw != NO_CHORD_STATE {
-                    self.displayed_bass = raw_bass;
+                    self.displayed_bass = eff_raw_bass;
                 }
             }
             let sym = ChordLabel::from_state(self.displayed_state, self.displayed_bass).to_symbol();
@@ -588,6 +601,30 @@ impl LiveChordSmoother {
             };
         }
 
+        // Update bass candidate confirmation streak continuously across ALL transitions (`RFC-0009`).
+        let bass_changed = eff_raw_bass != self.displayed_bass;
+        if !bass_changed {
+            self.candidate_bass = None;
+            self.bass_confirm_streak = 0;
+        } else if self.candidate_bass == eff_raw_bass {
+            self.bass_confirm_streak += 1;
+        } else {
+            self.candidate_bass = eff_raw_bass;
+            self.bass_confirm_streak = 1;
+        }
+        let req_bass_k = self.config.confirm_k.max(2);
+        let clamped_root = if clamped_raw < NO_CHORD_STATE {
+            Some((clamped_raw / NUM_QUALITIES) as u8)
+        } else {
+            None
+        };
+        let continuing_candidate = self.confirm_streak > 0
+            && clamped_root.is_some()
+            && self.candidate_root == clamped_root;
+        let decisive_new_chord = clamped_raw < NO_CHORD_STATE
+            && cand_prob >= 0.80
+            && (self.displayed_state == NO_CHORD_STATE || margin >= 0.62);
+
         // 1. Fast release to `N` whenever upstream anti-noise gate is closed and decoder wants `N`.
         if !gate_open && clamped_raw == NO_CHORD_STATE {
             if self.displayed_state != NO_CHORD_STATE {
@@ -598,7 +635,7 @@ impl LiveChordSmoother {
                 self.candidate_root = None;
                 self.confirm_streak = 0;
             }
-        } else if transient_hold_active && gate_open {
+        } else if transient_hold_active && gate_open && !continuing_candidate && !decisive_new_chord {
             // 2. Strum-attack transient hold: shield active label while 6 strings sweep in.
             self.current_display_run_len += 1;
             if clamped_raw != self.displayed_state {
@@ -608,27 +645,12 @@ impl LiveChordSmoother {
             self.candidate_root = None;
             self.confirm_streak = 0;
         } else if clamped_raw == self.displayed_state {
-            // 3. Same active chord confirmed — debounce bass-head changes with `confirm_k` frames
-            // to prevent momentary `C/G` / `G/A` slash flickers during transitions.
+            // 3. Same active chord confirmed — debounce bass-head changes with `confirm_k >= 2`.
             self.current_display_run_len += 1;
-            if clamped_raw != NO_CHORD_STATE {
-                if raw_bass == self.displayed_bass {
-                    self.candidate_bass = None;
-                    self.bass_confirm_streak = 0;
-                } else {
-                    if self.candidate_bass == raw_bass {
-                        self.bass_confirm_streak += 1;
-                    } else {
-                        self.candidate_bass = raw_bass;
-                        self.bass_confirm_streak = 1;
-                    }
-                    let req_bass_k = self.config.confirm_k.max(2);
-                    if self.bass_confirm_streak >= req_bass_k {
-                        self.displayed_bass = raw_bass;
-                        self.candidate_bass = None;
-                        self.bass_confirm_streak = 0;
-                    }
-                }
+            if clamped_raw != NO_CHORD_STATE && bass_changed && self.bass_confirm_streak >= req_bass_k {
+                self.displayed_bass = eff_raw_bass;
+                self.candidate_bass = None;
+                self.bass_confirm_streak = 0;
             }
             self.candidate_state = None;
             self.candidate_root = None;
@@ -637,21 +659,24 @@ impl LiveChordSmoother {
             && self.displayed_state < NO_CHORD_STATE
             && (clamped_raw / NUM_QUALITIES) == (self.displayed_state / NUM_QUALITIES)
         {
-            // 3b. Same Root, different quality (`F5 -> F` attack refinement or `C -> Cmaj7` extension):
-            // Debounce quality smoothly without flickering or penalizing same-root refinement.
+            // 3b. Same Root, different quality (`Fsus2 -> F` attack refinement or `C -> Cmaj7` extension):
+            // `is_attack_triad_upgrade` applies strictly to pure triads (`cand_q <= 1`, Maj/Min).
             self.current_display_run_len += 1;
             let disp_q = self.displayed_state % NUM_QUALITIES;
             let cand_q = clamped_raw % NUM_QUALITIES;
             let p_state_cand = self.ema_probs[clamped_raw] as f32;
             let p_state_disp = self.ema_probs[self.displayed_state] as f32;
             let state_margin = p_state_cand - p_state_disp;
-            let is_attack_triad_upgrade = disp_q >= 8 && cand_q <= 4;
+            let is_attack_triad_upgrade = disp_q >= 8 && cand_q <= 1;
+            let is_core_triad_flip = disp_q <= 1 && cand_q <= 1;
             let req_q_margin = if is_attack_triad_upgrade {
                 0.02
             } else {
                 switch_margin_thr.max(0.10)
             };
             let req_q_k = if is_attack_triad_upgrade {
+                1
+            } else if is_core_triad_flip {
                 self.config.confirm_k.max(2)
             } else {
                 self.config.confirm_k.max(2) + 1
@@ -666,7 +691,12 @@ impl LiveChordSmoother {
                     self.confirm_streak = 1;
                 }
                 if self.confirm_streak >= req_q_k {
-                    self.commit_display_switch(clamped_raw, raw_bass, true);
+                    let confirmed_bass = if eff_raw_bass.is_none() || self.bass_confirm_streak >= req_bass_k {
+                        eff_raw_bass
+                    } else {
+                        self.displayed_bass.filter(|&b| b != (clamped_raw / NUM_QUALITIES) as u8)
+                    };
+                    self.commit_display_switch(clamped_raw, confirmed_bass, true);
                 } else {
                     self.suppressed_flicker_count += 1;
                 }
@@ -677,12 +707,20 @@ impl LiveChordSmoother {
                 self.suppressed_flicker_count += 1;
             }
         } else {
-            // 4. Candidate Root switch (`N -> Root B`, `Root A -> Root B`, or `Root A -> N`):
-            // Evaluate confidence & margin on Root-family mass and track streak by Root (`candidate_root`)
-            // so `F5 -> F` across consecutive attack hops confirms `F` without streak reset!
+            // 4. Candidate Root switch (`N -> Root B`, `Root A -> Root B`, or `Root A -> N`).
             self.current_display_run_len += 1;
+            let sustain_ringing = gate_open
+                && self.displayed_state < NO_CHORD_STATE
+                && self.prev_rms_db >= self.last_open_db - 6.0;
             let req_k = if clamped_raw == NO_CHORD_STATE {
-                self.config.confirm_k.max(2)
+                if sustain_ringing {
+                    // Prevent mid-bar `Chord -> N -> Chord` sustain dropouts while strings are
+                    // harmonically ringing above `close_db`; true muting/silence closes `gate_open`
+                    // and releases to `N` in 1 hop via branch #1 above (`RFC-0009`).
+                    28
+                } else {
+                    self.config.confirm_k.max(2)
+                }
             } else if self.displayed_state == NO_CHORD_STATE {
                 self.config.confirm_k.clamp(1, 2)
             } else {
@@ -718,21 +756,17 @@ impl LiveChordSmoother {
                     }
                     self.candidate_state = Some(clamped_raw);
                     if self.confirm_streak >= req_k {
-                        // Commit the highest-mass quality inside the confirmed Root family
-                        let best_in_root = best_state_per_root[usize::from(cand_r)];
-                        let target_s = if self.ema_probs[best_in_root] >= self.ema_probs[clamped_raw]
+                        // Trust the hierarchical Viterbi quality decision directly (no extension hijack)
+                        // and enforce `confirm_k >= 2` on slash bass during Root switches too (`RFC-0009`).
+                        let target_s = clamped_raw;
+                        let confirmed_bass = if eff_raw_bass.is_some()
+                            && self.bass_confirm_streak >= req_bass_k
                         {
-                            best_in_root
+                            eff_raw_bass
                         } else {
-                            clamped_raw
-                        };
-                        let resolved_bass = raw_bass.or(Some(cand_r));
-                        let clean_bass = if resolved_bass == Some(cand_r) {
                             None
-                        } else {
-                            raw_bass
                         };
-                        self.commit_display_switch(target_s, clean_bass, false);
+                        self.commit_display_switch(target_s, confirmed_bass, false);
                     } else {
                         self.suppressed_flicker_count += 1;
                     }
@@ -801,6 +835,8 @@ impl LiveChordSmoother {
                 closed_gate_n_boost: 6.0,
                 stay_bias: pre.stay_bias,
                 boundary_release_threshold: pre.boundary_release_threshold,
+                vocab_mode: self.vocab_mode,
+                ..LiveGatingOptions::default()
             },
         );
 
@@ -1129,5 +1165,108 @@ mod tests {
             f_syms.push(p_next.symbol);
         }
         assert_eq!(f_syms.last().map(String::as_str), Some("F"));
+    }
+
+    #[test]
+    fn smoother_enforces_confirm_k_on_slash_bass_during_root_transitions() {
+        let cqt = [0.3_f32; NUM_CQT_BINS];
+        let c_maj = encode_chord_state(0, ChordQuality::Maj);
+        let d_maj = encode_chord_state(2, ChordQuality::Maj);
+
+        // (a) Responsive (confirm_k = 1, req_bass_k = 2): hop 0 of N -> (D, F#) MUST commit "D"
+        // (blocking single-hop transient slash), then hop 1 upgrades to "D/F#" in 2 hops total.
+        let mut sm_resp = LiveChordSmoother::new(LiveSmootherConfig::from_preset(
+            LiveStabilityPreset::Responsive,
+        ));
+        let em_df = make_prob_emission(&[(d_maj, 0.88)], 6, 0.8);
+        let _ = sm_resp.pre_decode(
+            &em_df.chord_log_probs, em_df.boundary_prob, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+        );
+        let r0 = sm_resp.post_decode(d_maj, Some(6), 0, true, false);
+        let _ = sm_resp.pre_decode(
+            &em_df.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+        );
+        let r1 = sm_resp.post_decode(d_maj, Some(6), 1, true, false);
+        assert_eq!(
+            r0.symbol, "D",
+            "On hop 1 of Root switch (even in Responsive), single-hop transient slash must be blocked"
+        );
+        assert_eq!(
+            r1.symbol, "D/F#",
+            "On hop 2 (req_bass_k=2 satisfied), intentional D/F# commits cleanly"
+        );
+
+        // (b) Balanced (confirm_k = 2): establish C, then transition C -> D with a 1-hop glitch
+        // bass Some(7) ("D/G") followed by root bass None -> commits "D" (NOT "D/G"!).
+        let mut sm_bal = LiveChordSmoother::new(LiveSmootherConfig::from_preset(
+            LiveStabilityPreset::Balanced,
+        ));
+        let em_c = make_prob_emission(&[(c_maj, 0.88)], 0, 0.1);
+        for f in 0..3 {
+            let _ = sm_bal.pre_decode(
+                &em_c.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+            );
+            let _ = sm_bal.post_decode(c_maj, None, f, true, false);
+        }
+        let em_d = make_prob_emission(&[(d_maj, 0.88)], 2, 0.7);
+        let _ = sm_bal.pre_decode(
+            &em_d.chord_log_probs, 0.7, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+        );
+        let _ = sm_bal.post_decode(d_maj, Some(7), 3, true, false); // hop 1 glitch D/G
+        let _ = sm_bal.pre_decode(
+            &em_d.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+        );
+        let b1 = sm_bal.post_decode(d_maj, None, 4, true, false); // hop 2 settles D
+        assert_eq!(b1.symbol, "D", "Transient slash on hop 1 must NOT leak into committed D");
+
+        // Sustained 2-hop D/F# on Balanced commits D/F#
+        let _ = sm_bal.pre_decode(
+            &em_df.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+        );
+        let b2 = sm_bal.post_decode(d_maj, Some(6), 5, true, false);
+        assert_eq!(b2.symbol, "D");
+        let _ = sm_bal.pre_decode(
+            &em_df.chord_log_probs, 0.05, &cqt, -20.0, 2.5, 0.25, true, -44.0,
+        );
+        let b3 = sm_bal.post_decode(d_maj, Some(6), 6, true, false);
+        assert_eq!(b3.symbol, "D/F#");
+    }
+
+    #[test]
+    fn smoother_holds_ringing_open_gate_sustain_against_transient_n_dips_and_drops_on_closed_gate()
+    {
+        let cqt = [0.35_f32; NUM_CQT_BINS];
+        let d_5 = encode_chord_state(2, ChordQuality::Power5);
+        let mut sm = LiveChordSmoother::new(LiveSmootherConfig::from_preset(
+            LiveStabilityPreset::Balanced,
+        ));
+
+        let em_d5 = make_prob_emission(&[(d_5, 0.88)], 2, 0.15);
+        for f in 0..4 {
+            let _ = sm.pre_decode(
+                &em_d5.chord_log_probs, 0.08, &cqt, -19.0, 2.5, 0.25, true, -44.0,
+            );
+            let _ = sm.post_decode(d_5, None, f, true, false);
+        }
+
+        // 10-hop NO_CHORD_STATE dip while strings are still ringing strongly (-20 dBFS >= -50 dBFS)
+        let em_n = make_prob_emission(&[(NO_CHORD_STATE, 0.85)], 12, 0.10);
+        for f in 4..14 {
+            let _ = sm.pre_decode(
+                &em_n.chord_log_probs, 0.10, &cqt, -20.0, 2.0, 0.30, true, -44.0,
+            );
+            let dec = sm.post_decode(NO_CHORD_STATE, None, f, true, false);
+            assert_eq!(
+                dec.symbol, "D5",
+                "Ringing open-gate sustain must not drop to N on frame {f}"
+            );
+        }
+
+        // True silence closes gate -> drops cleanly to N in 1 hop
+        let _ = sm.pre_decode(
+            &em_n.chord_log_probs, 0.85, &cqt, -58.0, 0.4, 0.78, false, -44.0,
+        );
+        let dropped = sm.post_decode(NO_CHORD_STATE, None, 14, false, false);
+        assert_eq!(dropped.symbol, "N");
     }
 }

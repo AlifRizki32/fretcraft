@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useRef } from 'react';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { chordFontScale } from '../lib/dialFit';
 
 interface ChordDialProps {
@@ -16,7 +16,7 @@ interface ChordDialProps {
  * Scales dynamically via `--dial-size` and guarantees any chord symbol (up to 9+ chars)
  * fits cleanly inside the center medallion without truncation or ellipsis.
  */
-export const ChordDial: React.FC<ChordDialProps> = ({
+export const ChordDial: React.FC<ChordDialProps> = memo(({
   chordSymbol,
   eyebrow,
   subtitle,
@@ -31,6 +31,10 @@ export const ChordDial: React.FC<ChordDialProps> = ({
   const fitSymbol = useCallback(() => {
     const el = symbolRef.current;
     if (!el) return;
+    if ([...(el.textContent || '')].length <= 4) {
+      if (el.style.transform) el.style.transform = '';
+      return;
+    }
     el.style.transform = '';
     const cw = el.clientWidth;
     const sw = el.scrollWidth;
@@ -40,8 +44,7 @@ export const ChordDial: React.FC<ChordDialProps> = ({
     }
   }, []);
 
-  useLayoutEffect(() => {
-    fitSymbol();
+  useEffect(() => {
     const labelEl = labelRef.current;
     if (!labelEl || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
@@ -49,6 +52,19 @@ export const ChordDial: React.FC<ChordDialProps> = ({
     });
     observer.observe(labelEl);
     return () => observer.disconnect();
+  }, [fitSymbol]);
+
+  useLayoutEffect(() => {
+    const el = symbolRef.current;
+    if (!el) return;
+    if ([...chordSymbol].length <= 4) {
+      if (el.style.transform) el.style.transform = '';
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      fitSymbol();
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, [chordSymbol, fitSymbol]);
 
   const fontScale = chordFontScale(chordSymbol);
@@ -115,4 +131,4 @@ export const ChordDial: React.FC<ChordDialProps> = ({
       </div>
     </div>
   );
-};
+});

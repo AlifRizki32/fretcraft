@@ -6,6 +6,8 @@
 //! Guarantees batch-identical parity (`max_abs_diff < 1e-4`, bit-exact in practice) across
 //! arbitrary chunk sizes including `1..4096` and small blocks `58..61` samples.
 
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 
 use crate::cqt::{linear_to_log1p, CqtConfig, CqtEngine};
@@ -68,7 +70,11 @@ pub struct StreamProcessor {
     hpf_60hz: BiquadHpf60,
     live_hpf_enabled: bool,
     live_agc: LivePreAgc,
+    live_stream_mode: bool,
+    live_gate_open_hint: bool,
     rms_ring: Vec<f32>,
+    pending_hop_rms: VecDeque<f32>,
+    pending_hop_agc: VecDeque<f32>,
     next_frame_index: usize,
 }
 
@@ -88,7 +94,11 @@ impl StreamProcessor {
             hpf_60hz: BiquadHpf60::new_default_60hz(),
             live_hpf_enabled: false,
             live_agc: LivePreAgc::default(),
+            live_stream_mode: false,
+            live_gate_open_hint: true,
             rms_ring: Vec::with_capacity(config.cqt.hop_size * 2),
+            pending_hop_rms: VecDeque::with_capacity(16),
+            pending_hop_agc: VecDeque::with_capacity(16),
             next_frame_index: 0,
         })
     }
@@ -132,6 +142,22 @@ impl StreamProcessor {
         self.live_agc.config()
     }
 
+    /// Enables or disables Live-Mic gate-aware tuning tracking & post-CQT `1.0x` isolation (`RFC-0009`).
+    ///
+    /// Keep `false` (default) on Golden Vectors & File Studio to preserve 100% bit-exact parity.
+    pub fn set_live_stream_mode(&mut self, enabled: bool) {
+        self.live_stream_mode = enabled;
+        if !enabled {
+            self.live_gate_open_hint = true;
+        }
+    }
+
+    /// Updates the upstream noise-gate state hint used by [`TuningTracker::update_live`] when
+    /// `live_stream_mode` is enabled.
+    pub fn set_live_gate_open_hint(&mut self, gate_open: bool) {
+        self.live_gate_open_hint = gate_open;
+    }
+
     /// Returns the active [`StreamConfig`].
     #[must_use]
     pub const fn config(&self) -> StreamConfig {
@@ -145,7 +171,10 @@ impl StreamProcessor {
         self.tuning.reset();
         self.hpf_60hz.reset();
         self.live_agc.reset();
+        self.live_gate_open_hint = true;
         self.rms_ring.clear();
+        self.pending_hop_rms.clear();
+        self.pending_hop_agc.clear();
         self.next_frame_index = 0;
     }
 
@@ -190,40 +219,61 @@ impl StreamProcessor {
 
         self.rms_ring.extend_from_slice(active_pcm);
         let hop = self.config.cqt.hop_size.max(1);
-        let mut hop_rms_dbs = Vec::new();
+        let agc_active = self.live_agc.is_active();
         while self.rms_ring.len() >= hop {
-            hop_rms_dbs.push(compute_rms_db(&self.rms_ring[..hop]));
+            let hop_slice = &self.rms_ring[..hop];
+            self.pending_hop_rms.push_back(compute_rms_db(hop_slice));
+            let g_hop = if agc_active {
+                let gains = self.live_agc.track_hop_gains_db(hop_slice, hop);
+                gains.first().copied().unwrap_or(self.live_agc.current_gain_db())
+            } else {
+                0.0
+            };
+            self.pending_hop_agc.push_back(g_hop);
             self.rms_ring.drain(..hop);
         }
 
-        // Guardrail #1 (`RFC-0008`): `rms_db` is computed strictly BEFORE Pre-AGC; Pre-AGC scales
-        // ONLY the CQT branch when enabled on Live Mic (zero overhead & bit-exact when inactive).
-        let boosted_cqt_buf;
-        let (cqt_pcm, applied_agc_db): (&[f32], f32) = if self.live_agc.is_active() {
-            let (buf, g_db) = self.live_agc.process_cqt_branch(active_pcm);
-            boosted_cqt_buf = buf;
-            (&boosted_cqt_buf, g_db)
-        } else {
-            (active_pcm, 0.0)
-        };
-
-        let linear_frames = self.cqt.push_linear_frames(cqt_pcm);
+        // Guardrail (`RFC-0008` + `RFC-0009`): Run CqtEngine strictly on UNBOOSTED `1.0x` `active_pcm`
+        // so `raw_log_cqt` and `TuningTracker` always operate on true `1.0x` physical acoustics, and
+        // apply Pre-AGC gain post-CQT exclusively to `tuned_log_cqt` entering the neural network.
+        let linear_frames = self.cqt.push_linear_frames(active_pcm);
         let hop_sec = self.config.cqt.hop_size as f64 / f64::from(TARGET_SAMPLE_RATE);
         let mut out = Vec::with_capacity(linear_frames.len());
+        let use_live_tuning = self.live_stream_mode || self.live_hpf_enabled || agc_active;
 
-        for (i, linear) in linear_frames.into_iter().enumerate() {
+        for linear in linear_frames {
             let raw_log_cqt = linear_to_log1p(linear);
-            let (tuned_log_cqt, est) = if self.config.enable_tuning_compensation {
+            let rms_db = self
+                .pending_hop_rms
+                .pop_front()
+                .unwrap_or_else(|| compute_rms_db(active_pcm));
+            let pop_agc_db = self.pending_hop_agc.pop_front().unwrap_or(0.0);
+            let applied_agc_db = if agc_active { pop_agc_db } else { 0.0 };
+
+            let (tuned_log_cqt, est) = if use_live_tuning {
+                let (mut comp_lin, est) = self.tuning.process_frame_live_linear(
+                    &linear,
+                    self.cfg_enable_tuning(),
+                    self.live_gate_open_hint,
+                );
+                if agc_active && applied_agc_db.abs() > 1e-4 {
+                    let agc_lin = 10.0_f32.powf(applied_agc_db / 20.0);
+                    for v in &mut comp_lin {
+                        let scaled = *v * agc_lin;
+                        *v = if scaled <= 16.0 {
+                            scaled
+                        } else {
+                            16.0 + 4.0 * ((scaled - 16.0) / 4.0).tanh()
+                        };
+                    }
+                }
+                (linear_to_log1p(comp_lin), est)
+            } else if self.config.enable_tuning_compensation {
                 self.tuning.process_frame(&linear)
             } else {
                 let est = self.tuning.update(&linear);
                 (raw_log_cqt, est)
             };
-
-            let rms_db = hop_rms_dbs
-                .get(i)
-                .copied()
-                .unwrap_or_else(|| compute_rms_db(active_pcm));
 
             let frame_index = self.next_frame_index;
             self.next_frame_index += 1;
@@ -239,6 +289,11 @@ impl StreamProcessor {
             });
         }
         out
+    }
+
+    #[inline]
+    const fn cfg_enable_tuning(&self) -> bool {
+        self.config.enable_tuning_compensation
     }
 }
 
@@ -355,5 +410,65 @@ mod tests {
                 "sr={sr} win={win:?} random 1..4096 chunks diff={max_abs_diff_rand}"
             );
         }
+    }
+
+    #[test]
+    fn live_pre_agc_isolates_raw_log_cqt_1x_while_boosting_tuned_nn_branch() {
+        let sr = 48_000_u32;
+        let mut sig = make_complex_guitar_signal(sr, 1.5);
+        for s in &mut sig {
+            *s *= 0.05; // quiet signal (-38 dBFS range)
+        }
+        let cfg = StreamConfig {
+            input_sample_rate: sr,
+            cqt: CqtConfig {
+                window: CausalWindow::hybrid_asym_vqt_default(),
+                hop_size: HOP_SIZE,
+            },
+            tuning: TuningConfig::default(),
+            enable_tuning_compensation: true,
+        };
+
+        let mut proc_off = StreamProcessor::new(cfg).unwrap();
+        proc_off.set_live_hpf(true);
+        proc_off.set_live_stream_mode(true);
+
+        let mut proc_agc = StreamProcessor::new(cfg).unwrap();
+        proc_agc.set_live_hpf(true);
+        proc_agc.set_live_stream_mode(true);
+        proc_agc.set_live_agc(LiveAgcConfig {
+            enabled: true,
+            target_rms_db: -20.0,
+            max_boost_db: 22.0,
+            min_gain_db: -6.0,
+            manual_boost_db: 0.0,
+            noise_floor_db: -58.0,
+        });
+
+        let mut f_off = Vec::new();
+        let mut f_agc = Vec::new();
+        for chunk in sig.chunks(512) {
+            f_off.extend(proc_off.push(chunk).unwrap());
+            f_agc.extend(proc_agc.push(chunk).unwrap());
+        }
+        assert_eq!(f_off.len(), f_agc.len());
+        let last_off = f_off.last().unwrap();
+        let last_agc = f_agc.last().unwrap();
+
+        let mut raw_diff = 0.0_f32;
+        for k in 0..NUM_CQT_BINS {
+            raw_diff = raw_diff.max((last_off.raw_log_cqt[k] - last_agc.raw_log_cqt[k]).abs());
+        }
+        assert!(
+            raw_diff < 1e-6,
+            "raw_log_cqt must stay strictly 1.0x Pre-AGC-isolated, got max diff {raw_diff}"
+        );
+        assert!(last_agc.agc_gain_db > 10.0);
+        let peak_off = last_off.tuned_log_cqt.iter().copied().fold(0.0_f32, f32::max);
+        let peak_agc = last_agc.tuned_log_cqt.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            peak_agc > peak_off * 2.5,
+            "NN tuned_log_cqt branch must still receive Pre-AGC boost ({peak_off:.4} -> {peak_agc:.4})"
+        );
     }
 }

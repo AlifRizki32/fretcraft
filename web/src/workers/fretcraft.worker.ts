@@ -16,6 +16,7 @@
 import * as ort from 'onnxruntime-web/wasm';
 import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import initWasm, {
+  evaluate_live_side_channel,
   WasmFactoredHsmm,
   WasmLiveDecoder,
   WasmLiveNoiseGate,
@@ -55,6 +56,7 @@ import type {
   LiveInputAgcSettings,
   LiveNoiseGateSettings,
   LiveStabilitySettings,
+  LiveVocabModeId,
   ModelManifestJson,
   ModelPrecision,
   OptimizationProfileId,
@@ -86,6 +88,14 @@ interface WasmNoiseGateDecisionJs {
   spectral_flatness: number;
   open_db: number;
   noise_floor_db: number;
+}
+
+interface WasmSideChannelJs {
+  n_eff: number;
+  solo_streak: number;
+  solo_likely: boolean;
+  maj7_overtone_mask: number;
+  slash_bass_allowed_by_root: number[];
 }
 
 interface WasmCalibrationResultJs {
@@ -179,18 +189,26 @@ let voicingSolver: WasmVoicingSolver | null = null;
 
 // Live streaming runtime state
 let liveActive = false;
+let activeLiveSampleRate = 48000;
 let streamProc: WasmStreamProcessor | null = null;
 let liveDecoder: WasmLiveDecoder | null = null;
 let liveNoiseGate: WasmLiveNoiseGate | null = null;
 let liveSmoother: WasmLiveSmoother | null = null;
 let liveVoicingTracker: WasmLiveVoicingTracker | null = null;
 let liveRingBuffer: Float32Array[] = [];
-let liveMetaRing: Array<{ fr: WasmStreamFrameJs; gateDec: WasmNoiseGateDecisionJs }> = [];
+let liveMetaRing: Array<{
+  fr: WasmStreamFrameJs;
+  gateDec: WasmNoiseGateDecisionJs;
+  sideDec: WasmSideChannelJs;
+}> = [];
+let liveHoldRing: Array<{ transientHold: boolean; gateOpen: boolean }> = [];
+let liveSoloStreak = 0;
 let liveLastVoicingKey = '';
 let liveLastVoicing: VoicingData | null = null;
 let liveNoiseSettings: LiveNoiseGateSettings = { ...DEFAULT_NOISE_GATE_SETTINGS };
 let liveStabilitySettings: LiveStabilitySettings = { ...DEFAULT_LIVE_STABILITY_SETTINGS };
 let liveAgcSettings: LiveInputAgcSettings = { ...DEFAULT_LIVE_INPUT_AGC_SETTINGS };
+let liveVocabMode: LiveVocabModeId = 'standard';
 let liveConfig = {
   viterbiLag: DSP_CONTRACT.liveViterbiLagDefault as ViterbiLag,
   tuning: 'eadgbe' as TuningId,
@@ -404,6 +422,8 @@ function resetLiveObjects(): void {
   }
   liveRingBuffer = [];
   liveMetaRing = [];
+  liveHoldRing = [];
+  liveSoloStreak = 0;
   liveLastVoicingKey = '';
   liveLastVoicing = null;
   livePcmQueue.length = 0;
@@ -415,12 +435,14 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     return;
   }
   resetLiveObjects();
+  activeLiveSampleRate = req.inputSampleRate;
   const dsp = getDspParams();
   liveNoiseSettings = { ...req.noiseGate };
   liveStabilitySettings = { ...req.stability };
   liveAgcSettings = req.inputAgc
     ? { ...req.inputAgc }
     : { ...DEFAULT_LIVE_INPUT_AGC_SETTINGS };
+  liveVocabMode = req.vocabMode ?? 'standard';
   const hpfOn = Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled);
 
   streamProc = new WasmStreamProcessor(
@@ -434,6 +456,7 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     req.enableTuningCompensation,
     hpfOn
   );
+  streamProc.set_live_stream_mode(true);
   streamProc.set_live_agc(
     liveAgcSettings.autoGainEnabled,
     liveAgcSettings.targetRmsDb,
@@ -463,11 +486,15 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     liveNoiseSettings.gateEnabled
   );
   liveSmoother = new WasmLiveSmoother(liveStabilitySettings.preset, liveStabilitySettings.enabled);
+  liveSmoother.set_min_confidence(liveNoiseSettings.minChordConfidence);
+  liveSmoother.set_vocab_mode(liveVocabMode);
   liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
 
   // Initialize rolling ring buffer of W zero raw log1p frames + L_a causal metadata FIFO
   liveRingBuffer = Array.from({ length: dsp.windowLen }, () => new Float32Array(NUM_CQT_BINS));
   liveMetaRing = [];
+  liveHoldRing = [];
+  liveSoloStreak = 0;
   liveActive = true;
 }
 
@@ -488,6 +515,9 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
   liveStabilitySettings = { ...req.stability };
   if (req.inputAgc) {
     liveAgcSettings = { ...req.inputAgc };
+  }
+  if (req.vocabMode) {
+    liveVocabMode = req.vocabMode;
   }
 
   if (liveActive && streamProc) {
@@ -511,10 +541,13 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
   }
   if (liveActive && liveSmoother) {
     liveSmoother.set_preset(liveStabilitySettings.preset, liveStabilitySettings.enabled);
+    liveSmoother.set_min_confidence(liveNoiseSettings.minChordConfidence);
+    liveSmoother.set_vocab_mode(liveVocabMode);
   }
   if (liveActive && lagChanged) {
     if (liveDecoder) liveDecoder.free();
     liveDecoder = buildLiveDecoderForLag(req.viterbiLag);
+    liveHoldRing = [];
   }
   if (liveActive && voicingChanged) {
     if (liveVoicingTracker) liveVoicingTracker.free();
@@ -550,14 +583,19 @@ async function drainLiveQueue(): Promise<void> {
     ) {
       // Guardrail #2 (`RFC-0008`): Never drop raw PCM samples! Always run sequential DSP
       // (`streamProc.push`), `liveNoiseGate`, and `liveMetaRing` (`L_a + 1`) on every chunk.
-      // Only when ONNX backlog accumulates (`>= 6` queued chunks, e.g. Mobile CDP 4x throttle),
+      // Only when ONNX backlog reaches ~170 ms (`>= 16` chunks @ 48 kHz, e.g. Mobile CDP 4x),
       // coalesce intermediate hops so ONNX runs on the freshest hop without ballooning lag.
-      const coalesceBurst = livePcmQueue.length >= 6;
+      const coalesceThresholdChunks = Math.max(
+        12,
+        Math.round((0.17 * activeLiveSampleRate) / 512)
+      );
+      const coalesceBurst = livePcmQueue.length >= coalesceThresholdChunks;
       const chunksToDrain = coalesceBurst ? livePcmQueue.length : 1;
 
       const pendingHops: Array<{
         alignedFr: WasmStreamFrameJs;
         alignedGate: WasmNoiseGateDecisionJs;
+        alignedSide: WasmSideChannelJs;
         latestFr: WasmStreamFrameJs;
         dspPerFrame: number;
       }> = [];
@@ -576,16 +614,10 @@ async function drainLiveQueue(): Promise<void> {
 
         for (let fIdx = 0; fIdx < frames.length; fIdx++) {
           const fr = frames[fIdx];
-          liveRingBuffer.shift();
-          liveRingBuffer.push(Float32Array.from(fr.tuned_log_cqt));
 
-          const appliedAgcDb = fr.agc_gain_db ?? 0;
+          // `RFC-0009` 1.0x Isolation: `fr.raw_log_cqt` is strictly pre-AGC 1.0x CQT!
           const gateDec: WasmNoiseGateDecisionJs = liveNoiseGate
-            ? (liveNoiseGate.process_frame_with_agc(
-                fr.rms_db,
-                fr.raw_log_cqt,
-                appliedAgcDb
-              ) as WasmNoiseGateDecisionJs)
+            ? (liveNoiseGate.process_frame(fr.rms_db, fr.raw_log_cqt) as WasmNoiseGateDecisionJs)
             : {
                 gate_open: true,
                 rms_db: fr.rms_db,
@@ -594,18 +626,27 @@ async function drainLiveQueue(): Promise<void> {
                 open_db: liveNoiseSettings.openDb,
                 noise_floor_db: liveNoiseSettings.openDb - 10,
               };
+          streamProc.set_live_gate_open_hint(gateDec.gate_open);
           streamProc.set_live_agc_noise_floor(gateDec.noise_floor_db);
+
+          const sideDec = evaluate_live_side_channel(
+            fr.raw_log_cqt,
+            gateDec.gate_open,
+            liveSoloStreak
+          ) as WasmSideChannelJs;
+          liveSoloStreak = sideDec.solo_streak;
 
           // Causal `L_a = 2` (`92.88 ms`) Delay Line (`RFC-0008` Tier 1 #1):
           // Pair ONNX predictions (`target_pos = W - 1 - L_a = 29`) with the exact frame metadata
-          // & gate decision belonging to `t - L_a` instead of the unpredicted newest frame `t`.
-          liveMetaRing.push({ fr, gateDec });
+          // & gate + side-channel decisions belonging to `t - L_a`.
+          liveMetaRing.push({ fr, gateDec, sideDec });
           const aligned =
-            liveMetaRing.length > dsp.lookahead ? liveMetaRing.shift()! : { fr, gateDec };
+            liveMetaRing.length > dsp.lookahead ? liveMetaRing.shift()! : { fr, gateDec, sideDec };
 
           pendingHops.push({
             alignedFr: aligned.fr,
             alignedGate: aligned.gateDec,
+            alignedSide: aligned.sideDec,
             latestFr: fr,
             dspPerFrame,
           });
@@ -617,14 +658,18 @@ async function drainLiveQueue(): Promise<void> {
       }
 
       const startInferIdx = coalesceBurst && pendingHops.length > 1 ? pendingHops.length - 1 : 0;
-      if (startInferIdx > 0 && liveSmoother) {
+      if (startInferIdx > 0) {
         for (let skipIdx = 0; skipIdx < startInferIdx; skipIdx++) {
           const skipped = pendingHops[skipIdx];
-          liveSmoother.observe_skipped_frame(
-            skipped.alignedFr.raw_log_cqt,
-            skipped.alignedGate.rms_db,
-            skipped.alignedGate.gate_open
-          );
+          liveRingBuffer.shift();
+          liveRingBuffer.push(Float32Array.from(skipped.latestFr.tuned_log_cqt));
+          if (liveSmoother) {
+            liveSmoother.observe_skipped_frame(
+              skipped.alignedFr.raw_log_cqt,
+              skipped.alignedGate.rms_db,
+              skipped.alignedGate.gate_open
+            );
+          }
         }
       }
 
@@ -632,7 +677,10 @@ async function drainLiveQueue(): Promise<void> {
 
       for (let hIdx = startInferIdx; hIdx < pendingHops.length; hIdx++) {
         if (!liveActive || !session || !liveDecoder || !liveVoicingTracker) break;
-        const { alignedFr, alignedGate, latestFr, dspPerFrame } = pendingHops[hIdx];
+        const { alignedFr, alignedGate, alignedSide, latestFr, dspPerFrame } = pendingHops[hIdx];
+
+        liveRingBuffer.shift();
+        liveRingBuffer.push(Float32Array.from(latestFr.tuned_log_cqt));
 
         // Normalize W x 144 window in-place
         for (let w = 0; w < dsp.windowLen; w++) {
@@ -693,11 +741,21 @@ async function drainLiveQueue(): Promise<void> {
               alignedGate.gate_open,
               liveNoiseSettings.minChordConfidence,
               0.06,
-              0.94,
+              0.80,
               stayBias,
-              bndReleaseThr
+              bndReleaseThr,
+              liveVocabMode,
+              alignedSide.maj7_overtone_mask,
+              Uint16Array.from(alignedSide.slash_bass_allowed_by_root)
             ) as WasmLiveDecisionJs)
           : (liveDecoder.step(chordLp, bassLp, bndProb) as WasmLiveDecisionJs);
+
+        // Pair `dec.committed` (`t - L_v`) strictly with frame `(t - L_v)`'s own `transientHold` & `gateOpen`.
+        liveHoldRing.push({ transientHold, gateOpen: alignedGate.gate_open });
+        const committedMeta =
+          liveHoldRing.length > liveConfig.viterbiLag
+            ? liveHoldRing.shift()!
+            : { transientHold, gateOpen: alignedGate.gate_open };
 
         // Lapis 4 (Root-Family Display Hysteresis & K-Frame Confirmation) applied to committed output
         const rawCommitted = dec.committed;
@@ -711,8 +769,8 @@ async function drainLiveQueue(): Promise<void> {
                 rawTargetState,
                 rawTargetBass,
                 rawTargetIdx,
-                alignedGate.gate_open,
-                transientHold
+                committedMeta.gateOpen,
+                committedMeta.transientHold
               ) as WasmPostDecodeDecisionJs)
             : null;
         const tInf1 = performance.now();
@@ -781,7 +839,9 @@ async function drainLiveQueue(): Promise<void> {
           soloLikely: isLowConfidenceOrSolo(
             dec.tentative_confidence,
             dec.top2_confidence,
-            dec.tentative_state
+            dec.tentative_state,
+            liveNoiseSettings.minChordConfidence,
+            alignedSide.solo_likely
           ),
           gateOpen: alignedGate.gate_open,
           rmsDb: Number(alignedGate.rms_db.toFixed(1)),
@@ -792,6 +852,8 @@ async function drainLiveQueue(): Promise<void> {
           gateOpenDb: Number(alignedGate.open_db.toFixed(1)),
           stabilityPreset: liveStabilitySettings.preset,
           stabilityEnabled: liveStabilitySettings.enabled,
+          vocabMode: liveVocabMode,
+          polyphonyNeff: Number(alignedSide.n_eff.toFixed(2)),
           transientHoldActive: transientHold,
           confirmStreak: postDec?.confirm_streak ?? 0,
           smoothedMargin: Number((postDec?.smoothed_margin ?? 0).toFixed(3)),
@@ -1128,6 +1190,12 @@ async function handleLiveDiagnosePcm(
   const dsp = getDspParams();
   const inputName = ortSession.inputNames[0] ?? 'cqt_window';
 
+  const diagNoise = { ...liveNoiseSettings };
+  const diagStability = { ...liveStabilitySettings };
+  const diagAgc = { ...liveAgcSettings };
+  const diagLag = liveConfig.viterbiLag;
+  const diagVocab: LiveVocabModeId = req.vocabMode ?? liveVocabMode;
+
   const extractStreamFrames = (hpfOn: boolean, agcOn: boolean): WasmStreamFrameJs[] => {
     const proc = new WasmStreamProcessor(
       req.sampleRate,
@@ -1140,20 +1208,55 @@ async function handleLiveDiagnosePcm(
       true,
       hpfOn
     );
+    if (hpfOn || agcOn) {
+      proc.set_live_stream_mode(true);
+    }
+    let diagGate: WasmLiveNoiseGate | null = null;
     if (agcOn) {
-      proc.set_live_agc(true, -20.0, 22.0, 0.0, -54.0);
+      proc.set_live_agc(
+        diagAgc.autoGainEnabled,
+        diagAgc.targetRmsDb,
+        22.0,
+        diagAgc.manualBoostDb,
+        diagNoise.openDb - 10
+      );
+      diagGate = new WasmLiveNoiseGate(
+        diagNoise.preset,
+        diagNoise.openDb,
+        diagNoise.minHarmonicity,
+        diagNoise.harmonicGateEnabled,
+        diagNoise.gateEnabled
+      );
+      diagGate.update_config(
+        diagNoise.openDb,
+        diagNoise.minHarmonicity,
+        diagNoise.maxSpectralFlatness,
+        diagNoise.harmonicGateEnabled,
+        diagNoise.gateEnabled
+      );
     }
     const all: WasmStreamFrameJs[] = [];
     try {
       const chunk = 512;
+      const pushAndTrack = (frs: WasmStreamFrameJs[]) => {
+        for (const f of frs) {
+          if (diagGate) {
+            const g = diagGate.process_frame(f.rms_db, f.raw_log_cqt) as WasmNoiseGateDecisionJs;
+            proc.set_live_gate_open_hint(g.gate_open);
+            proc.set_live_agc_noise_floor(g.noise_floor_db);
+          }
+          all.push(f);
+        }
+      };
       for (let off = 0; off < req.samples.length; off += chunk) {
         const sub = req.samples.subarray(off, Math.min(req.samples.length, off + chunk));
-        const frs = proc.push(sub) as WasmStreamFrameJs[];
-        for (const f of frs) all.push(f);
+        pushAndTrack(proc.push(sub) as WasmStreamFrameJs[]);
       }
-      const tail = proc.flush() as WasmStreamFrameJs[];
-      for (const f of tail) all.push(f);
+      pushAndTrack(proc.flush() as WasmStreamFrameJs[]);
     } finally {
+      if (diagGate) {
+        diagGate.free();
+      }
       proc.free();
     }
     return all;
@@ -1308,23 +1411,46 @@ async function handleLiveDiagnosePcm(
   }
 
   // Path 4: Full Stage 06F Stack (Soft Pre-AGC + L_a=2 aligned Gate + Root-Family Smoother) + Hop Traces
-  const gate06f = new WasmLiveNoiseGate('normal', -44, 1.08, true, true);
-  const dec06f = buildLiveDecoderForLag(2);
-  const smooth06f = new WasmLiveSmoother('balanced', true);
+  const gate06f = new WasmLiveNoiseGate(
+    diagNoise.preset,
+    diagNoise.openDb,
+    diagNoise.minHarmonicity,
+    diagNoise.harmonicGateEnabled,
+    diagNoise.gateEnabled
+  );
+  gate06f.update_config(
+    diagNoise.openDb,
+    diagNoise.minHarmonicity,
+    diagNoise.maxSpectralFlatness,
+    diagNoise.harmonicGateEnabled,
+    diagNoise.gateEnabled
+  );
+  const dec06f = buildLiveDecoderForLag(diagLag);
+  const smooth06f = new WasmLiveSmoother(diagStability.preset, diagStability.enabled);
+  smooth06f.set_min_confidence(diagNoise.minChordConfidence);
+  smooth06f.set_vocab_mode(diagVocab);
   const fullSymbols: string[] = [];
   const hopTraces: DiagnosticHopTrace[] = [];
-  const metaRing: Array<{ fr: WasmStreamFrameJs; gate: WasmNoiseGateDecisionJs }> = [];
+  const metaRing: Array<{
+    fr: WasmStreamFrameJs;
+    gate: WasmNoiseGateDecisionJs;
+    side: WasmSideChannelJs;
+  }> = [];
+  const diagHoldRing: Array<{ transientHold: boolean; gateOpen: boolean }> = [];
+  let diagSoloStreak = 0;
 
   try {
     for (let t = 0; t < agcFrames.length; t++) {
       const fr = agcFrames[t];
-      const gate = gate06f.process_frame_with_agc(
-        fr.rms_db,
+      const gate = gate06f.process_frame(fr.rms_db, fr.raw_log_cqt) as WasmNoiseGateDecisionJs;
+      const side = evaluate_live_side_channel(
         fr.raw_log_cqt,
-        fr.agc_gain_db ?? 0
-      ) as WasmNoiseGateDecisionJs;
-      metaRing.push({ fr, gate });
-      const aligned = metaRing.length > dsp.lookahead ? metaRing.shift()! : { fr, gate };
+        gate.gate_open,
+        diagSoloStreak
+      ) as WasmSideChannelJs;
+      diagSoloStreak = side.solo_streak;
+      metaRing.push({ fr, gate, side });
+      const aligned = metaRing.length > dsp.lookahead ? metaRing.shift()! : { fr, gate, side };
 
       const rawCLp = Float32Array.from(
         agcInf.chordLpFlat.subarray(t * NUM_CHORD_STATES, (t + 1) * NUM_CHORD_STATES)
@@ -1392,12 +1518,24 @@ async function handleLiveDiagnosePcm(
         bLp,
         bnd,
         aligned.gate.gate_open,
-        0.36,
+        diagNoise.minChordConfidence,
         0.06,
-        0.94,
+        0.80,
         pre.stay_bias,
-        pre.boundary_release_threshold
+        pre.boundary_release_threshold,
+        diagVocab,
+        aligned.side.maj7_overtone_mask,
+        Uint16Array.from(aligned.side.slash_bass_allowed_by_root)
       ) as WasmLiveDecisionJs;
+
+      diagHoldRing.push({
+        transientHold: pre.transient_hold_active,
+        gateOpen: aligned.gate.gate_open,
+      });
+      const diagCommitMeta =
+        diagHoldRing.length > diagLag
+          ? diagHoldRing.shift()!
+          : { transientHold: pre.transient_hold_active, gateOpen: aligned.gate.gate_open };
 
       const rawComm = decOut.committed;
       const postOut = rawComm
@@ -1405,8 +1543,8 @@ async function handleLiveDiagnosePcm(
             rawComm.state,
             rawComm.bass,
             rawComm.frame_index,
-            aligned.gate.gate_open,
-            pre.transient_hold_active
+            diagCommitMeta.gateOpen,
+            diagCommitMeta.transientHold
           ) as WasmPostDecodeDecisionJs)
         : null;
 
@@ -1444,6 +1582,7 @@ async function handleLiveDiagnosePcm(
         rawStateProb: Number(probs[sTop1].toFixed(3)),
         rawStateTop2: stateBassToSymbol(sTop2, null),
         boundaryProb: Number(bnd.toFixed(3)),
+        rawOnnxSymbol: agcSymbols[t] ?? rawSymbols[t] ?? 'N',
         viterbiCommitted: vitSym,
         smootherDisplayed: dispSym,
         killReason,

@@ -18,7 +18,7 @@ interface ChordCompositionPanelProps {
  * - Constituent note pills highlighting Root (`R`) and slash/inversion Bass
  * - Per-string sounded note + octave mapping (`S6 -> S1`) synced to tuning & Capo.
  */
-export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = ({
+export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = React.memo(({
   harteOrSymbol,
   state,
   bass,
@@ -111,4 +111,4 @@ export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = ({
       )}
     </section>
   );
-};
+});

@@ -119,6 +119,8 @@ export type NoiseGatePresetId = 'quiet' | 'normal' | 'noisy';
 
 export type LiveStabilityPresetId = 'responsive' | 'balanced' | 'ultra_stable';
 
+export type LiveVocabModeId = 'simple' | 'standard' | 'pro';
+
 export interface LiveStabilitySettings {
   preset: LiveStabilityPresetId;
   enabled: boolean;
@@ -178,6 +180,7 @@ export interface DiagnosticHopTrace {
   rawStateProb: number;
   rawStateTop2: string;
   boundaryProb: number;
+  rawOnnxSymbol?: string;
   viterbiCommitted: string;
   smootherDisplayed: string;
   killReason: DiagnosticKillReason;
@@ -234,6 +237,8 @@ export interface LiveChordUpdate {
   gateOpenDb: number;
   stabilityPreset: LiveStabilityPresetId;
   stabilityEnabled: boolean;
+  vocabMode: LiveVocabModeId;
+  polyphonyNeff: number;
   transientHoldActive: boolean;
   confirmStreak: number;
   smoothedMargin: number;
@@ -340,6 +345,7 @@ export type WorkerRequest =
       noiseGate: LiveNoiseGateSettings;
       stability: LiveStabilitySettings;
       inputAgc?: LiveInputAgcSettings;
+      vocabMode?: LiveVocabModeId;
     }
   | {
       type: 'live_config';
@@ -350,12 +356,14 @@ export type WorkerRequest =
       noiseGate: LiveNoiseGateSettings;
       stability: LiveStabilitySettings;
       inputAgc?: LiveInputAgcSettings;
+      vocabMode?: LiveVocabModeId;
     }
   | {
       type: 'live_diagnose_pcm';
       requestId: string;
       samples: Float32Array;
       sampleRate: number;
+      vocabMode?: LiveVocabModeId;
     }
   | {
       type: 'live_calibrate_start';

@@ -22,6 +22,7 @@ import type {
   LiveNoiseGateSettings,
   LiveStabilityPresetId,
   LiveStabilitySettings,
+  LiveVocabModeId,
   NoiseGatePresetId,
   OptimizationProfileId,
   RoomCalibrationSummary,
@@ -49,6 +50,7 @@ interface LiveMicViewProps {
     noiseGate: LiveNoiseGateSettings;
     stability: LiveStabilitySettings;
     inputAgc: LiveInputAgcSettings;
+    vocabMode: LiveVocabModeId;
   }) => void;
   onUpdateLiveConfig: (params: {
     viterbiLag: ViterbiLag;
@@ -58,6 +60,7 @@ interface LiveMicViewProps {
     noiseGate: LiveNoiseGateSettings;
     stability: LiveStabilitySettings;
     inputAgc: LiveInputAgcSettings;
+    vocabMode: LiveVocabModeId;
   }) => void;
   onPushPcm: (samples: Float32Array) => void;
   onCalibrateStart: () => void;
@@ -93,6 +96,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const [inputAgc, setInputAgc] = useState<LiveInputAgcSettings>(() => ({
     ...DEFAULT_LIVE_INPUT_AGC_SETTINGS,
   }));
+  const [vocabMode, setVocabMode] = useState<LiveVocabModeId>('standard');
   const [calibrating, setCalibrating] = useState(false);
   const [vuState, setVuState] = useState({ dbfs: -120, clipped: false });
   const [recentChords, setRecentChords] = useState<Array<{ symbol: string; harte: string }>>([]);
@@ -103,6 +107,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const calTimerRef = useRef<number | null>(null);
+  const lastVuRenderMsRef = useRef<number>(0);
   const sustainAuditRef = useRef<{
     activePeakDb: number;
     activeStartMs: number;
@@ -135,6 +140,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
       audioCtxRef.current = null;
     }
     setMicActive(false);
+    lastVuRenderMsRef.current = 0;
     setVuState({ dbfs: -120, clipped: false });
     setOsApoSuspected(false);
     sustainAuditRef.current = { activePeakDb: -120, activeStartMs: 0, abruptChokeCount: 0 };
@@ -161,9 +167,29 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
 
   useEffect(() => {
     if (micActive) {
-      onUpdateLiveConfig({ viterbiLag, tuning, capo, profile, noiseGate, stability, inputAgc });
+      onUpdateLiveConfig({
+        viterbiLag,
+        tuning,
+        capo,
+        profile,
+        noiseGate,
+        stability,
+        inputAgc,
+        vocabMode,
+      });
     }
-  }, [micActive, viterbiLag, tuning, capo, profile, noiseGate, stability, inputAgc, onUpdateLiveConfig]);
+  }, [
+    micActive,
+    viterbiLag,
+    tuning,
+    capo,
+    profile,
+    noiseGate,
+    stability,
+    inputAgc,
+    vocabMode,
+    onUpdateLiveConfig,
+  ]);
 
   const handleSelectPreset = (preset: NoiseGatePresetId) => {
     setNoiseGate((prev) => applyNoiseGatePreset(preset, prev));
@@ -187,34 +213,13 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const startMicPipeline = async () => {
     if (!modelReady) return;
     setMicError(null);
+    lastVuRenderMsRef.current = 0;
     setRecentChords([]);
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error('getUserMedia is unavailable in this browser context.');
       }
-
-      // Locked raw audio contract: AEC/NS/AGC MUST all be false
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-        video: false,
-      });
-      mediaStreamRef.current = stream;
-      const trackSettings = stream.getAudioTracks()[0]?.getSettings?.();
-      if (
-        trackSettings &&
-        (trackSettings.noiseSuppression === true || trackSettings.autoGainControl === true)
-      ) {
-        setOsApoSuspected(true);
-      } else {
-        setOsApoSuspected(false);
-      }
-      setOsApoDismissed(false);
-      sustainAuditRef.current = { activePeakDb: -120, activeStartMs: 0, abruptChokeCount: 0 };
 
       const AudioCtx =
         window.AudioContext ||
@@ -231,9 +236,10 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         await ctx.resume();
       }
 
+      // Pre-load AudioWorklet & prepare worker BEFORE `getUserMedia` resolves so initial live /
+      // fake-capture audio frames are never discarded during `addModule()` (`RFC-0009`).
       await ctx.audioWorklet.addModule('/audio/pcm-capture-worklet.js');
 
-      const source = ctx.createMediaStreamSource(stream);
       const worklet = new AudioWorkletNode(ctx, 'fretcraft-pcm-capture', {
         numberOfInputs: 1,
         numberOfOutputs: 1,
@@ -244,7 +250,6 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
 
       const zeroGain = ctx.createGain();
       zeroGain.gain.value = 0;
-      source.connect(worklet);
       worklet.connect(zeroGain);
       zeroGain.connect(ctx.destination);
 
@@ -259,6 +264,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         noiseGate,
         stability,
         inputAgc,
+        vocabMode,
       });
 
       worklet.port.onmessage = (ev: MessageEvent) => {
@@ -266,11 +272,15 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         if (!msg || msg.type !== 'pcm') return;
         const dbfs = Number(msg.dbfs);
         recordAudioChunkLevel(dbfs);
-        setVuState({ dbfs, clipped: Boolean(msg.clipped) });
+        const nowMs = performance.now();
+        const isClipped = Boolean(msg.clipped);
+        if (isClipped || nowMs - lastVuRenderMsRef.current >= 36) {
+          lastVuRenderMsRef.current = nowMs;
+          setVuState({ dbfs, clipped: isClipped });
+        }
 
         // Lightweight OS Audio Enhancements / Realtek speech-gate sustain-choke detector (`RFC-0008`):
         // Flags repeated unnatural cliff drops (> 28 dB drop to < -64 dBFS within 80..360 ms of an active strum).
-        const nowMs = performance.now();
         const sa = sustainAuditRef.current;
         if (dbfs > -28) {
           if (sa.activeStartMs === 0 || dbfs > sa.activePeakDb) {
@@ -296,6 +306,34 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
           onPushPcm(msg.samples);
         }
       };
+
+      // Locked raw audio contract: AEC/NS/AGC MUST all be false (`channelCount: ideal 1`)
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: { ideal: 1 },
+        },
+        video: false,
+      });
+      mediaStreamRef.current = stream;
+      const trackSettings = stream.getAudioTracks()[0]?.getSettings?.();
+      if (
+        trackSettings &&
+        (trackSettings.noiseSuppression === true || trackSettings.autoGainControl === true)
+      ) {
+        setOsApoSuspected(true);
+      } else {
+        setOsApoSuspected(false);
+      }
+      setOsApoDismissed(false);
+      sustainAuditRef.current = { activePeakDb: -120, activeStartMs: 0, abruptChokeCount: 0 };
+      if (ctx.state === 'suspended') {
+        void ctx.resume();
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      source.connect(worklet);
 
       setMicActive(true);
     } catch (err) {
@@ -773,6 +811,32 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                         </button>
                       ))}
                     </div>
+                  </div>
+                </div>
+
+                <div className="settings-inline-row" style={{ marginTop: 8 }}>
+                  <span className="control-label">{t('live.vocabModeLabel')}</span>
+                  <div
+                    className="seg-group"
+                    role="group"
+                    aria-label={t('live.vocabModeLabel')}
+                    data-testid="vocab-mode-selector"
+                  >
+                    {(['simple', 'standard', 'pro'] as LiveVocabModeId[]).map((vm) => (
+                      <button
+                        key={vm}
+                        type="button"
+                        className={`seg-btn ${vocabMode === vm ? 'selected' : ''}`}
+                        onClick={() => setVocabMode(vm)}
+                        data-testid={`vocab-mode-${vm}`}
+                      >
+                        {vm === 'simple'
+                          ? t('live.vocabSimple')
+                          : vm === 'standard'
+                            ? t('live.vocabStandard')
+                            : t('live.vocabPro')}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>

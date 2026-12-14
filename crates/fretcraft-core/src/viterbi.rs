@@ -213,6 +213,97 @@ impl ChordLabel {
     }
 }
 
+/// Vocabulary complexity modes for Live Mic chord decoding (`RFC-0009`).
+///
+/// Offline `File Studio` ([`FactoredHsmm`]) and `shared/chord_vocab.json` remain untouched (`133` states).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LiveVocabMode {
+    /// `37`-state vocabulary: `Maj`, `Min`, `5` (Power Chord), `N` (slash bass disabled).
+    Simple,
+    /// `73`-state default vocabulary: `maj, min, 7, maj7, min7, 5`, `N` + octave-order verified slash.
+    #[default]
+    Standard,
+    /// Full `133`-state vocabulary (`sus2, sus4, dim, aug, hdim7`) with calibrated Occam complexity penalty + verified slash.
+    Pro,
+}
+
+impl LiveVocabMode {
+    /// Parses vocabulary mode identifiers case-insensitively (`"simple"`, `"standard"`, `"pro"`).
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "simple" | "sederhana" | "37" => Self::Simple,
+            "pro" | "full" | "133" => Self::Pro,
+            _ => Self::Standard,
+        }
+    }
+
+    /// Canonical lowercase identifier string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Standard => "standard",
+            Self::Pro => "pro",
+        }
+    }
+}
+
+/// Live-Mic conditioned Bass decoding (`RFC-0009`): enforces `Simple` no-slash, stricter
+/// chord-tone/non-chord priors, and the `1.0x` Octave-Order low-CQT fundamental mask (`bins 0..66`).
+#[must_use]
+pub fn decode_conditioned_bass_live(
+    state: usize,
+    bass_log_probs: &[f32; NUM_BASS_CLASSES],
+    vocab_mode: LiveVocabMode,
+    slash_bass_allowed_by_root: &[u16; NUM_ROOTS],
+) -> Option<u8> {
+    let (root, quality) = decode_chord_state(state)?;
+    if vocab_mode == LiveVocabMode::Simple {
+        return Some(root);
+    }
+    let intervals = quality.intervals();
+    let allowed_mask = slash_bass_allowed_by_root[usize::from(root)];
+    let (chord_tone_prior, non_chord_prior) = match vocab_mode {
+        LiveVocabMode::Simple => (-100.0_f64, -100.0_f64),
+        LiveVocabMode::Standard => (-0.22_f64, -2.60_f64),
+        LiveVocabMode::Pro => (-0.20_f64, -2.20_f64),
+    };
+
+    let mut best_class = root as usize;
+    let mut best_score = f64::NEG_INFINITY;
+
+    for (cls, &lp) in bass_log_probs.iter().enumerate() {
+        let prior = if cls == NUM_ROOTS {
+            -0.30_f64
+        } else {
+            let bass_pc = cls as u8;
+            let rel = (bass_pc + NUM_ROOTS as u8 - root) % NUM_ROOTS as u8;
+            if rel == 0 {
+                0.0_f64
+            } else if (allowed_mask & (1_u16 << bass_pc)) == 0 {
+                // Rejected by 1.0x Octave-Order fundamental guard (bass peak not below Root)
+                continue;
+            } else if intervals.contains(&rel) {
+                chord_tone_prior
+            } else {
+                non_chord_prior
+            }
+        };
+        let score = f64::from(lp) + prior;
+        if score > best_score {
+            best_score = score;
+            best_class = cls;
+        }
+    }
+
+    if best_class == NUM_ROOTS {
+        Some(root)
+    } else {
+        Some(best_class as u8)
+    }
+}
+
 /// Decodes the 13-class Bass head conditionally on the winning 133-state chord.
 ///
 /// Class `0..12` correspond to pitch classes `C..B`, and class `12` represents `None/No-Bass`.
@@ -283,7 +374,7 @@ pub struct LiveDecoderConfig {
 impl Default for LiveDecoderConfig {
     fn default() -> Self {
         Self {
-            lag: 4,
+            lag: 2,
             self_transition_min: 0.20,
             self_transition_max: 0.97,
         }
@@ -338,18 +429,27 @@ pub struct LiveGatingOptions {
     pub stay_bias: f64,
     /// Boundary probability knee above which `stay_bias` releases rapidly (`RFC-0007`, default `0.38`).
     pub boundary_release_threshold: f32,
+    /// Hierarchical Live Mic chord vocabulary granularity (`Simple` / `Standard` / `Pro`, `RFC-0009`).
+    pub vocab_mode: LiveVocabMode,
+    /// Bitmask (`1 << root`) of roots whose `+11` st energy stems from Major-3rd 3rd-harmonic overtone (`RFC-0009`).
+    pub maj7_overtone_mask: u16,
+    /// Per-root bitmask (`1 << bass_pc`) of Octave-Order verified bass pitch classes (`RFC-0009`).
+    pub slash_bass_allowed_by_root: [u16; NUM_ROOTS],
 }
 
 impl Default for LiveGatingOptions {
     fn default() -> Self {
         Self {
             gate_open: true,
-            min_chord_confidence: 0.42,
+            min_chord_confidence: 0.36,
             live_no_chord_entry_prob: 0.06,
             live_no_chord_stay_prob: 0.94,
             closed_gate_n_boost: 6.0,
             stay_bias: 0.0,
             boundary_release_threshold: 0.38,
+            vocab_mode: LiveVocabMode::Standard,
+            maj7_overtone_mask: 0,
+            slash_bass_allowed_by_root: [0x0FFF; NUM_ROOTS],
         }
     }
 }
@@ -367,6 +467,11 @@ pub struct LiveDecoder {
     backpointers: Vec<[u16; NUM_CHORD_STATES]>,
     /// Bass log-prob ring matching pending uncommitted frames.
     pending_bass: Vec<[f32; NUM_BASS_CLASSES]>,
+    /// Per-root Octave-Order slash allowance masks aligned with pending frames.
+    pending_slash_masks: Vec<[u16; NUM_ROOTS]>,
+    /// Short causal EMA (`alpha = 0.45`) over live `bass_log_probs` (`RFC-0009`).
+    live_bass_ema: [f32; NUM_BASS_CLASSES],
+    live_bass_ema_init: bool,
     /// Pending frame indices awaiting commit.
     pending_indices: Vec<usize>,
     /// Number of ingested frames so far.
@@ -394,6 +499,9 @@ impl LiveDecoder {
             viterbi: [uniform; NUM_CHORD_STATES],
             backpointers: Vec::with_capacity(config.lag + 2),
             pending_bass: Vec::with_capacity(config.lag + 2),
+            pending_slash_masks: Vec::with_capacity(config.lag + 2),
+            live_bass_ema: [0.0; NUM_BASS_CLASSES],
+            live_bass_ema_init: false,
             pending_indices: Vec::with_capacity(config.lag + 2),
             frame_count: 0,
         })
@@ -412,6 +520,9 @@ impl LiveDecoder {
         self.viterbi = [uniform; NUM_CHORD_STATES];
         self.backpointers.clear();
         self.pending_bass.clear();
+        self.pending_slash_masks.clear();
+        self.live_bass_ema = [0.0; NUM_BASS_CLASSES];
+        self.live_bass_ema_init = false;
         self.pending_indices.clear();
         self.frame_count = 0;
     }
@@ -530,6 +641,7 @@ impl LiveDecoder {
         // Push lookahead history and commit frame `frame_idx - lag` once `len > lag`.
         self.backpointers.push(bp);
         self.pending_bass.push(emission.bass_log_probs);
+        self.pending_slash_masks.push([0x0FFF; NUM_ROOTS]);
         self.pending_indices.push(frame_idx);
 
         let committed = if self.pending_indices.len() > self.config.lag {
@@ -541,6 +653,7 @@ impl LiveDecoder {
             }
             let commit_idx = self.pending_indices.remove(0);
             let commit_bass_lp = self.pending_bass.remove(0);
+            let _ = self.pending_slash_masks.remove(0);
             self.backpointers.remove(0);
             let commit_bass = decode_conditioned_bass(cur_s, &commit_bass_lp);
             Some(CommittedFrame {
@@ -560,18 +673,149 @@ impl LiveDecoder {
         }
     }
 
-    /// Live-Mic gated decoding step (`RFC-0006`): applies healthy `N`-state transition floors,
-    /// soft emission clamping when `gate_open == false`, and `min_chord_confidence` suppression.
-    ///
-    /// Leaves [`LiveDecoder::step`] bit-for-bit untouched for Golden Vectors & offline benchmarks.
+    /// Live-Mic hierarchical gated decoding step (`RFC-0006` + `RFC-0007` + `RFC-0009`):
+    /// - Performs pre-Viterbi Root-Family pooling & calibrated Occam complexity penalty according to
+    ///   `opts.vocab_mode` (`Simple` 37 / `Standard` 73 / `Pro` 133) + overtone-aware `maj7` check,
+    /// - Smooths `bass_log_probs` (`alpha = 0.45`) and enforces Octave-Order low-CQT slash guards,
+    /// - Leaves [`LiveDecoder::step`] and [`FactoredHsmm`] bit-for-bit untouched.
     pub fn step_live_gated(
         &mut self,
         emission: &FrameEmission,
         opts: &LiveGatingOptions,
     ) -> LiveFrameDecision {
-        // 1. Prepare softly clamped emissions when the acoustic/harmonic gate is closed.
+        // 0. Causal short EMA (`alpha = 0.45`) on live bass emissions (`RFC-0009`).
+        let smoothed_bass_lp = if !self.live_bass_ema_init {
+            self.live_bass_ema = emission.bass_log_probs;
+            self.live_bass_ema_init = true;
+            self.live_bass_ema
+        } else {
+            for (slot, &cur) in self
+                .live_bass_ema
+                .iter_mut()
+                .zip(emission.bass_log_probs.iter())
+            {
+                *slot = 0.55 * *slot + 0.45 * cur;
+            }
+            self.live_bass_ema
+        };
+
+        // 1. Hierarchical family marginalization + Occam penalty (gate open) or soft N-clamping (gate closed).
         let mut clamped_lp = emission.chord_log_probs;
+        let min_conf = opts.min_chord_confidence.clamp(0.0, 0.95);
+        let mut strongest_root_mass = 0.0_f64;
+        let mut root_masses = [0.0_f64; NUM_ROOTS];
+        let mut p_n_raw = 0.0_f64;
+
         let eff_boundary = if opts.gate_open {
+            let max_in = emission
+                .chord_log_probs
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
+            let mut probs = [0.0_f64; NUM_CHORD_STATES];
+            let mut sum_p = 0.0_f64;
+            for (s, &lp) in emission.chord_log_probs.iter().enumerate() {
+                let p = (f64::from(lp - max_in)).exp();
+                probs[s] = p;
+                sum_p += p;
+            }
+            let inv_sum = 1.0 / sum_p.max(1e-12);
+            for p in &mut probs {
+                *p *= inv_sum;
+            }
+            p_n_raw = probs[NO_CHORD_STATE];
+
+            let mut hier_lin = [1e-13_f64; NUM_CHORD_STATES];
+            for r in 0..NUM_ROOTS {
+                let base = r * NUM_QUALITIES;
+                let mut p_root = 0.0_f64;
+                for q in 0..NUM_QUALITIES {
+                    p_root += probs[base + q];
+                }
+                root_masses[r] = p_root;
+                if p_root > strongest_root_mass {
+                    strongest_root_mass = p_root;
+                }
+
+                let p_maj = probs[base];
+                let p_min = probs[base + 1];
+                let p_7 = probs[base + 2];
+                let p_maj7 = probs[base + 3];
+                let p_min7 = probs[base + 4];
+                let p_hdim7 = probs[base + 5];
+                let p_dim = probs[base + 6];
+                let p_aug = probs[base + 7];
+                let p_sus2 = probs[base + 8];
+                let p_sus4 = probs[base + 9];
+                let p_5 = probs[base + 10];
+                let maj7_overtone = (opts.maj7_overtone_mask & (1_u16 << r)) != 0;
+
+                let mut w = [0.0_f64; NUM_QUALITIES];
+                match opts.vocab_mode {
+                    LiveVocabMode::Simple => {
+                        w[0] = p_maj + p_7 + p_maj7 + p_aug + p_sus2 + p_sus4;
+                        w[1] = p_min + p_min7 + p_hdim7 + p_dim;
+                        w[10] = p_5;
+                    }
+                    LiveVocabMode::Standard => {
+                        w[0] = p_maj + p_aug + 0.35 * (p_sus2 + p_sus4);
+                        w[1] = p_min + p_hdim7 + p_dim;
+                        w[2] = p_7 * (-0.42_f64).exp();
+                        let m7_pen: f64 = if maj7_overtone { 0.42 + 0.65 } else { 0.42 };
+                        w[3] = p_maj7 * (-m7_pen).exp();
+                        w[4] = p_min7 * (-0.42_f64).exp();
+                        w[10] = p_5;
+                    }
+                    LiveVocabMode::Pro => {
+                        w[0] = p_maj;
+                        w[1] = p_min;
+                        w[2] = p_7 * (-0.25_f64).exp();
+                        let m7_pen: f64 = if maj7_overtone { 0.25 + 0.55 } else { 0.25 };
+                        w[3] = p_maj7 * (-m7_pen).exp();
+                        w[4] = p_min7 * (-0.25_f64).exp();
+                        let ext_pen = (-1.05_f64).exp();
+                        w[5] = p_hdim7 * ext_pen;
+                        w[6] = p_dim * ext_pen;
+                        w[7] = p_aug * ext_pen;
+                        w[8] = p_sus2 * ext_pen;
+                        w[9] = p_sus4 * ext_pen;
+                        w[10] = p_5;
+                    }
+                }
+
+                let w_sum: f64 = w.iter().sum();
+                let w_max = w.iter().copied().fold(0.0_f64, f64::max);
+                if w_max > 1e-12 && w_sum > 1e-12 {
+                    let peak_scale = p_root * (w_max / w_sum).powf(0.20);
+                    let confidence_attenuation = if p_root < f64::from(min_conf) {
+                        (p_root / f64::from(min_conf).max(1e-3)).clamp(0.15, 1.0)
+                    } else {
+                        1.0
+                    };
+                    for q in 0..NUM_QUALITIES {
+                        if w[q] > 0.0 {
+                            hier_lin[base + q] =
+                                (peak_scale * confidence_attenuation * (w[q] / w_max)).max(1e-13);
+                        }
+                    }
+                }
+            }
+            let open_gate_n_floor = min_conf * 0.55;
+            let sub_conf_boost = if (strongest_root_mass as f32) < open_gate_n_floor {
+                p_n_raw.max(0.65)
+            } else {
+                p_n_raw
+            };
+            hier_lin[NO_CHORD_STATE] = sub_conf_boost.max(1e-12);
+
+            let mut tmp64 = [0.0_f64; NUM_CHORD_STATES];
+            for (s, &lv) in hier_lin.iter().enumerate() {
+                tmp64[s] = lv.max(1e-13).ln();
+            }
+            let lse = log_sum_exp(&tmp64);
+            for (s, lp) in clamped_lp.iter_mut().enumerate() {
+                *lp = (tmp64[s] - lse) as f32;
+            }
             emission.boundary_prob.clamp(0.0, 1.0)
         } else {
             let boost = opts.closed_gate_n_boost.clamp(1.0, 14.0);
@@ -594,29 +838,34 @@ impl LiveDecoder {
             emission.boundary_prob.clamp(0.0, 1.0).max(0.85)
         };
 
-        // 2. Apply healthy live N-state transition balance in forward + Viterbi recurrences.
+        // 2. Apply healthy live N-state transition balance in forward + Viterbi recurrences (`RFC-0009`:
+        // no forced `.min(0.38)` override; release N stickiness proportionally only when an active
+        // harmonic chord above `min_chord_confidence` opens the gate).
         let frame_idx = self.frame_count;
         let b = f64::from(eff_boundary);
         let p_self = self.config.self_transition_min
             + (self.config.self_transition_max - self.config.self_transition_min) * (1.0 - b);
         let p_n_entry = opts.live_no_chord_entry_prob.clamp(0.005, 0.45);
-        let base_n_stay = opts.live_no_chord_stay_prob.clamp(0.50, 0.99);
-        // `RFC-0008`: When the acoustic + harmonic gate is verified open, relax `N -> chord`
-        // self-stickiness (`0.38`) so real chords do not face a `-7.70 nat` vocabulary dilution
-        // barrier exiting `N`, while keeping `0.94` rock-solid during closed-gate silence/noise.
-        let p_n_stay = if opts.gate_open {
-            base_n_stay.min(0.38)
+        let base_n_stay = opts.live_no_chord_stay_prob.clamp(0.10, 0.98);
+        let chord_ready = opts.gate_open
+            && (strongest_root_mass as f32) >= min_conf
+            && strongest_root_mass > p_n_raw;
+        let p_n_stay = if chord_ready {
+            (base_n_stay * (1.0 - 0.50 * b)).clamp(0.25, 0.98)
         } else {
             base_n_stay
         };
 
         let p_chord_self = (p_self * (1.0 - p_n_entry)).clamp(0.05, 0.98);
-        let p_chord_switch =
-            ((1.0 - p_chord_self - p_n_entry) / (NUM_CHORD_STATES - 2) as f64).max(1e-7);
-        let p_n_exit = ((1.0 - p_n_stay) / (NUM_CHORD_STATES - 1) as f64).max(1e-7);
+        let p_chord_switch_alpha = ((1.0 - p_chord_self - p_n_entry) / 11.0).max(1e-7);
+        let p_n_exit = if chord_ready {
+            ((1.0 - p_n_stay).max(p_n_entry) / 1.5).clamp(1e-5, 0.75)
+        } else {
+            ((1.0 - p_n_stay) / (NUM_CHORD_STATES - 1) as f64).max(1e-7)
+        };
 
         let log_chord_self = p_chord_self.ln();
-        let log_chord_switch = p_chord_switch.ln();
+        let log_chord_switch_alpha = p_chord_switch_alpha.ln();
         let log_to_n = p_n_entry.ln();
         let log_n_stay = p_n_stay.ln();
         let log_from_n = p_n_exit.ln();
@@ -670,14 +919,31 @@ impl LiveDecoder {
             }
             let vit_n = self.viterbi[NO_CHORD_STATE];
 
+            let prev_best_root_mass = if best1_s < NO_CHORD_STATE {
+                root_masses[best1_s / NUM_QUALITIES]
+            } else {
+                p_n_raw
+            };
+            let decisive_root_change =
+                opts.gate_open && strongest_root_mass > prev_best_root_mass + 0.35;
+            let switch_div = if decisive_root_change {
+                2.0
+            } else if b > 0.25 {
+                131.0 - 120.0 * ((b - 0.25) / 0.40).clamp(0.0, 1.0)
+            } else {
+                (NUM_CHORD_STATES - 2) as f64
+            };
+            let log_chord_switch_vit_eff =
+                ((1.0 - p_chord_self - p_n_entry) / switch_div).max(1e-7).ln();
+
             for s in 0..NO_CHORD_STATE {
                 let e = f64::from(clamped_lp[s]);
                 let exp_self = (self.alpha[s] - max_a).exp();
                 let exp_other_chords = (sum_exp_chords - exp_self).max(0.0);
 
-                let a_stay = self.alpha[s] + log_chord_self + 0.5 * effective_stay_bonus;
+                let a_stay = self.alpha[s] + log_chord_self;
                 let a_other = if exp_other_chords > 0.0 {
-                    max_a + exp_other_chords.ln() + log_chord_switch
+                    max_a + exp_other_chords.ln() + log_chord_switch_alpha
                 } else {
                     f64::NEG_INFINITY
                 };
@@ -690,7 +956,7 @@ impl LiveDecoder {
                 } else {
                     (best1_s, best1_v)
                 };
-                let v_other = other_v + log_chord_switch;
+                let v_other = other_v + log_chord_switch_vit_eff;
                 let v_from_n = vit_n + log_from_n;
 
                 let (mut win_v, mut win_p) = (v_stay, s);
@@ -701,6 +967,25 @@ impl LiveDecoder {
                 if v_from_n > win_v {
                     win_v = v_from_n;
                     win_p = NO_CHORD_STATE;
+                }
+                if (s % NUM_QUALITIES) <= 1 {
+                    let q = s % NUM_QUALITIES;
+                    let r_base = (s / NUM_QUALITIES) * NUM_QUALITIES;
+                    let sibling_core = r_base + (1 - q);
+                    let v_core_flip = self.viterbi[sibling_core] + log_chord_self - 1.35;
+                    if v_core_flip > win_v {
+                        win_v = v_core_flip;
+                        win_p = sibling_core;
+                    }
+                    let log_triad_complete = log_chord_self - 1.15;
+                    for &inc_q in &[8_usize, 9, 10] {
+                        let inc_s = r_base + inc_q;
+                        let v_upgrade = self.viterbi[inc_s] + log_triad_complete;
+                        if v_upgrade > win_v {
+                            win_v = v_upgrade;
+                            win_p = inc_s;
+                        }
+                    }
                 }
                 next_vit[s] = e + win_v;
                 bp[s] = win_p as u16;
@@ -814,8 +1099,18 @@ impl LiveDecoder {
             top1_root_family_prob
         };
 
-        let tent_bass = decode_conditioned_bass(gated_tent_s, &emission.bass_log_probs);
-        let top2_bass = decode_conditioned_bass(top2_s, &emission.bass_log_probs);
+        let tent_bass = decode_conditioned_bass_live(
+            gated_tent_s,
+            &smoothed_bass_lp,
+            opts.vocab_mode,
+            &opts.slash_bass_allowed_by_root,
+        );
+        let top2_bass = decode_conditioned_bass_live(
+            top2_s,
+            &smoothed_bass_lp,
+            opts.vocab_mode,
+            &opts.slash_bass_allowed_by_root,
+        );
         let tentative = ChordLabel::from_state(gated_tent_s, tent_bass);
         let top2_hint = (
             ChordLabel::from_state(top2_s, top2_bass),
@@ -823,7 +1118,8 @@ impl LiveDecoder {
         );
 
         self.backpointers.push(bp);
-        self.pending_bass.push(emission.bass_log_probs);
+        self.pending_bass.push(smoothed_bass_lp);
+        self.pending_slash_masks.push(opts.slash_bass_allowed_by_root);
         self.pending_indices.push(frame_idx);
 
         let committed = if self.pending_indices.len() > self.config.lag {
@@ -834,6 +1130,7 @@ impl LiveDecoder {
             }
             let commit_idx = self.pending_indices.remove(0);
             let commit_bass_lp = self.pending_bass.remove(0);
+            let commit_slash_mask = self.pending_slash_masks.remove(0);
             self.backpointers.remove(0);
 
             // If gate is closed and latest Viterbi already prefers N, suppress stale chord hold
@@ -842,7 +1139,12 @@ impl LiveDecoder {
             } else {
                 cur_s
             };
-            let commit_bass = decode_conditioned_bass(final_commit_s, &commit_bass_lp);
+            let commit_bass = decode_conditioned_bass_live(
+                final_commit_s,
+                &commit_bass_lp,
+                opts.vocab_mode,
+                &commit_slash_mask,
+            );
             Some(CommittedFrame {
                 frame_index: commit_idx,
                 chord: ChordLabel::from_state(final_commit_s, commit_bass),
@@ -883,6 +1185,7 @@ impl LiveDecoder {
         }
         self.backpointers.clear();
         self.pending_bass.clear();
+        self.pending_slash_masks.clear();
         self.pending_indices.clear();
         out
     }
@@ -1742,5 +2045,157 @@ mod tests {
             final_sticky, g_maj,
             "Boundary-coupled stay_bias must still allow intentional chord change to G:maj at high boundary_prob"
         );
+    }
+
+    #[test]
+    fn hierarchical_modes_and_octave_order_bass_preserve_real_extensions_and_slash() {
+        let g_7 = encode_chord_state(7, ChordQuality::Dom7);
+        let c_maj = encode_chord_state(0, ChordQuality::Maj);
+        let c_maj7 = encode_chord_state(0, ChordQuality::Maj7);
+        let d_maj = encode_chord_state(2, ChordQuality::Maj);
+        let d_sus4 = encode_chord_state(2, ChordQuality::Sus4);
+        let e_5 = encode_chord_state(4, ChordQuality::Power5);
+
+        let make_lp = |pairs: &[(usize, f32)]| -> [f32; NUM_CHORD_STATES] {
+            let mut p = [1e-4_f32; NUM_CHORD_STATES];
+            for &(s, v) in pairs {
+                p[s] = v;
+            }
+            let sum: f32 = p.iter().sum();
+            let mut lp = [0.0_f32; NUM_CHORD_STATES];
+            for i in 0..NUM_CHORD_STATES {
+                lp[i] = (p[i] / sum).max(1e-7).ln();
+            }
+            lp
+        };
+
+        // (a) Standard mode preserves strong G7 & E5
+        let mut dec_std = LiveDecoder::new(LiveDecoderConfig {
+            lag: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut bass_g = [-5.0_f32; NUM_BASS_CLASSES];
+        bass_g[7] = -0.05;
+        let opts_std = LiveGatingOptions {
+            gate_open: true,
+            vocab_mode: LiveVocabMode::Standard,
+            ..Default::default()
+        };
+        let mut last_g7 = None;
+        for _ in 0..4 {
+            last_g7 = dec_std
+                .step_live_gated(
+                    &FrameEmission {
+                        chord_log_probs: make_lp(&[(g_7, 0.78), (encode_chord_state(7, ChordQuality::Maj), 0.14)]),
+                        bass_log_probs: bass_g,
+                        boundary_prob: 0.2,
+                    },
+                    &opts_std,
+                )
+                .committed;
+        }
+        assert_eq!(last_g7.unwrap().chord.to_symbol(), "G7");
+
+        // (b) Simple mode preserves Power-5 (E5) and marginalizes G7 -> G without slash
+        let mut dec_simple = LiveDecoder::new(LiveDecoderConfig {
+            lag: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let opts_simple = LiveGatingOptions {
+            gate_open: true,
+            vocab_mode: LiveVocabMode::Simple,
+            ..Default::default()
+        };
+        let mut bass_e = [-5.0_f32; NUM_BASS_CLASSES];
+        bass_e[4] = -0.05;
+        let mut last_e5 = None;
+        for _ in 0..4 {
+            last_e5 = dec_simple
+                .step_live_gated(
+                    &FrameEmission {
+                        chord_log_probs: make_lp(&[(e_5, 0.80)]),
+                        bass_log_probs: bass_e,
+                        boundary_prob: 0.2,
+                    },
+                    &opts_simple,
+                )
+                .committed;
+        }
+        assert_eq!(last_e5.unwrap().chord.to_symbol(), "E5");
+
+        // (c) Standard mode with overtone-aware maj7 mask blocks phantom Cmaj7 while keeping real C
+        let mut dec_ot = LiveDecoder::new(LiveDecoderConfig {
+            lag: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut bass_c = [-5.0_f32; NUM_BASS_CLASSES];
+        bass_c[0] = -0.05;
+        let opts_ot = LiveGatingOptions {
+            gate_open: true,
+            vocab_mode: LiveVocabMode::Standard,
+            maj7_overtone_mask: 1_u16 << 0,
+            ..Default::default()
+        };
+        let mut last_ot = None;
+        for _ in 0..4 {
+            last_ot = dec_ot
+                .step_live_gated(
+                    &FrameEmission {
+                        chord_log_probs: make_lp(&[(c_maj7, 0.45), (c_maj, 0.35)]),
+                        bass_log_probs: bass_c,
+                        boundary_prob: 0.1,
+                    },
+                    &opts_ot,
+                )
+                .committed;
+        }
+        assert_eq!(last_ot.unwrap().chord.to_symbol(), "C");
+
+        // (d) Intentional D/F# preserved when F# allowed under Root D, rejected if masked
+        let mut bass_df = [-5.0_f32; NUM_BASS_CLASSES];
+        bass_df[6] = -0.02; // F#
+        let mut mask_allow_df = [0_u16; NUM_ROOTS];
+        mask_allow_df[2] = (1_u16 << 2) | (1_u16 << 6);
+        assert_eq!(
+            decode_conditioned_bass_live(d_maj, &bass_df, LiveVocabMode::Standard, &mask_allow_df),
+            Some(6)
+        );
+        let mut mask_reject_df = [0_u16; NUM_ROOTS];
+        mask_reject_df[2] = 1_u16 << 2;
+        assert_eq!(
+            decode_conditioned_bass_live(d_maj, &bass_df, LiveVocabMode::Standard, &mask_reject_df),
+            Some(2)
+        );
+
+        // (e) Pro mode allows Dsus4 when dominant beyond Occam kappa=1.05 nats
+        let mut dec_pro = LiveDecoder::new(LiveDecoderConfig {
+            lag: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut bass_d = [-5.0_f32; NUM_BASS_CLASSES];
+        bass_d[2] = -0.05;
+        let opts_pro = LiveGatingOptions {
+            gate_open: true,
+            vocab_mode: LiveVocabMode::Pro,
+            ..Default::default()
+        };
+        let mut last_pro = None;
+        for _ in 0..4 {
+            last_pro = dec_pro
+                .step_live_gated(
+                    &FrameEmission {
+                        chord_log_probs: make_lp(&[(d_sus4, 0.85), (d_maj, 0.08)]),
+                        bass_log_probs: bass_d,
+                        boundary_prob: 0.1,
+                    },
+                    &opts_pro,
+                )
+                .committed;
+        }
+        assert_eq!(last_pro.unwrap().chord.to_symbol(), "Dsus4");
     }
 }

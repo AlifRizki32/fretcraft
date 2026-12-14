@@ -712,3 +712,465 @@ export function createTempQuietLaptopMicGuitarWav(): TempSynthWavHandle {
     },
   };
 }
+
+
+/**
+ * Applies two parallel acoustic guitar wooden-body resonances (~102 Hz Helmholtz + ~208 Hz
+ * top-plate) and short early room reflections (12 ms, 23 ms, 37 ms) in-place.
+ */
+function applyAcousticBodyAndRoom(samples: Float32Array, sr: number): void {
+  const applyPeak = (fc: number, q: number, gainDb: number) => {
+    const aAmp = Math.pow(10, gainDb / 40);
+    const omega = (2 * Math.PI * fc) / sr;
+    const alpha = Math.sin(omega) / (2 * q);
+    const cosW = Math.cos(omega);
+    const a0 = 1 + alpha / aAmp;
+    const b0 = (1 + alpha * aAmp) / a0;
+    const b1 = (-2 * cosW) / a0;
+    const b2 = (1 - alpha * aAmp) / a0;
+    const a1 = (-2 * cosW) / a0;
+    const a2 = (1 - alpha / aAmp) / a0;
+    let z1 = 0;
+    let z2 = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const x = samples[i];
+      const y = b0 * x + z1;
+      z1 = b1 * x - a1 * y + z2;
+      z2 = b2 * x - a2 * y;
+      samples[i] = y;
+    }
+  };
+  applyPeak(102.0, 3.2, 2.4);
+  applyPeak(208.0, 4.0, 1.9);
+
+  // Early room reflections (12 ms, 23 ms, 37 ms)
+  const d1 = Math.round(0.012 * sr);
+  const d2 = Math.round(0.023 * sr);
+  const d3 = Math.round(0.037 * sr);
+  const copy = new Float32Array(samples);
+  for (let i = d3; i < samples.length; i++) {
+    samples[i] =
+      copy[i] * 0.78 + copy[i - d1] * 0.16 + copy[i - d2] * 0.1 + copy[i - d3] * 0.06;
+  }
+}
+
+/**
+ * Renders one realistic steel-string acoustic guitar pluck with natural 2nd/3rd harmonics
+ * (including Major-3rd 3rd-harmonic overtone!) and gentle string brilliance.
+ */
+function renderAcousticSteelString(
+  out: Float32Array,
+  sr: number,
+  freqHz: number,
+  startSample: number,
+  durSamples: number,
+  gain: number,
+  rng: () => number,
+  decay = 0.9979,
+  extraHarm3 = 0.0
+): void {
+  const exactDelay = sr / freqHz + 0.5;
+  let period = Math.max(8, Math.floor(exactDelay));
+  let frac = exactDelay - period;
+  if (frac < 0.2 && period > 8) {
+    // Shift into [0.2, 1.2) stable allpass tuning range
+    const adjPeriod = period - 1;
+    const adjFrac = frac + 1.0;
+    const apCoeff = (1 - adjFrac) / (1 + adjFrac);
+    const ring = new Float32Array(adjPeriod);
+    let lp = 0;
+    for (let i = 0; i < adjPeriod; i++) {
+      const w = rng() * 2 - 1;
+      lp = 0.62 * lp + 0.38 * w;
+      const ph = (2 * Math.PI * i) / adjPeriod;
+      const tonal =
+        0.38 * Math.sin(ph) +
+        0.16 * Math.sin(2 * ph) +
+        (0.11 + extraHarm3) * Math.sin(3 * ph);
+      ring[i] = (0.72 * lp + tonal) * gain;
+    }
+
+    const maxEnd = Math.min(out.length, startSample + durSamples);
+    const fadeOutSamples = Math.min(Math.round(0.055 * sr), durSamples);
+    let idx = 0;
+    let apPrevIn = 0;
+    let apPrevOut = 0;
+    for (let n = startSample; n < maxEnd; n++) {
+      const cur = ring[idx];
+      const next = ring[(idx + 1) % adjPeriod];
+      const avg = decay * (0.5 * (cur + next));
+      const apOut = apCoeff * avg + apPrevIn - apCoeff * apPrevOut;
+      apPrevIn = avg;
+      apPrevOut = apOut;
+      ring[idx] = apOut;
+      idx = (idx + 1) % adjPeriod;
+      let env = 1.0;
+      const rem = maxEnd - n;
+      if (rem < fadeOutSamples) env = rem / fadeOutSamples;
+      if (n >= 0) out[n] += cur * env;
+    }
+    return;
+  }
+
+  const apCoeff = (1 - frac) / (1 + frac);
+  const ring = new Float32Array(period);
+  let lp = 0;
+  for (let i = 0; i < period; i++) {
+    const w = rng() * 2 - 1;
+    lp = 0.62 * lp + 0.38 * w;
+    const ph = (2 * Math.PI * i) / period;
+    const tonal =
+      0.38 * Math.sin(ph) +
+      0.16 * Math.sin(2 * ph) +
+      (0.11 + extraHarm3) * Math.sin(3 * ph);
+    ring[i] = (0.72 * lp + tonal) * gain;
+  }
+
+  const maxEnd = Math.min(out.length, startSample + durSamples);
+  const fadeOutSamples = Math.min(Math.round(0.055 * sr), durSamples);
+  let idx = 0;
+  let apPrevIn = 0;
+  let apPrevOut = 0;
+  for (let n = startSample; n < maxEnd; n++) {
+    const cur = ring[idx];
+    const next = ring[(idx + 1) % period];
+    const avg = decay * (0.5 * (cur + next));
+    const apOut = apCoeff * avg + apPrevIn - apCoeff * apPrevOut;
+    apPrevIn = avg;
+    apPrevOut = apOut;
+    ring[idx] = apOut;
+    idx = (idx + 1) % period;
+    let env = 1.0;
+    const rem = maxEnd - n;
+    if (rem < fadeOutSamples) env = rem / fadeOutSamples;
+    if (n >= 0) out[n] += cur * env;
+  }
+}
+
+function makeRoomNoise(
+  totalSamples: number,
+  sr: number,
+  pinkDbfs: number,
+  humDbfs: number,
+  rng: () => number
+): Float32Array {
+  const out = new Float32Array(totalSamples);
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  const pinkRaw = new Float32Array(totalSamples);
+  let sq = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    const w = rng() * 2 - 1;
+    b0 = 0.99765 * b0 + w * 0.099046;
+    b1 = 0.963 * b1 + w * 0.2965164;
+    b2 = 0.57 * b2 + w * 1.0526913;
+    const p = b0 + b1 + b2 + w * 0.1848;
+    pinkRaw[i] = p;
+    sq += p * p;
+  }
+  const pinkGain =
+    Math.pow(10, pinkDbfs / 20) / Math.max(Math.sqrt(sq / Math.max(1, totalSamples)), 1e-8);
+  const humAmp = Math.pow(10, humDbfs / 20) * Math.SQRT2;
+  for (let i = 0; i < totalSamples; i++) {
+    out[i] = pinkRaw[i] * pinkGain + Math.sin((2 * Math.PI * 50 * i) / sr) * humAmp;
+  }
+  return out;
+}
+
+function writeUnnormalizedWav(
+  prefix: string,
+  fileName: string,
+  pcm: Float32Array,
+  sr: number
+): TempSynthWavHandle {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const wavPath = path.join(tempDir, fileName);
+  const totalSamples = pcm.length;
+  const dataBytes = totalSamples * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sr, 24);
+  buf.writeUInt32LE(sr * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < totalSamples; i++) {
+    const c = Math.max(-0.98, Math.min(0.98, pcm[i]));
+    buf.writeInt16LE(Math.round(c * 32767), 44 + i * 2);
+  }
+  fs.writeFileSync(wavPath, buf);
+  return {
+    tempDir,
+    wavPath,
+    cleanup() {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    },
+  };
+}
+
+function scaleActiveRegionToDbfs(
+  pcm: Float32Array,
+  startSec: number,
+  endSec: number,
+  sr: number,
+  targetDbfs: number
+): void {
+  const s0 = Math.max(0, Math.round(startSec * sr));
+  const s1 = Math.min(pcm.length, Math.round(endSec * sr));
+  let sq = 0;
+  for (let i = s0; i < s1; i++) sq += pcm[i] * pcm[i];
+  const rms = Math.sqrt(sq / Math.max(1, s1 - s0));
+  const gain = Math.pow(10, targetDbfs / 20) / Math.max(rms, 1e-8);
+  for (let i = 0; i < pcm.length; i++) pcm[i] *= gain;
+}
+
+export const SUITE_A1_TRIAD_SPECS: ChordSegmentSpec[] = [
+  { name: 'C', midiNotes: [48, 52, 55, 60, 64], onsetSec: 1.0, endSec: 3.2 },
+  { name: 'G', midiNotes: [43, 47, 50, 55, 59, 67], onsetSec: 3.2, endSec: 5.4 },
+  { name: 'Am', midiNotes: [45, 52, 57, 60, 64], onsetSec: 5.4, endSec: 7.6 },
+  { name: 'F', midiNotes: [41, 48, 53, 57, 60, 65], onsetSec: 7.6, endSec: 9.8 },
+  { name: 'D', midiNotes: [50, 57, 62, 66], onsetSec: 9.8, endSec: 12.0 },
+];
+
+/** Suite A1 (`RFC-0009`): Realistic acoustic triads (C->G->Am->F->D) with body resonance & 3rd-harmonic overtones. */
+export function createTempSuiteA1PureTriadsWav(): TempSynthWavHandle {
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(13.0 * sr);
+  const ambient = makeRoomNoise(totalSamples, sr, -52, -50, mulberry32(20260701));
+  const guitar = new Float32Array(totalSamples);
+  const rng = mulberry32(20260702);
+
+  for (const seg of SUITE_A1_TRIAD_SPECS) {
+    const s0 = Math.round(seg.onsetSec * sr);
+    const s1 = Math.round(seg.endSec * sr);
+    const dur = s1 - s0;
+    const perStrGain = 0.72 / Math.sqrt(seg.midiNotes.length);
+    const sweepStep = 0.028 / Math.max(1, seg.midiNotes.length - 1);
+
+    seg.midiNotes.forEach((midi, sIdx) => {
+      const stag = Math.round(sIdx * sweepStep * sr);
+      const isThird = sIdx === 1 || (seg.name === 'D' && midi === 66);
+      renderAcousticSteelString(
+        guitar,
+        sr,
+        midiToHz(midi),
+        s0 + stag,
+        Math.max(1024, dur - stag),
+        perStrGain,
+        rng,
+        0.9978,
+        isThird ? 0.14 : 0.0
+      );
+    });
+    const reStrum = s0 + Math.round(1.05 * sr);
+    seg.midiNotes.forEach((midi, sIdx) => {
+      const stag = Math.round(sIdx * sweepStep * sr);
+      renderAcousticSteelString(
+        guitar,
+        sr,
+        midiToHz(midi),
+        reStrum + stag,
+        Math.max(1024, s1 - (reStrum + stag)),
+        perStrGain * 0.72,
+        rng
+      );
+    });
+    for (const openMidi of [43, 50, 55]) {
+      renderAcousticSteelString(
+        guitar,
+        sr,
+        midiToHz(openMidi),
+        s1 - 1200,
+        Math.round(0.4 * sr),
+        0.035,
+        rng,
+        0.996
+      );
+    }
+  }
+  applyAcousticBodyAndRoom(guitar, sr);
+  scaleActiveRegionToDbfs(guitar, 1.0, 12.0, sr, -20.0);
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) mixed[i] = ambient[i] + guitar[i];
+  return writeUnnormalizedWav('fretcraft-e2e-a1-', 'suite_a1_pure_triads_48k.wav', mixed, sr);
+}
+
+export const SUITE_A2_EXTENSION_SPECS: ChordSegmentSpec[] = [
+  { name: 'G7', midiNotes: [43, 47, 50, 55, 59, 65], onsetSec: 1.0, endSec: 3.4 },
+  { name: 'Cmaj7', midiNotes: [48, 52, 55, 59, 64], onsetSec: 3.4, endSec: 5.8 },
+  { name: 'Am7', midiNotes: [45, 52, 55, 60, 64], onsetSec: 5.8, endSec: 8.2 },
+  { name: 'E5', midiNotes: [40, 47, 52, 59, 64], onsetSec: 8.2, endSec: 10.6 },
+  { name: 'D/F#', midiNotes: [42, 50, 57, 62, 66], onsetSec: 10.6, endSec: 13.0 },
+];
+
+export function buildSuiteA2IntentionalExtensionsPcm48k(): Float32Array {
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(14.0 * sr);
+  const ambient = makeRoomNoise(totalSamples, sr, -52, -50, mulberry32(20260711));
+  const guitar = new Float32Array(totalSamples);
+  const rng = mulberry32(20260712);
+
+  for (const seg of SUITE_A2_EXTENSION_SPECS) {
+    const s0 = Math.round(seg.onsetSec * sr);
+    const s1 = Math.round(seg.endSec * sr);
+    const perStrGain = 0.72 / Math.sqrt(seg.midiNotes.length);
+    const sweepStep = 0.022 / Math.max(1, seg.midiNotes.length - 1);
+
+    for (const beatOff of [0, 1.15]) {
+      const trig = s0 + Math.round(beatOff * sr);
+      const beatMul = beatOff === 0 ? 1.0 : 0.78;
+      seg.midiNotes.forEach((midi, sIdx) => {
+        const stag = Math.round(sIdx * sweepStep * sr);
+        const voiceBoost =
+          (seg.name === 'D/F#' && midi === 42) ||
+          (seg.name === 'Cmaj7' && midi === 59) ||
+          (seg.name === 'G7' && midi === 65) ||
+          (seg.name === 'Am7' && midi === 55)
+            ? 1.18
+            : 1.0;
+        renderAcousticSteelString(
+          guitar,
+          sr,
+          midiToHz(midi),
+          trig + stag,
+          Math.max(1024, s1 - (trig + stag)),
+          perStrGain * beatMul * voiceBoost,
+          rng
+        );
+      });
+    }
+  }
+  applyAcousticBodyAndRoom(guitar, sr);
+  scaleActiveRegionToDbfs(guitar, 1.0, 13.0, sr, -19.0);
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) mixed[i] = ambient[i] + guitar[i];
+  return mixed;
+}
+
+/** Suite A2 (`RFC-0009`): Intentional extensions & verified slash (G7 -> Cmaj7 -> Am7 -> E5 -> D/F#). */
+export function createTempSuiteA2IntentionalExtensionsWav(): TempSynthWavHandle {
+  return writeUnnormalizedWav(
+    'fretcraft-e2e-a2-',
+    'suite_a2_extensions_48k.wav',
+    buildSuiteA2IntentionalExtensionsPcm48k(),
+    SYNTH_WAV_SAMPLE_RATE
+  );
+}
+
+/**
+ * Suite A3 (`RFC-0009`):
+ * - [0.00s..3.50s]: Noise + finger squeaks + fret buzz + broadband pick scrapes
+ * - [3.50s..6.20s]: Monophonic single-note guitar melody (verifies N_eff `soloLikely` after > 6 hops)
+ * - [6.20s..9.00s]: Arpeggio let-ring `Am` (A2 -> E3 -> A3 -> C4 -> E4 ringing out together)
+ */
+export function createTempSuiteA3ArtifactsAndSoloWav(): TempSynthWavHandle {
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(9.5 * sr);
+  const mix = makeRoomNoise(totalSamples, sr, -46, -45, mulberry32(20260721));
+  const guitar = new Float32Array(totalSamples);
+  const rng = mulberry32(20260722);
+
+  for (const sqSec of [0.6, 1.4]) {
+    const start = Math.round(sqSec * sr);
+    const len = Math.round(0.12 * sr);
+    let phase = 0;
+    for (let j = 0; j < len; j++) {
+      const f = 1900 + (1000 * j) / len;
+      phase += (2 * Math.PI * f) / sr;
+      const win = Math.sin((Math.PI * j) / len);
+      mix[start + j] += Math.sin(phase) * win * 0.045;
+    }
+  }
+  for (const bzSec of [1.9, 2.5]) {
+    const start = Math.round(bzSec * sr);
+    const len = Math.round(0.08 * sr);
+    for (let j = 0; j < len; j++) {
+      const env = Math.exp(-j / (0.015 * sr));
+      mix[start + j] += Math.tanh((rng() * 2 - 1) * 2.5) * env * 0.04;
+    }
+  }
+  for (const scSec of [2.9, 3.2]) {
+    const start = Math.round(scSec * sr);
+    const len = Math.round(0.14 * sr);
+    let hp = 0;
+    let prev = 0;
+    for (let j = 0; j < len; j++) {
+      const w = rng() * 2 - 1;
+      hp = 0.88 * (hp + w - prev);
+      prev = w;
+      const env = Math.sin((Math.PI * j) / len);
+      mix[start + j] += hp * env * 0.06;
+    }
+  }
+
+  const melodyMidis = [52, 55, 57, 59, 62, 64, 62, 59, 57];
+  melodyMidis.forEach((m, idx) => {
+    const s0 = Math.round((3.5 + idx * 0.3) * sr);
+    renderAcousticSteelString(guitar, sr, midiToHz(m), s0, Math.round(0.28 * sr), 0.52, rng, 0.9965);
+  });
+
+  const arpMidis = [45, 52, 57, 60, 64];
+  const arpEnd = Math.round(9.0 * sr);
+  arpMidis.forEach((m, idx) => {
+    const s0 = Math.round((6.2 + idx * 0.11) * sr);
+    renderAcousticSteelString(guitar, sr, midiToHz(m), s0, arpEnd - s0, 0.36, rng, 0.9983);
+  });
+
+  applyAcousticBodyAndRoom(guitar, sr);
+  scaleActiveRegionToDbfs(guitar, 3.5, 9.0, sr, -19.0);
+  for (let i = 0; i < totalSamples; i++) mix[i] += guitar[i];
+  return writeUnnormalizedWav('fretcraft-e2e-a3-', 'suite_a3_artifacts_solo_arp_48k.wav', mix, sr);
+}
+
+export const SUITE_A4_SPECS: ChordSegmentSpec[] = [
+  { name: 'D5', midiNotes: [38, 45, 50, 57, 62], onsetSec: 0.8, endSec: 3.0 },
+  { name: 'Dsus4', midiNotes: [38, 45, 50, 55, 57, 62], onsetSec: 3.0, endSec: 5.2 },
+  { name: 'F', midiNotes: [41, 48, 53, 57, 60, 65], onsetSec: 5.2, endSec: 7.4 },
+  // Realistic 6.8 s silent guitar swap [7.4 s .. 14.2 s] before picking up -25c detuned A guitar
+  { name: 'A', midiNotes: [45, 52, 57, 61, 64], onsetSec: 14.2, endSec: 18.4 },
+];
+
+/** Suite A4 (`RFC-0009`): Drop-D, DADGAD, Capo 5 (sounding F), 6.8s swap silence, & -25¢ detuned A major. */
+export function createTempSuiteA4TuningsCapoDetuneWav(): TempSynthWavHandle {
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(19.0 * sr);
+  const ambient = makeRoomNoise(totalSamples, sr, -52, -50, mulberry32(20260731));
+  const guitar = new Float32Array(totalSamples);
+  const rng = mulberry32(20260732);
+
+  SUITE_A4_SPECS.forEach((seg, segIdx) => {
+    const detuneFactor = segIdx === 3 ? Math.pow(2, -25 / 1200) : 1.0;
+    const s0 = Math.round(seg.onsetSec * sr);
+    const s1 = Math.round(seg.endSec * sr);
+    const perStrGain = 0.72 / Math.sqrt(seg.midiNotes.length);
+    const trigStep = segIdx === 3 ? 1.2 : 1.05;
+    for (let off = 0; seg.onsetSec + off < seg.endSec - 0.35; off += trigStep) {
+      const trig = s0 + Math.round(off * sr);
+      seg.midiNotes.forEach((midi, sIdx) => {
+        const stag = Math.round(sIdx * 0.004 * sr);
+        renderAcousticSteelString(
+          guitar,
+          sr,
+          midiToHz(midi) * detuneFactor,
+          trig + stag,
+          Math.max(1024, s1 - (trig + stag)),
+          perStrGain * (off === 0 ? 1.0 : 0.8),
+          rng
+        );
+      });
+    }
+  });
+  applyAcousticBodyAndRoom(guitar, sr);
+  scaleActiveRegionToDbfs(guitar, 0.8, 7.4, sr, -19.0);
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) mixed[i] = ambient[i] + guitar[i];
+  return writeUnnormalizedWav('fretcraft-e2e-a4-', 'suite_a4_tunings_capo_detune_48k.wav', mixed, sr);
+}

@@ -8,7 +8,8 @@ use fretcraft_core::live_smoother::{
     LiveChordSmoother as CoreLiveChordSmoother, LiveSmootherConfig, LiveStabilityPreset,
 };
 use fretcraft_core::noise_gate::{
-    LiveAgcConfig, LiveNoiseGate as CoreLiveNoiseGate, NoiseGateConfig, NoiseGatePreset,
+    evaluate_live_side_channel as core_eval_side_channel, LiveAgcConfig,
+    LiveNoiseGate as CoreLiveNoiseGate, NoiseGateConfig, NoiseGatePreset,
 };
 use fretcraft_core::resample::{
     resample_batch as core_resample_batch, AudioResampler as CoreResampler,
@@ -18,12 +19,15 @@ use fretcraft_core::tuning::TuningConfig;
 use fretcraft_core::viterbi::{
     ChordLabel, ChordSegment, FactoredHsmm as CoreFactoredHsmm, FrameEmission,
     LiveDecoder as CoreLiveDecoder, LiveDecoderConfig, LiveFrameDecision, LiveGatingOptions,
+    LiveVocabMode,
 };
 use fretcraft_core::voicing::{
     BarreType, ChordsDbAnchorSet, LiveVoicingTracker as CoreLiveVoicingTracker,
     OptimizationProfile, Tuning, Voicing, VoicingEngine as CoreVoicingEngine,
 };
-use fretcraft_core::{FretCraftError, NUM_BASS_CLASSES, NUM_CHORD_STATES, NUM_CQT_BINS};
+use fretcraft_core::{
+    FretCraftError, NUM_BASS_CLASSES, NUM_CHORD_STATES, NUM_CQT_BINS, NUM_ROOTS,
+};
 
 fn to_js_err(err: FretCraftError) -> JsValue {
     JsValue::from_str(&err.to_string())
@@ -375,6 +379,14 @@ impl WasmStreamProcessor {
         self.inner.set_live_agc_noise_floor(noise_floor_db);
     }
 
+    pub fn set_live_stream_mode(&mut self, enabled: bool) {
+        self.inner.set_live_stream_mode(enabled);
+    }
+
+    pub fn set_live_gate_open_hint(&mut self, gate_open: bool) {
+        self.inner.set_live_gate_open_hint(gate_open);
+    }
+
     pub fn push(&mut self, samples: &[f32]) -> Result<JsValue, JsValue> {
         let frames: Vec<JsFrame> = self
             .inner
@@ -417,7 +429,7 @@ impl WasmLiveDecoder {
         self_transition_max: Option<f64>,
     ) -> Result<Self, JsValue> {
         let inner = CoreLiveDecoder::new(LiveDecoderConfig {
-            lag: lag.unwrap_or(4),
+            lag: lag.unwrap_or(2),
             self_transition_min: self_transition_min.unwrap_or(0.20),
             self_transition_max: self_transition_max.unwrap_or(0.97),
         })
@@ -457,6 +469,9 @@ impl WasmLiveDecoder {
         live_no_chord_stay_prob: Option<f64>,
         stay_bias: Option<f64>,
         boundary_release_threshold: Option<f32>,
+        vocab_mode: Option<String>,
+        maj7_overtone_mask: Option<u16>,
+        slash_bass_allowed_by_root: Option<Vec<u16>>,
     ) -> Result<JsValue, JsValue> {
         let c_arr: [f32; NUM_CHORD_STATES] = chord_log_probs
             .try_into()
@@ -465,6 +480,16 @@ impl WasmLiveDecoder {
             .try_into()
             .map_err(|_| JsValue::from_str("bass_log_probs length mismatch"))?;
         let def = LiveGatingOptions::default();
+        let mut slash_arr = def.slash_bass_allowed_by_root;
+        if let Some(masks) = slash_bass_allowed_by_root {
+            if masks.len() == NUM_ROOTS {
+                slash_arr.copy_from_slice(&masks);
+            }
+        }
+        let parsed_vocab = vocab_mode
+            .as_deref()
+            .map(LiveVocabMode::from_name)
+            .unwrap_or(def.vocab_mode);
         let opts = LiveGatingOptions {
             gate_open,
             min_chord_confidence: min_chord_confidence.unwrap_or(def.min_chord_confidence),
@@ -475,6 +500,9 @@ impl WasmLiveDecoder {
             stay_bias: stay_bias.unwrap_or(def.stay_bias),
             boundary_release_threshold: boundary_release_threshold
                 .unwrap_or(def.boundary_release_threshold),
+            vocab_mode: parsed_vocab,
+            maj7_overtone_mask: maj7_overtone_mask.unwrap_or(0),
+            slash_bass_allowed_by_root: slash_arr,
         };
         let out = JsLiveDecision::from(self.inner.step_live_gated(
             &FrameEmission {
@@ -848,6 +876,14 @@ impl WasmLiveSmoother {
         self.inner.set_config(cfg);
     }
 
+    pub fn set_min_confidence(&mut self, min_conf: f32) {
+        self.inner.set_min_confidence(min_conf);
+    }
+
+    pub fn set_vocab_mode(&mut self, vocab_mode: &str) {
+        self.inner.set_vocab_mode(LiveVocabMode::from_name(vocab_mode));
+    }
+
     pub fn reset(&mut self) {
         self.inner.reset();
     }
@@ -909,4 +945,25 @@ impl WasmLiveSmoother {
         );
         serde_wasm_bindgen::to_value(&dec).map_err(|e| JsValue::from_str(&e.to_string()))
     }
+}
+
+/// Returns canonical Live Mic stability preset parameters directly from Rust (`RFC-0009`).
+#[wasm_bindgen]
+pub fn get_live_stability_presets() -> Result<JsValue, JsValue> {
+    let specs = LiveStabilityPreset::all_specs();
+    serde_wasm_bindgen::to_value(&specs).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Evaluates the `< 0.05 ms` causal Live Mic acoustic side-channel (`RFC-0009`) on `1.0x` pre-AGC CQT.
+#[wasm_bindgen]
+pub fn evaluate_live_side_channel(
+    raw_log_cqt_1x: &[f32],
+    gate_open: bool,
+    prev_solo_streak: u32,
+) -> Result<JsValue, JsValue> {
+    let arr: [f32; NUM_CQT_BINS] = raw_log_cqt_1x
+        .try_into()
+        .map_err(|_| JsValue::from_str("raw_log_cqt_1x length mismatch (expected 144)"))?;
+    let out = core_eval_side_channel(&arr, gate_open, prev_solo_streak);
+    serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
 }

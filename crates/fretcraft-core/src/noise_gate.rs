@@ -23,6 +23,18 @@ pub const LOG_HPS_MAX_FUND_BIN: usize = 76;
 /// Upper bin (exclusive) used for median noise-floor and spectral flatness estimation (`D2..E7`).
 const ACTIVE_BAND_END_BIN: usize = 126;
 
+/// Number of CQT bins covered by the causal HPR and chroma side-channel (`D2..F#6`).
+const SIDE_BAND_BINS: usize = 108;
+
+/// Upper CQT bin (exclusive) inspected by the Octave-Order low-bass guard (`D2..G#4`).
+const LOW_BASS_END_BIN: usize = 66;
+
+/// Trailing temporal history depth (`L_t = 5` frames) for Causal HPR knock/scrape filtering.
+const HPR_HISTORY_LEN: usize = 5;
+
+/// Vertical median filter aperture (`L_f = 11` bins) for Causal HPR percussive-ridge detection.
+const HPR_VERT_KERNEL: usize = 11;
+
 /// Numerical epsilon preventing `ln(0)` and division by zero on digital silence.
 const MAG_EPS: f64 = 1e-5;
 
@@ -121,25 +133,11 @@ pub struct HarmonicityMetrics {
     pub best_fund_bin: usize,
 }
 
-/// Computes Log-HPS harmonicity (`Δ = {0, 24, 38, 48}`) and Spectral Flatness directly on a
-/// `144`-bin `raw_log_cqt` (`ln(1 + |X|)`) frame with zero extra FFT.
-#[must_use]
-pub fn compute_log_hps_and_flatness(raw_log_cqt: &[f32; NUM_CQT_BINS]) -> HarmonicityMetrics {
-    let mut lin = [0.0_f64; NUM_CQT_BINS];
-    let mut peak_lin = 0.0_f64;
-
-    for (k, &v) in raw_log_cqt.iter().enumerate() {
-        let m = if v > 0.0 && v.is_finite() {
-            f64::from(v).exp_m1().max(0.0)
-        } else {
-            0.0
-        };
-        lin[k] = m;
-        if k < ACTIVE_BAND_END_BIN && m > peak_lin {
-            peak_lin = m;
-        }
-    }
-
+#[inline]
+fn compute_log_hps_and_flatness_from_linear(
+    lin: &[f64; NUM_CQT_BINS],
+    peak_lin: f64,
+) -> HarmonicityMetrics {
     if peak_lin < 1e-6 {
         return HarmonicityMetrics {
             harmonicity_score: 0.0,
@@ -199,7 +197,11 @@ pub fn compute_log_hps_and_flatness(raw_log_cqt: &[f32; NUM_CQT_BINS]) -> Harmon
         let warm_hps3 = 0.40 * c1 + 0.38 * c2 + 0.22 * c3.max(c4);
         // Require genuine 2nd-harmonic (`2*f0 <= 1.32 kHz`) or multi-harmonic coincidence so
         // 50 Hz step-onset skirts / pure single tones cannot masquerade as guitar chords.
-        let octave_guard = if u2 < 0.20 { upper_avg3 * 1.35 } else { (upper_avg3 * 1.55).max(upper_best2 * 1.28) };
+        let octave_guard = if u2 < 0.20 {
+            upper_avg3 * 1.35
+        } else {
+            (upper_avg3 * 1.55).max(upper_best2 * 1.28)
+        };
         let hps = raw_hps4.max(warm_hps3 * 0.90).min(octave_guard);
         if hps > best_score {
             best_score = hps;
@@ -212,6 +214,338 @@ pub fn compute_log_hps_and_flatness(raw_log_cqt: &[f32; NUM_CQT_BINS]) -> Harmon
         spectral_flatness: flatness as f32,
         cqt_peak_linear: peak_lin as f32,
         best_fund_bin: best_bin,
+    }
+}
+
+#[inline]
+fn decode_unscaled_linear_cqt(
+    raw_log_cqt: &[f32; NUM_CQT_BINS],
+    agc_gain_db: f32,
+) -> ([f64; NUM_CQT_BINS], f64) {
+    let agc_lin = if agc_gain_db > 1e-4 {
+        10.0_f64.powf(f64::from(agc_gain_db) / 20.0)
+    } else {
+        1.0
+    };
+    let inv_agc = 1.0 / agc_lin.max(1.0);
+    let mut lin = [0.0_f64; NUM_CQT_BINS];
+    let mut peak_lin = 0.0_f64;
+
+    for (k, &v) in raw_log_cqt.iter().enumerate() {
+        let m = if v > 0.0 && v.is_finite() {
+            (f64::from(v).exp_m1().max(0.0)) * inv_agc
+        } else {
+            0.0
+        };
+        lin[k] = m;
+        if k < ACTIVE_BAND_END_BIN && m > peak_lin {
+            peak_lin = m;
+        }
+    }
+    (lin, peak_lin)
+}
+
+/// Computes Log-HPS harmonicity (`Δ = {0, 24, 38, 48}`) and Spectral Flatness directly on a
+/// `144`-bin `raw_log_cqt` (`ln(1 + |X|)`) frame with zero extra FFT.
+#[must_use]
+pub fn compute_log_hps_and_flatness(raw_log_cqt: &[f32; NUM_CQT_BINS]) -> HarmonicityMetrics {
+    let (lin, peak_lin) = decode_unscaled_linear_cqt(raw_log_cqt, 0.0);
+    compute_log_hps_and_flatness_from_linear(&lin, peak_lin)
+}
+
+/// Maps `(pitch_class, octave)` (`D2 = bin 0`, `24 bpo`) to its nominal CQT bin index.
+#[inline]
+#[must_use]
+pub const fn pitch_class_octave_to_cqt_bin(pitch_class: u8, octave: usize) -> usize {
+    let semitone_above_d = ((pitch_class as usize) + 10) % 12;
+    2 * semitone_above_d + 24 * octave
+}
+
+/// Pools `[bin - 1, bin, bin + 1]` (`±50¢` quarter-tone tolerance) safely within `0..end_bin`.
+#[inline]
+fn pool_quarter_tone_peak(spectrum: &[f32; NUM_CQT_BINS], center_bin: usize, end_bin: usize) -> f32 {
+    if center_bin >= end_bin {
+        return 0.0;
+    }
+    let lo = center_bin.saturating_sub(1);
+    let hi = (center_bin + 1).min(end_bin - 1);
+    let mut p = 0.0_f32;
+    for &v in &spectrum[lo..=hi] {
+        p = p.max(v);
+    }
+    p
+}
+
+/// Intra-frame Mauch-Dixon spectral whitening (`±12` CQT bins, `0 ms` latency) on a `1.0x` pre-AGC
+/// `raw_log_cqt` frame (`< 0.01 ms`).
+#[must_use]
+pub fn compute_whitened_cqt_1x(raw_log_cqt_1x: &[f32; NUM_CQT_BINS]) -> [f32; NUM_CQT_BINS] {
+    let mut lin = [0.0_f64; NUM_CQT_BINS];
+    for (k, &v) in raw_log_cqt_1x.iter().enumerate() {
+        lin[k] = if v > 0.0 && v.is_finite() {
+            f64::from(v).exp_m1().max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    let mut prefix = [0.0_f64; NUM_CQT_BINS + 1];
+    for (k, &m) in lin.iter().enumerate() {
+        prefix[k + 1] = prefix[k] + m;
+    }
+
+    let mut whitened = [0.0_f32; NUM_CQT_BINS];
+    for k in 0..NUM_CQT_BINS {
+        let lo = k.saturating_sub(12);
+        let hi = (k + 12).min(NUM_CQT_BINS - 1);
+        let count = (hi - lo + 1) as f64;
+        let local_mean = (prefix[hi + 1] - prefix[lo]) / count;
+        let val = (lin[k] - 0.50 * local_mean).max(0.0) / (local_mean + 2e-4);
+        whitened[k] = val as f32;
+    }
+    whitened
+}
+
+/// Checks on `1.0x` whitened CQT whether elevated `+11` semitone (`maj7`) energy for `root_pc`
+/// stems from the 3rd harmonic (`+19` st) of the chord's own lowest Major 3rd rather than a plucked
+/// `maj7` chord string (`RFC-0009`).
+#[must_use]
+pub fn is_maj7_likely_third_overtone(whitened_1x: &[f32; NUM_CQT_BINS], root_pc: u8) -> bool {
+    let maj3_pc = (root_pc + 4) % 12;
+    let maj7_pc = (root_pc + 11) % 12;
+
+    let max_low = whitened_1x[..72].iter().copied().fold(0.0_f32, f32::max);
+    if max_low <= 1e-5 {
+        return false;
+    }
+
+    // Lowest prominent Major-3rd peak inside `bins 0..72` (D2..C#5)
+    let mut b_maj3: Option<usize> = None;
+    let mut e_maj3 = 0.0_f32;
+    for oct in 0..3 {
+        let b = pitch_class_octave_to_cqt_bin(maj3_pc, oct);
+        if b >= 72 {
+            break;
+        }
+        let e = pool_quarter_tone_peak(whitened_1x, b, 72);
+        if e >= 0.25 * max_low {
+            b_maj3 = Some(b);
+            e_maj3 = e;
+            break;
+        }
+    }
+
+    let Some(b_m3) = b_maj3 else {
+        return false;
+    };
+    let b_harm3 = b_m3 + 38; // 3 * f(maj3) (+19 st)
+    if b_harm3 >= NUM_CQT_BINS {
+        return false;
+    }
+
+    let fund_cutoff = b_harm3.saturating_sub(3).max(2);
+    let mut e_maj7_fund = 0.0_f32;
+    let mut e_maj7_ot = 0.0_f32;
+    for oct in 0..6 {
+        let b7 = pitch_class_octave_to_cqt_bin(maj7_pc, oct);
+        if b7 >= NUM_CQT_BINS {
+            break;
+        }
+        let e = pool_quarter_tone_peak(whitened_1x, b7, NUM_CQT_BINS);
+        if b7 < fund_cutoff {
+            e_maj7_fund = e_maj7_fund.max(e);
+        } else {
+            e_maj7_ot = e_maj7_ot.max(e);
+        }
+    }
+
+    e_maj7_fund < 0.25 * e_maj3 && e_maj7_ot > 1.35 * e_maj7_fund.max(1e-4)
+}
+
+/// Octave-Order low-CQT fundamental guard (`bins 0..66`, `D2..G#4`, `±50¢` pooling) rejecting
+/// false slash chord inversions `X/Y` when pitch class `Y` lacks a prominent bass fundamental
+/// strictly below Root `X`'s lowest fundamental (`RFC-0009`).
+#[must_use]
+pub fn verify_octave_order_slash_bass(
+    whitened_1x: &[f32; NUM_CQT_BINS],
+    root_pc: u8,
+    cand_bass_pc: u8,
+) -> bool {
+    let root = root_pc % 12;
+    let cand = cand_bass_pc % 12;
+    if cand == root {
+        return true;
+    }
+
+    let max_low = whitened_1x[..LOW_BASS_END_BIN]
+        .iter()
+        .copied()
+        .fold(0.0_f32, f32::max);
+    if max_low <= 1e-5 {
+        return false;
+    }
+
+    let lowest_prominent_bin = |pc: u8| -> Option<usize> {
+        let mut peaks = [(0_usize, 0.0_f32); 3];
+        let mut count = 0_usize;
+        let mut max_pc = 0.0_f32;
+        for oct in 0..3 {
+            let b = pitch_class_octave_to_cqt_bin(pc, oct);
+            if b >= LOW_BASS_END_BIN {
+                break;
+            }
+            let e = pool_quarter_tone_peak(whitened_1x, b, LOW_BASS_END_BIN);
+            peaks[count] = (b, e);
+            count += 1;
+            max_pc = max_pc.max(e);
+        }
+        if max_pc < 0.22 * max_low {
+            return None;
+        }
+        for &(b, e) in &peaks[..count] {
+            if e >= 0.22 * max_low && e >= 0.30 * max_pc {
+                return Some(b);
+            }
+        }
+        None
+    };
+
+    let Some(lowest_y) = lowest_prominent_bin(cand) else {
+        return false;
+    };
+    match lowest_prominent_bin(root) {
+        Some(lowest_x) => lowest_y + 2 <= lowest_x,
+        None => true,
+    }
+}
+
+/// Real-time `< 0.05 ms` side-channel diagnostics extracted strictly from `1.0x` pre-AGC CQT (`RFC-0009`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LiveSideChannelMetrics {
+    /// Inverse Simpson polyphony index `N_eff = 1 / sum(p_c^2)` across 12 whitened chroma classes (`1..12`).
+    pub n_eff: f32,
+    /// Consecutive open-gate hops with monophonic `N_eff < 1.85`.
+    pub solo_streak: u32,
+    /// True only after `> 6` consecutive monophonic hops while `gate_open == true` (NEVER closes gate).
+    pub solo_likely: bool,
+    /// Bitmask (`1 << r`) of roots whose `+11` semitone energy matches Major-3rd 3rd-harmonic overtone.
+    pub maj7_overtone_mask: u16,
+    /// Per-root bitmask (`[u16; 12]`, bit `1 << bass_pc`) of Octave-Order verified bass pitch classes.
+    pub slash_bass_allowed_by_root: [u16; 12],
+}
+
+/// Evaluates the `< 0.05 ms` causal Live Mic acoustic side-channel on `1.0x` `raw_log_cqt`.
+#[must_use]
+pub fn evaluate_live_side_channel(
+    raw_log_cqt_1x: &[f32; NUM_CQT_BINS],
+    gate_open: bool,
+    prev_solo_streak: u32,
+) -> LiveSideChannelMetrics {
+    let whitened = compute_whitened_cqt_1x(raw_log_cqt_1x);
+
+    // 1. Chroma polyphony index N_eff from unwhitened 1.0x linear CQT peaks (`bins 0..92`, C2..G5)
+    //    using local-max peak picking + non-octave harmonic subtraction (3*f0 at +19 st, 5*f0 at +28 st)
+    //    so a single plucked steel string never fakes multi-note polyphony from its own overtones.
+    const NEFF_BINS: usize = 92; // 46 semitones * 2 bins/st
+    const NEFF_SEMIS: usize = NEFF_BINS / 2;
+    let (lin_1x, _) = decode_unscaled_linear_cqt(raw_log_cqt_1x, 0.0);
+    let mut semi_amp = [0.0_f64; NEFF_SEMIS];
+    let mut max_semi = 0.0_f64;
+    for s in 0..NEFF_SEMIS {
+        let cb = s * 2;
+        let lo = cb.saturating_sub(1);
+        let hi = (cb + 1).min(NEFF_BINS - 1);
+        let mut best_pk = 0.0_f64;
+        for b in lo..=hi {
+            let prev = if b > 0 { lin_1x[b - 1] } else { 0.0 };
+            let next = if b + 1 < NUM_CQT_BINS { lin_1x[b + 1] } else { 0.0 };
+            if lin_1x[b] >= prev && lin_1x[b] >= next && lin_1x[b] > best_pk {
+                best_pk = lin_1x[b];
+            }
+        }
+        semi_amp[s] = best_pk;
+        if best_pk > max_semi {
+            max_semi = best_pk;
+        }
+    }
+
+    // Subtract 3rd (+19 st) and 5th (+28 st) harmonics predicted by lower fundamental peaks,
+    // plus suppress weak < 14% sidelobes before squaring to power.
+    let raw_semi = semi_amp;
+    for s in 0..NEFF_SEMIS {
+        let fund = raw_semi[s];
+        if fund <= 0.18 * max_semi {
+            continue;
+        }
+        if s + 19 < NEFF_SEMIS {
+            semi_amp[s + 19] = (semi_amp[s + 19] - 0.78 * fund).max(0.0);
+        }
+        if s + 28 < NEFF_SEMIS {
+            semi_amp[s + 28] = (semi_amp[s + 28] - 0.55 * fund).max(0.0);
+        }
+    }
+
+    let mut chroma = [0.0_f64; 12];
+    let mut chroma_sum = 0.0_f64;
+    let floor_amp = 0.14 * max_semi;
+    for s in 0..NEFF_SEMIS {
+        let a = if semi_amp[s] >= floor_amp { semi_amp[s] } else { 0.0 };
+        let pc = (s + 2) % 12; // bin 0 = D2 -> s=0 is D2 (pc=2)
+        let e = a * a;
+        if e > chroma[pc] {
+            chroma[pc] = e;
+        }
+    }
+    for &c in &chroma {
+        chroma_sum += c;
+    }
+
+    let n_eff = if chroma_sum > 1e-5 {
+        let mut sum_sq = 0.0_f64;
+        for &c in &chroma {
+            let p = c / chroma_sum;
+            sum_sq += p * p;
+        }
+        (1.0 / sum_sq.max(1e-6)).clamp(1.0, 12.0) as f32
+    } else {
+        1.0
+    };
+
+    let solo_streak = if !gate_open {
+        0
+    } else if n_eff < 1.85 {
+        prev_solo_streak.saturating_add(1).min(12)
+    } else {
+        prev_solo_streak.saturating_sub(4)
+    };
+    let solo_likely = gate_open && solo_streak > 6;
+
+    // 2. Overtone-aware maj7 mask (bit per root 0..12)
+    let mut maj7_overtone_mask = 0_u16;
+    for r in 0..12_u8 {
+        if is_maj7_likely_third_overtone(&whitened, r) {
+            maj7_overtone_mask |= 1_u16 << r;
+        }
+    }
+
+    // 3. Octave-order slash bass bitmask per root (0..12)
+    let mut slash_bass_allowed_by_root = [0_u16; 12];
+    for r in 0..12_u8 {
+        let mut mask = 1_u16 << r;
+        for b in 0..12_u8 {
+            if b != r && verify_octave_order_slash_bass(&whitened, r, b) {
+                mask |= 1_u16 << b;
+            }
+        }
+        slash_bass_allowed_by_root[usize::from(r)] = mask;
+    }
+
+    LiveSideChannelMetrics {
+        n_eff,
+        solo_streak,
+        solo_likely,
+        maj7_overtone_mask,
+        slash_bass_allowed_by_root,
     }
 }
 
@@ -461,6 +795,107 @@ impl LivePreAgc {
         }
     }
 
+    #[inline]
+    fn step_subblock_gain_db(&mut self, blk: &[f32], sr: f64, freeze_thr_db: f32, min_g: f32, max_g: f32) -> (f32, f32) {
+        let dt = blk.len() as f64 / sr;
+        let mut sum_sq = 0.0_f64;
+        for &s in blk {
+            let v = f64::from(s);
+            sum_sq += v * v;
+        }
+        let blk_sq = sum_sq / blk.len().max(1) as f64;
+
+        if !self.env_initialized {
+            self.env_sq = blk_sq;
+            self.env_initialized = true;
+        } else {
+            let tau_env = if blk_sq >= self.env_sq { 0.035 } else { 0.065 };
+            let a_env = 1.0 - (-dt / tau_env).exp();
+            self.env_sq += a_env * (blk_sq - self.env_sq);
+        }
+
+        let env_rms_db = if self.env_sq <= 1e-12 {
+            -120.0_f32
+        } else {
+            (10.0 * self.env_sq.log10()).clamp(-120.0, 0.0) as f32
+        };
+
+        let prev_gain_db = self.current_gain_db;
+        let desired_gain_db = if env_rms_db > freeze_thr_db {
+            if self.config.enabled {
+                (self.config.target_rms_db - env_rms_db + self.config.manual_boost_db)
+                    .clamp(min_g, max_g)
+            } else {
+                self.config.manual_boost_db.clamp(min_g, max_g)
+            }
+        } else {
+            0.0
+        };
+
+        let is_decaying_sustain = blk_sq < self.env_sq && prev_gain_db >= 3.5;
+        let tau_gain = if env_rms_db <= freeze_thr_db {
+            0.480
+        } else if desired_gain_db < prev_gain_db {
+            0.020
+        } else if is_decaying_sustain {
+            0.650
+        } else {
+            0.040
+        };
+        let a_gain = (1.0 - (-dt / tau_gain).exp()) as f32;
+        let next_gain_db = prev_gain_db + a_gain * (desired_gain_db - prev_gain_db);
+        self.current_gain_db = next_gain_db;
+        (prev_gain_db, next_gain_db)
+    }
+
+    /// Tracks causal soft Pre-AGC gain (dB) on unboosted `22_050 Hz` PCM without mutating audio
+    /// entering `CqtEngine`, returning one hop-mean gain per completed `hop_size` (`RFC-0009` 1.0x
+    /// CQT isolation).
+    #[must_use]
+    pub fn track_hop_gains_db(&mut self, unboosted_22k: &[f32], hop_size: usize) -> Vec<f32> {
+        let hop = hop_size.max(1);
+        let n_hops = unboosted_22k.len() / hop;
+        if unboosted_22k.is_empty() {
+            return Vec::new();
+        }
+        if !self.is_active() {
+            self.current_gain_db = 0.0;
+            return vec![0.0; n_hops.max(1)];
+        }
+
+        let sr = f64::from(TARGET_SAMPLE_RATE);
+        let freeze_thr_db = (self.config.noise_floor_db + 7.5).max(-50.0);
+        let min_g = self.config.min_gain_db.min(0.0);
+        let max_g = (self.config.max_boost_db + self.config.manual_boost_db.max(0.0)).clamp(0.0, 30.0);
+
+        let mut hop_gains = Vec::with_capacity(n_hops.max(1));
+        let mut hop_acc = 0.0_f64;
+        let mut hop_sub_cnt = 0_usize;
+        let mut samples_in_hop = 0_usize;
+        let mut offset = 0_usize;
+
+        while offset < unboosted_22k.len() {
+            let rem_hop = hop - samples_in_hop;
+            let step = Self::SUBBLOCK_LEN.min(rem_hop).min(unboosted_22k.len() - offset);
+            let blk = &unboosted_22k[offset..offset + step];
+            let (_, next_g) = self.step_subblock_gain_db(blk, sr, freeze_thr_db, min_g, max_g);
+            hop_acc += f64::from(next_g);
+            hop_sub_cnt += 1;
+            samples_in_hop += step;
+            offset += step;
+            if samples_in_hop >= hop {
+                hop_gains.push((hop_acc / hop_sub_cnt.max(1) as f64) as f32);
+                hop_acc = 0.0;
+                hop_sub_cnt = 0;
+                samples_in_hop = 0;
+            }
+        }
+        if hop_gains.is_empty() {
+            hop_gains.push(self.current_gain_db);
+        }
+        hop_gains
+    }
+
     /// Processes a slice of post-HPF `22_050 Hz` PCM samples into a new CQT-branch buffer and
     /// returns `(boosted_pcm, mean_applied_gain_db)`.
     #[must_use]
@@ -486,62 +921,8 @@ impl LivePreAgc {
         while offset < unboosted_22k.len() {
             let end = (offset + Self::SUBBLOCK_LEN).min(unboosted_22k.len());
             let blk = &unboosted_22k[offset..end];
-            let dt = blk.len() as f64 / sr;
-
-            let mut sum_sq = 0.0_f64;
-            for &s in blk {
-                let v = f64::from(s);
-                sum_sq += v * v;
-            }
-            let blk_sq = sum_sq / blk.len() as f64;
-
-            if !self.env_initialized {
-                self.env_sq = blk_sq;
-                self.env_initialized = true;
-            } else {
-                // Unbiased 40 ms RMS power integration avoids broadband pink-noise crest upward bias
-                let tau_env = if blk_sq >= self.env_sq { 0.035 } else { 0.065 };
-                let a_env = 1.0 - (-dt / tau_env).exp();
-                self.env_sq += a_env * (blk_sq - self.env_sq);
-            }
-
-            let env_rms_db = if self.env_sq <= 1e-12 {
-                -120.0_f32
-            } else {
-                (10.0 * self.env_sq.log10()).clamp(-120.0, 0.0) as f32
-            };
-
-            let prev_gain_db = self.current_gain_db;
-            let desired_gain_db = if env_rms_db > freeze_thr_db {
-                if self.config.enabled {
-                    (self.config.target_rms_db - env_rms_db + self.config.manual_boost_db)
-                        .clamp(min_g, max_g)
-                } else {
-                    self.config.manual_boost_db.clamp(min_g, max_g)
-                }
-            } else {
-                // Noise-floor freeze: relax back to 0 dB during silence / ambient room noise!
-                0.0
-            };
-
-            // Prevent sustain-tail pumping inside the 32-frame Conformer window:
-            // - Fast wake-up from silence (`40 ms`) so the first quiet chord registers immediately,
-            // - Fast downward ducking on louder attacks (`20 ms`),
-            // - Slow upward gain riding (`650 ms`) during active chord decay tails so natural string
-            //   decay dynamics and chord-change contrast are preserved!
-            let is_decaying_sustain = blk_sq < self.env_sq && prev_gain_db >= 3.5;
-            let tau_gain = if env_rms_db <= freeze_thr_db {
-                0.480
-            } else if desired_gain_db < prev_gain_db {
-                0.020
-            } else if is_decaying_sustain {
-                0.650
-            } else {
-                0.040
-            };
-            let a_gain = (1.0 - (-dt / tau_gain).exp()) as f32;
-            let next_gain_db = prev_gain_db + a_gain * (desired_gain_db - prev_gain_db);
-            self.current_gain_db = next_gain_db;
+            let (prev_gain_db, next_gain_db) =
+                self.step_subblock_gain_db(blk, sr, freeze_thr_db, min_g, max_g);
 
             let g0 = 10.0_f32.powf(prev_gain_db / 20.0);
             let g1 = 10.0_f32.powf(next_gain_db / 20.0);
@@ -566,7 +947,7 @@ impl LivePreAgc {
     }
 }
 
-/// Stateful Adaptive RMS + Log-HPS Harmonicity Gate with Hysteresis, Hangover & 2s Calibration.
+/// Stateful Adaptive RMS + Log-HPS Harmonicity Gate with Hysteresis, Hangover, Causal HPR & 2s Calibration.
 #[derive(Debug, Clone)]
 pub struct LiveNoiseGate {
     config: NoiseGateConfig,
@@ -576,6 +957,9 @@ pub struct LiveNoiseGate {
     calibrating: bool,
     cal_rms_samples: Vec<f32>,
     cal_harm_samples: Vec<f32>,
+    hpr_ring: [[f32; SIDE_BAND_BINS]; HPR_HISTORY_LEN],
+    hpr_pos: usize,
+    hpr_filled: usize,
 }
 
 impl LiveNoiseGate {
@@ -590,6 +974,9 @@ impl LiveNoiseGate {
             calibrating: false,
             cal_rms_samples: Vec::new(),
             cal_harm_samples: Vec::new(),
+            hpr_ring: [[0.0; SIDE_BAND_BINS]; HPR_HISTORY_LEN],
+            hpr_pos: 0,
+            hpr_filled: 0,
         }
     }
 
@@ -607,13 +994,16 @@ impl LiveNoiseGate {
         }
     }
 
-    /// Resets dynamic gate state (hysteresis, hangover, calibration buffer).
+    /// Resets dynamic gate state (hysteresis, hangover, causal HPR ring, calibration buffer).
     pub fn reset(&mut self) {
         self.is_open = false;
         self.hangover_remaining = 0;
         self.calibrating = false;
         self.cal_rms_samples.clear();
         self.cal_harm_samples.clear();
+        self.hpr_ring = [[0.0; SIDE_BAND_BINS]; HPR_HISTORY_LEN];
+        self.hpr_pos = 0;
+        self.hpr_filled = 0;
     }
 
     /// Begins a 2-second ambient room-noise calibration capture.
@@ -685,6 +1075,67 @@ impl LiveNoiseGate {
         }
     }
 
+    /// Updates the `L_t = 5` HPR ring on `1.0x` linear bins and checks whether an unopened frame
+    /// resembles a broadband percussive knock / pick scrape (`L_f = 11` vertical median ridge
+    /// lacking sustained harmonic continuity & weak Log-HPS).
+    fn check_broadband_percussive_reject(
+        &mut self,
+        lin_1x: &[f64; NUM_CQT_BINS],
+        harmonicity_score: f32,
+    ) -> bool {
+        let slot = &mut self.hpr_ring[self.hpr_pos];
+        for (dst, &v) in slot.iter_mut().zip(lin_1x[..SIDE_BAND_BINS].iter()) {
+            *dst = v as f32;
+        }
+        self.hpr_pos = (self.hpr_pos + 1) % HPR_HISTORY_LEN;
+        if self.hpr_filled < HPR_HISTORY_LEN {
+            self.hpr_filled += 1;
+        }
+
+        if self.is_open || !self.config.harmonic_gate_enabled {
+            return false;
+        }
+
+        let half_v = HPR_VERT_KERNEL / 2;
+        let mut sum_lin = 0.0_f64;
+        let mut sum_vert_med = 0.0_f64;
+        let mut sum_temp_med = 0.0_f64;
+
+        let mut vert_win = [0.0_f32; HPR_VERT_KERNEL];
+        let mut temp_win = [0.0_f32; HPR_HISTORY_LEN];
+
+        for b in 0..SIDE_BAND_BINS {
+            let cur_v = lin_1x[b].max(0.0);
+            sum_lin += cur_v;
+
+            for (wi, offset) in (-(half_v as isize)..=(half_v as isize)).enumerate() {
+                let idx = (b as isize + offset).clamp(0, (SIDE_BAND_BINS - 1) as isize) as usize;
+                vert_win[wi] = lin_1x[idx] as f32;
+            }
+            vert_win.sort_by(|a, b| a.total_cmp(b));
+            let p_vert = f64::from(vert_win[half_v]);
+            sum_vert_med += p_vert;
+
+            let tf = self.hpr_filled;
+            for t in 0..tf {
+                temp_win[t] = self.hpr_ring[t][b];
+            }
+            temp_win[..tf].sort_by(|a, b| a.total_cmp(b));
+            let h_temp = f64::from(temp_win[tf / 2]);
+            sum_temp_med += h_temp;
+        }
+
+        if sum_lin <= 1e-6 {
+            return false;
+        }
+        let broadband_fill = sum_vert_med / sum_lin;
+        let temporal_harm_ratio = sum_temp_med / (sum_temp_med + sum_vert_med + 1e-9);
+
+        broadband_fill > 0.46
+            && temporal_harm_ratio < 0.35
+            && harmonicity_score < self.config.min_harmonicity * 1.35
+    }
+
     /// Evaluates one CQT frame + unboosted post-HPF RMS level through the adaptive gate state machine.
     pub fn process_frame(
         &mut self,
@@ -694,17 +1145,20 @@ impl LiveNoiseGate {
         self.process_frame_with_agc(rms_db, raw_log_cqt, 0.0)
     }
 
-    /// Branch-isolated evaluation (`RFC-0008` Guardrail #1): uses unboosted `raw_rms_db` and unscales
-    /// `cqt_peak_linear` by `agc_gain_db` so Pre-AGC can never pump ambient noise to open the gate.
+    /// Branch-isolated evaluation (`RFC-0008` + `RFC-0009`): unscales ALL `144` linear CQT bins by
+    /// `agc_gain_db` before computing Log-HPS, Spectral Flatness, `MIN_INBAND_CQT_PEAK`, and Causal
+    /// HPR so Pre-AGC never pumps ambient noise or scrapes to open the gate.
     pub fn process_frame_with_agc(
         &mut self,
         raw_rms_db: f32,
         raw_log_cqt: &[f32; NUM_CQT_BINS],
         agc_gain_db: f32,
     ) -> NoiseGateDecision {
-        let hm = compute_log_hps_and_flatness(raw_log_cqt);
-        let agc_lin = 10.0_f32.powf(agc_gain_db.max(0.0) / 20.0);
-        let unboosted_peak_lin = hm.cqt_peak_linear / agc_lin.max(1.0);
+        let (lin_1x, unboosted_peak_lin64) = decode_unscaled_linear_cqt(raw_log_cqt, agc_gain_db);
+        let hm = compute_log_hps_and_flatness_from_linear(&lin_1x, unboosted_peak_lin64);
+        let unboosted_peak_lin = unboosted_peak_lin64 as f32;
+        let percussive_blocked =
+            self.check_broadband_percussive_reject(&lin_1x, hm.harmonicity_score);
 
         if self.calibrating {
             self.cal_rms_samples.push(raw_rms_db);
@@ -734,7 +1188,8 @@ impl LiveNoiseGate {
             } else {
                 self.config.max_spectral_flatness
             };
-            unboosted_peak_lin >= MIN_INBAND_CQT_PEAK
+            !percussive_blocked
+                && unboosted_peak_lin >= MIN_INBAND_CQT_PEAK
                 && hm.harmonicity_score >= self.config.min_harmonicity
                 && hm.spectral_flatness <= sfm_limit
         } else {
@@ -1105,5 +1560,139 @@ mod tests {
             open_cnt,
             gtr_frames.len()
         );
+    }
+
+    #[test]
+    fn side_channel_guards_distinguish_maj7_overtone_octave_slash_and_monophonic_solo() {
+        // 1. Open C triad where Major-3rd (E3 = bin 28) has 3rd harmonic at B4 (bin 66), NO B2/B3 string:
+        //    AND G3 (bin 34) is above C3 (bin 20) -> must flag maj7 overtone & reject C/G!
+        let mut c_open_lin = [0.001_f32; NUM_CQT_BINS];
+        c_open_lin[20] = 1.6; // C3
+        c_open_lin[28] = 1.1; // E3 (maj3)
+        c_open_lin[34] = 1.0; // G3 (above C3!)
+        c_open_lin[44] = 1.2; // C4
+        c_open_lin[66] = 0.7; // 3 * E3 = B4 (+19 st above E3)
+        let mut c_open_log = [0.0_f32; NUM_CQT_BINS];
+        for (i, &m) in c_open_lin.iter().enumerate() {
+            c_open_log[i] = m.ln_1p();
+        }
+        let sc_c = evaluate_live_side_channel(&c_open_log, true, 0);
+        assert_ne!(
+            sc_c.maj7_overtone_mask & (1_u16 << 0),
+            0,
+            "Open C with B4 solely at 3*E3 must trigger maj7 overtone guard"
+        );
+        assert_eq!(
+            sc_c.slash_bass_allowed_by_root[0] & (1_u16 << 7),
+            0,
+            "Open C with C3 < G3 must reject false C/G slash bass"
+        );
+
+        // 2. Intentional Cmaj7 (pluck B3 = bin 42): must NOT trigger false maj7 overtone mask
+        let mut cmaj7_lin = c_open_lin;
+        cmaj7_lin[42] = 0.9; // B3 real plucked 7th string below B4
+        let mut cmaj7_log = [0.0_f32; NUM_CQT_BINS];
+        for (i, &m) in cmaj7_lin.iter().enumerate() {
+            cmaj7_log[i] = m.ln_1p();
+        }
+        let sc_cmaj7 = evaluate_live_side_channel(&cmaj7_log, true, 0);
+        assert_eq!(
+            sc_cmaj7.maj7_overtone_mask & (1_u16 << 0),
+            0,
+            "Real Cmaj7 with B3 fundamental must not be flagged as pure overtone"
+        );
+
+        // 3. Intentional D/F# (F#2 = bin 8 < D3 = bin 24): MUST allow F# slash on D!
+        let mut dfsharp_lin = [0.001_f32; NUM_CQT_BINS];
+        dfsharp_lin[8] = 1.4; // F#2 bass
+        dfsharp_lin[24] = 1.2; // D3 root
+        dfsharp_lin[38] = 1.0; // A3
+        dfsharp_lin[48] = 1.1; // D4
+        let mut dfsharp_log = [0.0_f32; NUM_CQT_BINS];
+        for (i, &m) in dfsharp_lin.iter().enumerate() {
+            dfsharp_log[i] = m.ln_1p();
+        }
+        let sc_df = evaluate_live_side_channel(&dfsharp_log, true, 0);
+        assert_ne!(
+            sc_df.slash_bass_allowed_by_root[2] & (1_u16 << 6),
+            0,
+            "D/F# with F#2 (bin 8) < D3 (bin 24) MUST be permitted by Octave-Order guard"
+        );
+
+        // 4. Polyphony index N_eff: single note + streak > 6 sets solo_likely; E5 power chord does NOT
+        let mut mono_log = [0.001_f32; NUM_CQT_BINS];
+        mono_log[28] = 1.5_f32.ln_1p(); // single E3
+        mono_log[52] = 0.7_f32.ln_1p(); // E4
+        let mut streak = 0_u32;
+        let mut solo_flag = false;
+        for hop in 0..8 {
+            let sc_m = evaluate_live_side_channel(&mono_log, true, streak);
+            streak = sc_m.solo_streak;
+            solo_flag = sc_m.solo_likely;
+            if hop < 6 {
+                assert!(!solo_flag, "Must wait > 6 hops before flagging solo_likely");
+            }
+        }
+        assert!(solo_flag, "Sustained single-note melody > 6 hops must set solo_likely");
+
+        let mut e5_log = [0.001_f32; NUM_CQT_BINS];
+        e5_log[4] = 1.4_f32.ln_1p();  // E2
+        e5_log[18] = 1.3_f32.ln_1p(); // B2
+        e5_log[28] = 1.1_f32.ln_1p(); // E3
+        let sc_e5 = evaluate_live_side_channel(&e5_log, true, 0);
+        assert!(sc_e5.n_eff >= 1.85, "E5 power chord must have N_eff >= 1.85, got {}", sc_e5.n_eff);
+
+        // Leaky hysteresis: from solo_streak=12, 1 polyphonic transition hop stays solo_likely (8 > 6),
+        // and 2 consecutive polyphonic hops clear solo_likely (4 <= 6).
+        let sc_trans1 = evaluate_live_side_channel(&e5_log, true, 12);
+        assert_eq!(sc_trans1.solo_streak, 8);
+        assert!(sc_trans1.solo_likely);
+        let sc_trans2 = evaluate_live_side_channel(&e5_log, true, sc_trans1.solo_streak);
+        assert_eq!(sc_trans2.solo_streak, 4);
+        assert!(!sc_trans2.solo_likely);
+
+        // 5. Realistic Karplus-Strong single acoustic guitar string (A3 = MIDI 57) vs E5 power chord
+        let mut engine = CqtEngine::new(CqtConfig {
+            window: CausalWindow::hybrid_asym_vqt_default(),
+            hop_size: HOP_SIZE,
+        })
+        .unwrap();
+        let mut single_sig = synth_karplus_chord(TARGET_SAMPLE_RATE, &[57], 0.85, 777);
+        scale_to_dbfs(&mut single_sig, -19.0);
+        let single_frames = engine.compute_batch_linear(&single_sig);
+        let mut ks_streak = 0_u32;
+        let mut ks_solo = false;
+        let mut ks_neffs = Vec::new();
+        for fr in single_frames.iter().skip(4) {
+            let mut log_fr = [0.0_f32; NUM_CQT_BINS];
+            for (i, &m) in fr.iter().enumerate() {
+                log_fr[i] = m.ln_1p();
+            }
+            let sc = evaluate_live_side_channel(&log_fr, true, ks_streak);
+            ks_streak = sc.solo_streak;
+            ks_solo = ks_solo || sc.solo_likely;
+            ks_neffs.push(sc.n_eff);
+        }
+        assert!(
+            ks_solo,
+            "Karplus-Strong single A3 string must trigger solo_likely > 6 hops (n_effs={:?})",
+            ks_neffs
+        );
+
+        let mut e5_sig = synth_karplus_chord(TARGET_SAMPLE_RATE, &[40, 47, 52, 59, 64], 0.65, 888);
+        scale_to_dbfs(&mut e5_sig, -19.0);
+        let e5_frames = engine.compute_batch_linear(&e5_sig);
+        let mut e5_streak = 0_u32;
+        let mut e5_solo = false;
+        for fr in e5_frames.iter().skip(4) {
+            let mut log_fr = [0.0_f32; NUM_CQT_BINS];
+            for (i, &m) in fr.iter().enumerate() {
+                log_fr[i] = m.ln_1p();
+            }
+            let sc = evaluate_live_side_channel(&log_fr, true, e5_streak);
+            e5_streak = sc.solo_streak;
+            e5_solo = e5_solo || sc.solo_likely;
+        }
+        assert!(!e5_solo, "Karplus-Strong E5 power chord must NOT trigger solo_likely");
     }
 }

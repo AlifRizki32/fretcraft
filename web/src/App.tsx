@@ -24,6 +24,7 @@ import type {
   LiveInputAgcSettings,
   LiveNoiseGateSettings,
   LiveStabilitySettings,
+  LiveVocabModeId,
   LoadedModelStatus,
   ModelPrecision,
   OptimizationProfileId,
@@ -258,7 +259,7 @@ const FretCraftShell: React.FC = () => {
     };
 
     const tel = initTelemetryHook();
-    tel.diagnosePcm = (samples: Float32Array, sampleRate: number) =>
+    tel.diagnosePcm = (samples: Float32Array, sampleRate: number, vocabMode?: LiveVocabModeId) =>
       new Promise<LiveDiagnostic4WayReport>((resolve, reject) => {
         const reqId = `diag-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         diagResolversRef.current.set(reqId, { resolve, reject });
@@ -269,6 +270,7 @@ const FretCraftShell: React.FC = () => {
             requestId: reqId,
             samples: copy,
             sampleRate,
+            vocabMode,
           } satisfies WorkerRequest,
           [copy.buffer]
         );
@@ -304,6 +306,7 @@ const FretCraftShell: React.FC = () => {
       noiseGate: LiveNoiseGateSettings;
       stability: LiveStabilitySettings;
       inputAgc: LiveInputAgcSettings;
+      vocabMode: LiveVocabModeId;
     }) => {
       window.__FRETCRAFT_TELEMETRY__?.reset();
       setCalibrationResult(null);
@@ -318,6 +321,7 @@ const FretCraftShell: React.FC = () => {
         noiseGate: params.noiseGate,
         stability: params.stability,
         inputAgc: params.inputAgc,
+        vocabMode: params.vocabMode,
       });
     },
     [postToWorker]
@@ -332,6 +336,7 @@ const FretCraftShell: React.FC = () => {
       noiseGate: LiveNoiseGateSettings;
       stability: LiveStabilitySettings;
       inputAgc: LiveInputAgcSettings;
+      vocabMode: LiveVocabModeId;
     }) => {
       postToWorker({
         type: 'live_config',
@@ -342,6 +347,7 @@ const FretCraftShell: React.FC = () => {
         noiseGate: params.noiseGate,
         stability: params.stability,
         inputAgc: params.inputAgc,
+        vocabMode: params.vocabMode,
       });
     },
     [postToWorker]

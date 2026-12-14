@@ -210,12 +210,22 @@ export function stateBassToHarte(state: number, bass: number | null | undefined)
   return deg ? `${base}/${deg}` : base;
 }
 
-/** Computes Shannon entropy over chord state probabilities to flag uncertain/solo passages. */
+/**
+ * Unified confidence & polyphony solo indicator (`RFC-0009`):
+ * uses the single active `minChordConfidence` threshold paired with the `1.0x` causal `N_eff`
+ * polyphony streak signal (`soloByPolyphony`) rather than a conflicting third constant.
+ */
 export function isLowConfidenceOrSolo(
   tentativeConfidence: number,
   top2Confidence: number,
-  state: number
+  state: number,
+  minChordConfidence = 0.36,
+  soloByPolyphony = false
 ): boolean {
-  if (state === NO_CHORD_STATE) return false;
-  return tentativeConfidence < 0.48 || (tentativeConfidence < 0.62 && tentativeConfidence - top2Confidence < 0.14);
+  if (state === NO_CHORD_STATE) return Boolean(soloByPolyphony);
+  return (
+    Boolean(soloByPolyphony) ||
+    tentativeConfidence < minChordConfidence ||
+    (tentativeConfidence < minChordConfidence + 0.14 && tentativeConfidence - top2Confidence < 0.12)
+  );
 }
