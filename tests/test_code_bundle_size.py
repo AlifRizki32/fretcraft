@@ -60,11 +60,33 @@ def test_stage_bundle_under_2mb_and_strips_staged_tests_without_touching_repo() 
         assert total_bytes < mod.MAX_BUNDLE_BYTES, (
             f"Staged bundle {total_bytes} B must stay < {mod.MAX_BUNDLE_BYTES} B"
         )
-        staged_ts = (staged_path / "crates" / "fretcraft-core" / "src" / "two_stage.rs").read_text(
+        assert total_bytes <= mod.MAX_BUNDLE_BYTES - 48 * 1024, (
+            f"Staged bundle {total_bytes} B must retain >= 48 KiB headroom below 2 MiB"
+        )
+        assert not (staged_path / "crates" / "fretcraft-wasm").exists(), (
+            "Browser-only crates/fretcraft-wasm must be excluded from Kaggle bundle"
+        )
+        staged_cargo = (staged_path / "Cargo.toml").read_text(encoding="utf-8")
+        assert "fretcraft-wasm" not in staged_cargo
+        staged_core_src = staged_path / "crates" / "fretcraft-core" / "src"
+        assert not (staged_core_src / "two_stage.rs").exists(), (
+            "Browser-only two_stage.rs must be excluded from Kaggle bundle"
+        )
+        assert not (staged_core_src / "live_smoother.rs").exists(), (
+            "Browser-only live_smoother.rs must be excluded from Kaggle bundle"
+        )
+        staged_lib = (staged_core_src / "lib.rs").read_text(encoding="utf-8")
+        assert "two_stage" not in staged_lib
+        assert "live_smoother" not in staged_lib
+
+        staged_vit = (staged_core_src / "viterbi.rs").read_text(encoding="utf-8")
+        assert "mod tests {" not in staged_vit
+        assert "pub struct LiveDecoder" in staged_vit
+
+        repo_vit = (ROOT / "crates" / "fretcraft-core" / "src" / "viterbi.rs").read_text(
             encoding="utf-8"
         )
-        assert "mod tests {" not in staged_ts
-        assert "pub struct TwoStageChordVerifier" in staged_ts
+        assert "mod tests {" in repo_vit
 
         repo_ts = (ROOT / "crates" / "fretcraft-core" / "src" / "two_stage.rs").read_text(
             encoding="utf-8"

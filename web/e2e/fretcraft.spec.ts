@@ -5,6 +5,7 @@ import { chromium, expect, test, type Page } from '@playwright/test';
 import {
   buildQuietLaptopMicGuitarPcm48k,
   buildSuiteA2IntentionalExtensionsPcm48k,
+  createTempAlteredChordsWav,
   createTempBeginnerAcousticCAmDmWav,
   createTempNoisyRoomGuitarWav,
   createTempQuietLaptopMicGuitarWav,
@@ -16,6 +17,9 @@ import {
   createTempSuiteA3ArtifactsAndSoloWav,
   createTempSuiteA4TuningsCapoDetuneWav,
   createTempSynthGuitarWav,
+  createTempTriadPurityWav,
+  PHASE06J_ALTERED_SPECS,
+  PHASE06J_TRIAD_PURITY_SPECS,
   SUITE_A1_TRIAD_SPECS,
   SUITE_A2_EXTENSION_SPECS,
   SUITE_A4_SPECS,
@@ -70,6 +74,8 @@ interface TelemetrySnapshot {
     stability_preset?: string;
     stability_enabled?: boolean;
     vocab_mode?: string;
+    slash_enabled?: boolean;
+    quality_path?: string;
     newly_verified?: boolean;
     verify_seq?: number;
     reset_gen?: number;
@@ -293,9 +299,11 @@ let suiteA4WavHandle: TempSynthWavHandle;
 let beginnerWavHandle: TempSynthWavHandle;
 let stressWavAHandle: TempSynthWavHandle;
 let stressWavBHandle: TempSynthWavHandle;
+let alteredChordsWavHandle: TempSynthWavHandle;
+let triadPurityWavHandle: TempSynthWavHandle;
 const phase06gResults: Record<string, unknown> = {};
 
-test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06I Playwright E2E & Benchmarks', () => {
+test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06I/06J Playwright E2E & Benchmarks', () => {
   test.beforeAll(() => {
     wavHandle = createTempSynthGuitarWav();
     noisyWavHandle = createTempNoisyRoomGuitarWav();
@@ -308,6 +316,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
     beginnerWavHandle = createTempBeginnerAcousticCAmDmWav();
     stressWavAHandle = createTempSelfHealingStressWavA();
     stressWavBHandle = createTempSelfHealingStressWavB();
+    alteredChordsWavHandle = createTempAlteredChordsWav();
+    triadPurityWavHandle = createTempTriadPurityWav();
   });
 
   test.afterAll(() => {
@@ -323,6 +333,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       beginnerWavHandle,
       stressWavAHandle,
       stressWavBHandle,
+      alteredChordsWavHandle,
+      triadPurityWavHandle,
     ]) {
       if (h) h.cleanup();
     }
@@ -1018,17 +1030,51 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
     };
 
     const analyzePass = (snap: TelemetrySnapshot) => {
-      // Partition strictly by AudioContext stream timestamp inside the 14.0s noisy WAV:
-      // Noise segments: [0.45s..2.95s] & [11.55s..13.70s]; Active chords: [3.65s..10.95s]
-      const noiseSamples = snap.samples.filter(
+      // Align evaluation windows to the actual first chord onset in the captured AudioContext stream
+      // (`createTempNoisyRoomGuitarWav` places the first chord C at nominal `startSec = 3.2` s at -18 dBFS,
+      // preceded by -30..-34 dBFS hum+pink noise and 30 ms knocks at t=1.0 s & t=2.2 s).
+      const NOMINAL_FIRST_CHORD_SEC = 3.2;
+      const CHORD_ONSET_RMS_THRESH_DB = -25.0;
+      const CHORD_ONSET_MIN_CONSEC = 6;
+      const sorted = [...snap.samples].sort((a, b) => a.timestamp_sec - b.timestamp_sec);
+      let alignDetectSec: number | null = null;
+      let consec = 0;
+      let runStartSec = 0;
+      for (const s of sorted) {
+        if (s.timestamp_sec < 0.3) continue;
+        if (s.rms_db >= CHORD_ONSET_RMS_THRESH_DB) {
+          if (consec === 0) runStartSec = s.timestamp_sec;
+          consec += 1;
+          if (consec >= CHORD_ONSET_MIN_CONSEC) {
+            alignDetectSec = runStartSec;
+            break;
+          }
+        } else {
+          consec = 0;
+        }
+      }
+      if (alignDetectSec === null) {
+        throw new Error(
+          `Scenario 6 alignment failed: could not locate >=${CHORD_ONSET_MIN_CONSEC} consecutive frames with rms_db >= ${CHORD_ONSET_RMS_THRESH_DB}`
+        );
+      }
+      const alignOffsetSec = Number((alignDetectSec - NOMINAL_FIRST_CHORD_SEC).toFixed(4));
+      if (Math.abs(alignOffsetSec) > 1.5) {
+        throw new Error(
+          `Scenario 6 alignment offset out of bounds: detect=${alignDetectSec.toFixed(3)}s, offset=${alignOffsetSec}s`
+        );
+      }
+
+      // Shift nominal windows ([0.45..2.95], [11.55..13.70], [3.65..10.95]) by +alignOffsetSec
+      const noiseSamples = sorted.filter(
         (s) =>
-          (s.timestamp_sec >= 0.45 && s.timestamp_sec <= 2.95) ||
-          (s.timestamp_sec >= 11.55 && s.timestamp_sec <= 13.70)
+          (s.timestamp_sec >= 0.45 + alignOffsetSec && s.timestamp_sec <= 2.95 + alignOffsetSec) ||
+          (s.timestamp_sec >= 11.55 + alignOffsetSec && s.timestamp_sec <= 13.70 + alignOffsetSec)
       );
-      const chordSamples = snap.samples.filter(
-        (s) => s.timestamp_sec >= 3.65 && s.timestamp_sec <= 10.95
+      const chordSamples = sorted.filter(
+        (s) => s.timestamp_sec >= 3.65 + alignOffsetSec && s.timestamp_sec <= 10.95 + alignOffsetSec
       );
-      const allSteady = snap.samples.slice(5);
+      const allSteady = sorted.slice(5);
 
       const nNoise = Math.max(noiseSamples.length, 1);
       const nChord = Math.max(chordSamples.length, 1);
@@ -1044,6 +1090,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       const e2eLv2 = summarize(computeEmpiricalE2eLatencies(snap, 'committed', 2));
 
       return {
+        align_detect_sec: Number(alignDetectSec.toFixed(3)),
+        align_offset_sec: alignOffsetSec,
         total_frames: snap.samples.length,
         noise_frames: noiseSamples.length,
         chord_frames: chordSamples.length,
@@ -1058,6 +1106,9 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
         rtf: summarize(allSteady.map((s) => s.rtf)),
         latency_e2e_tentative_ms: e2eTent,
         latency_e2e_lv2_ms: e2eLv2,
+        noise_fp_timestamps: noiseSamples
+          .filter((s) => s.committed_symbol !== 'N' && s.committed_symbol !== '—')
+          .map((s) => [Number(s.timestamp_sec.toFixed(3)), s.rms_db, s.committed_symbol, s.gate_open]),
       };
     };
 
@@ -1066,7 +1117,37 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
     const resOff = analyzePass(snapOff);
     const resOn = analyzePass(snapOn);
-    console.log('SCENARIO_6_RESULTS:', JSON.stringify({ off: { noise_frames: resOff.noise_frames, fp_c: resOff.noise_fp_committed_pct, fp_t: resOff.noise_fp_tentative_pct, gate_open_noise: resOff.noise_gate_open_pct, chord_gate: resOff.chord_gate_open_pct, chords: resOff.detected_chord_symbols }, on: { noise_frames: resOn.noise_frames, fp_c: resOn.noise_fp_committed_pct, fp_t: resOn.noise_fp_tentative_pct, gate_open_noise: resOn.noise_gate_open_pct, chord_gate: resOn.chord_gate_open_pct, chords: resOn.detected_chord_symbols } }));
+    console.log(
+      'SCENARIO_6_RESULTS:',
+      JSON.stringify({
+        off: {
+          align_detect_sec: resOff.align_detect_sec,
+          align_offset_sec: resOff.align_offset_sec,
+          noise_frames: resOff.noise_frames,
+          fp_c: resOff.noise_fp_committed_pct,
+          fp_t: resOff.noise_fp_tentative_pct,
+          gate_open_noise: resOff.noise_gate_open_pct,
+          chord_gate: resOff.chord_gate_open_pct,
+          chords: resOff.detected_chord_symbols,
+        },
+        on: {
+          align_detect_sec: resOn.align_detect_sec,
+          align_offset_sec: resOn.align_offset_sec,
+          noise_frames: resOn.noise_frames,
+          fp_c: resOn.noise_fp_committed_pct,
+          fp_t: resOn.noise_fp_tentative_pct,
+          gate_open_noise: resOn.noise_gate_open_pct,
+          chord_gate: resOn.chord_gate_open_pct,
+          chords: resOn.detected_chord_symbols,
+        },
+      })
+    );
+    if (resOn.noise_fp_committed_pct > 2.0 || resOn.noise_fp_committed_pct >= resOff.noise_fp_committed_pct) {
+      console.log(
+        'SCENARIO_6_FP_DIAG:',
+        JSON.stringify({ on_fps: resOn.noise_fp_timestamps, off_fps_count: resOff.noise_fp_timestamps.length })
+      );
+    }
 
     // Gate ON must crush noise false positives (Guardrail #3: <= 2.0%) and preserve C, G, Am, F chord detection
     expect(resOff.noise_frames).toBeGreaterThanOrEqual(40);
@@ -2792,12 +2873,14 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       page_errors: allPageErrors.length,
     };
 
-    fs.mkdirSync(BENCH_DIR, { recursive: true });
-    fs.writeFileSync(
-      path.join(BENCH_DIR, outFileName),
-      `${JSON.stringify(eval06i, null, 2)}\n`,
-      'utf-8'
-    );
+    if (process.env.FRETCRAFT_WRITE_06I_BENCH === '1' || process.env.FRETCRAFT_06I_BENCH_NAME) {
+      fs.mkdirSync(BENCH_DIR, { recursive: true });
+      fs.writeFileSync(
+        path.join(BENCH_DIR, outFileName),
+        `${JSON.stringify(eval06i, null, 2)}\n`,
+        'utf-8'
+      );
+    }
 
     expect(defaultTwoStageSelected).toBe(true);
     expect(defaultSimpleSelected).toBe(true);
@@ -2850,5 +2933,381 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
         expect(ev).toHaveProperty(k);
       }
     }
+  });
+
+  test('Scenario 15 (Stage 06J RFC-0012): Altered/7th Chords Acoustic Rescue (Pro) & Pure Triads Purity Control (Pro + Standard)', async () => {
+    const allConsoleErrors: string[] = [];
+    const allPageErrors: string[] = [];
+
+    const extractRoot = (sym: string): string =>
+      sym.length > 1 && (sym[1] === '#' || sym[1] === 'b') ? sym.slice(0, 2) : sym.slice(0, 1);
+
+    const isExtensionOrAltered = (sym: string): boolean => {
+      if (!sym || sym === 'N' || sym === '—') return false;
+      const base = sym.split('/')[0];
+      return /(maj7|m7b5|m7|dim|aug|sus2|sus4|7)$/.test(base);
+    };
+
+    // ---------------- PART A: 7 Altered / 7th Chords in Two-Stage + Pro (Slash OFF) ----------------
+    let snapA: TelemetrySnapshot | null = null;
+    let proHintText = '';
+    let slashToggleCheckedPartA = true;
+    const compositionChecks: Record<
+      string,
+      { tileIndex: number; expectedTones: string[]; tonesText: string; passed: boolean }
+    > = {};
+
+    const browserA = await chromium.launch({
+      headless: true,
+      args: [
+        '--use-fake-ui-for-media-stream',
+        '--use-fake-device-for-media-stream',
+        `--use-file-for-fake-audio-capture=${alteredChordsWavHandle.wavPath}`,
+      ],
+    });
+    try {
+      const ctxA = await browserA.newContext({
+        viewport: { width: 1280, height: 960 },
+        permissions: ['microphone'],
+      });
+      const pageA = await ctxA.newPage();
+      const { consoleErrors, pageErrors } = attachErrorGuards(pageA);
+
+      await pageA.goto('http://127.0.0.1:4173/');
+      await waitForModelReady(pageA);
+
+      // Verify default Two-Stage mode, switch to Pro vocab, and assert decoupled slash-toggle is unchecked
+      await expect(pageA.getByTestId('detection-mode-two-stage')).toHaveClass(/selected/);
+      await pageA.getByTestId('vocab-mode-pro').click();
+      await expect(pageA.getByTestId('vocab-mode-pro')).toHaveClass(/selected/);
+      await expect(pageA.getByTestId('vocab-mode-hint')).toBeVisible();
+      proHintText = (await pageA.getByTestId('vocab-mode-hint').innerText()).trim();
+      await expect(pageA.getByTestId('slash-toggle')).toBeEnabled();
+      await expect(pageA.getByTestId('slash-toggle')).not.toBeChecked();
+      slashToggleCheckedPartA = await pageA.getByTestId('slash-toggle').isChecked();
+
+      await pageA.getByTestId('live-mic-toggle').click();
+      await pageA.waitForFunction(
+        () => {
+          const tel = window.__FRETCRAFT_TELEMETRY__;
+          if (!tel || tel.samples.length === 0) return false;
+          const last = tel.samples[tel.samples.length - 1];
+          return last.timestamp_sec >= 20.1 && !last.gate_open;
+        },
+        null,
+        { timeout: 30_000 }
+      );
+
+      snapA = await readTelemetry(pageA);
+
+      // Click recent tiles for detected altered chords among Caug / Bdim / Bm7b5 & verify composition tones
+      const tileSyms = await Promise.all(
+        [0, 1, 2, 3].map(async (idx) => (await pageA.getByTestId(`recent-chord-symbol-${idx}`).innerText()).trim())
+      );
+      const alteredToneTargets: Array<{ sym: string; tones: string[] }> = [
+        { sym: 'Caug', tones: ['C', 'E', 'G#'] },
+        { sym: 'Bdim', tones: ['B', 'D', 'F'] },
+        { sym: 'Bm7b5', tones: ['B', 'D', 'F', 'A'] },
+      ];
+      for (const target of alteredToneTargets) {
+        const idx = tileSyms.indexOf(target.sym);
+        if (idx >= 0) {
+          await pageA.getByTestId(`recent-chord-tile-${idx}`).click();
+          await expect(pageA.getByTestId('committed-chord-symbol')).toHaveText(target.sym);
+          const tonesText = (await pageA.getByTestId('composition-tones').innerText()).trim();
+          const passed = target.tones.every((note) => tonesText.includes(note));
+          compositionChecks[target.sym] = {
+            tileIndex: idx,
+            expectedTones: target.tones,
+            tonesText,
+            passed,
+          };
+        }
+      }
+
+      await pageA.getByTestId('live-mic-toggle').click().catch(() => {});
+      allConsoleErrors.push(...consoleErrors);
+      allPageErrors.push(...pageErrors);
+    } finally {
+      await browserA.close();
+    }
+
+    const samplesA = snapA?.samples ?? [];
+    const verifiedA = samplesA.filter(
+      (s) => Boolean(s.newly_verified) && s.committed_symbol !== 'N' && s.committed_symbol !== '—'
+    );
+
+    const partAWindows = PHASE06J_ALTERED_SPECS.map((spec) => {
+      const winLo = spec.onsetSec;
+      const winHi = spec.endSec + 0.52;
+      const winSamples = samplesA.filter((s) => s.timestamp_sec >= winLo && s.timestamp_sec <= winHi);
+      const winEvents = verifiedA.filter((s) => s.timestamp_sec >= winLo && s.timestamp_sec <= winHi);
+      const verifiedSymbols = winEvents.map((e) => e.committed_symbol);
+      const finalLatched =
+        verifiedSymbols.length > 0 ? verifiedSymbols[verifiedSymbols.length - 1] : 'N';
+      const qualityPaths = Array.from(new Set(winEvents.map((e) => e.quality_path ?? 'none')));
+      const refEval =
+        winEvents.length > 0
+          ? winEvents[winEvents.length - 1]
+          : [...winSamples].reverse().find((s) => (s.eval_p_root ?? 0) > 0) ??
+            winSamples[winSamples.length - 1];
+
+      return {
+        target: spec.target,
+        voicing: spec.voicingLabel,
+        window_sec: [winLo, winHi],
+        final_latched: finalLatched,
+        matched: finalLatched === spec.target,
+        verified_symbols: verifiedSymbols,
+        quality_paths: qualityPaths,
+        eval_candidate: refEval?.eval_candidate ?? 'N',
+        eval_p_root: Number((refEval?.eval_p_root ?? 0).toFixed(4)),
+        eval_margin: Number((refEval?.eval_margin ?? 0).toFixed(4)),
+        eval_chroma_sim: Number((refEval?.eval_chroma_sim ?? 0).toFixed(4)),
+        eval_in_chord_energy: Number((refEval?.eval_in_chord_energy ?? 0).toFixed(4)),
+        reject_code: refEval?.reject_code ?? 'none',
+        last_reject_reason: refEval?.last_reject_reason ?? 'none',
+      };
+    });
+
+    const alteredMatchedCount = partAWindows.filter((w) => w.matched).length;
+    const alteredExactRecall = Number((alteredMatchedCount / PHASE06J_ALTERED_SPECS.length).toFixed(4));
+    const partASlashLeakCount = samplesA.filter((s) => (s.committed_symbol ?? '').includes('/')).length;
+
+    let partAPhantomCount = 0;
+    for (const ev of verifiedA) {
+      const spec = PHASE06J_ALTERED_SPECS.find(
+        (sp) => ev.timestamp_sec >= sp.onsetSec && ev.timestamp_sec <= sp.endSec + 0.52
+      );
+      if (!spec) {
+        partAPhantomCount += 1;
+      } else if (extractRoot(ev.committed_symbol) !== spec.targetRoot) {
+        partAPhantomCount += 1;
+      }
+    }
+    for (const w of partAWindows) {
+      const distinctSyms = Array.from(new Set(w.verified_symbols));
+      if (distinctSyms.length > 1) {
+        partAPhantomCount += distinctSyms.length - 1;
+      }
+    }
+
+    // ---------------- PART B: 4 Pure Triads Purity Control (Pro & Standard, Slash OFF) ----------------
+    const runTriadPuritySession = async (vocabMode: 'pro' | 'standard') => {
+      let snapB: TelemetrySnapshot | null = null;
+      let slashChecked = true;
+      const browserB = await chromium.launch({
+        headless: true,
+        args: [
+          '--use-fake-ui-for-media-stream',
+          '--use-fake-device-for-media-stream',
+          `--use-file-for-fake-audio-capture=${triadPurityWavHandle.wavPath}`,
+        ],
+      });
+      try {
+        const ctxB = await browserB.newContext({
+          viewport: { width: 1280, height: 960 },
+          permissions: ['microphone'],
+        });
+        const pageB = await ctxB.newPage();
+        const { consoleErrors, pageErrors } = attachErrorGuards(pageB);
+
+        await pageB.goto('http://127.0.0.1:4173/');
+        await waitForModelReady(pageB);
+        await expect(pageB.getByTestId('detection-mode-two-stage')).toHaveClass(/selected/);
+        await pageB.getByTestId(`vocab-mode-${vocabMode}`).click();
+        await expect(pageB.getByTestId(`vocab-mode-${vocabMode}`)).toHaveClass(/selected/);
+        await expect(pageB.getByTestId('slash-toggle')).not.toBeChecked();
+        slashChecked = await pageB.getByTestId('slash-toggle').isChecked();
+
+        await pageB.getByTestId('live-mic-toggle').click();
+        await pageB.waitForFunction(
+          () => {
+            const tel = window.__FRETCRAFT_TELEMETRY__;
+            if (!tel || tel.samples.length === 0) return false;
+            const last = tel.samples[tel.samples.length - 1];
+            return last.timestamp_sec >= 11.9 && !last.gate_open;
+          },
+          null,
+          { timeout: 22_000 }
+        );
+
+        snapB = await readTelemetry(pageB);
+        await pageB.getByTestId('live-mic-toggle').click().catch(() => {});
+        allConsoleErrors.push(...consoleErrors);
+        allPageErrors.push(...pageErrors);
+      } finally {
+        await browserB.close();
+      }
+
+      const samples = snapB?.samples ?? [];
+      const verified = samples.filter(
+        (s) => Boolean(s.newly_verified) && s.committed_symbol !== 'N' && s.committed_symbol !== '—'
+      );
+
+      const windows = PHASE06J_TRIAD_PURITY_SPECS.map((spec) => {
+        const winLo = spec.onsetSec;
+        const winHi = spec.endSec + 0.52;
+        const winSamples = samples.filter((s) => s.timestamp_sec >= winLo && s.timestamp_sec <= winHi);
+        const winEvents = verified.filter((s) => s.timestamp_sec >= winLo && s.timestamp_sec <= winHi);
+        const verifiedSymbols = winEvents.map((e) => e.committed_symbol);
+        const finalLatched =
+          verifiedSymbols.length > 0 ? verifiedSymbols[verifiedSymbols.length - 1] : 'N';
+        const qualityPaths = Array.from(new Set(winEvents.map((e) => e.quality_path ?? 'none')));
+        const refEval =
+          winEvents.length > 0
+            ? winEvents[winEvents.length - 1]
+            : [...winSamples].reverse().find((s) => (s.eval_p_root ?? 0) > 0) ??
+              winSamples[winSamples.length - 1];
+
+        return {
+          target: spec.target,
+          voicing: spec.voicingLabel,
+          window_sec: [winLo, winHi],
+          final_latched: finalLatched,
+          matched: finalLatched === spec.target,
+          verified_symbols: verifiedSymbols,
+          quality_paths: qualityPaths,
+          eval_p_root: Number((refEval?.eval_p_root ?? 0).toFixed(4)),
+          eval_margin: Number((refEval?.eval_margin ?? 0).toFixed(4)),
+          eval_chroma_sim: Number((refEval?.eval_chroma_sim ?? 0).toFixed(4)),
+          eval_in_chord_energy: Number((refEval?.eval_in_chord_energy ?? 0).toFixed(4)),
+          reject_code: refEval?.reject_code ?? 'none',
+        };
+      });
+
+      const recalledCount = windows.filter((w) => w.matched).length;
+      const pureEventCount = verified.filter((ev) => {
+        const spec = PHASE06J_TRIAD_PURITY_SPECS.find(
+          (sp) => ev.timestamp_sec >= sp.onsetSec && ev.timestamp_sec <= sp.endSec + 0.52
+        );
+        return Boolean(spec && ev.committed_symbol === spec.target);
+      }).length;
+      const triadPurityPct =
+        verified.length > 0 ? Number(((pureEventCount / verified.length) * 100).toFixed(2)) : 0;
+      const extensionLeakCount = samples.filter((s) =>
+        isExtensionOrAltered(s.committed_symbol ?? '')
+      ).length;
+      const slashLeakCount = samples.filter((s) => (s.committed_symbol ?? '').includes('/')).length;
+      const steady = samples.slice(4);
+
+      return {
+        vocab_mode: vocabMode,
+        slash_toggle_checked: slashChecked,
+        recalled_count: recalledCount,
+        total_triads: PHASE06J_TRIAD_PURITY_SPECS.length,
+        triad_purity_pct: triadPurityPct,
+        verified_event_count: verified.length,
+        extension_leak_count: extensionLeakCount,
+        slash_leak_count: slashLeakCount,
+        windows,
+        dsp_ms: summarize(steady.map((s) => s.dsp_ms)),
+        infer_ms: summarize(steady.map((s) => s.infer_ms)),
+        rtf: summarize(steady.map((s) => s.rtf)),
+        samples_recorded: samples.length,
+      };
+    };
+
+    const partBPro = await runTriadPuritySession('pro');
+    const partBStandard = await runTriadPuritySession('standard');
+
+    const steadyA = samplesA.slice(4);
+    const dspStatsA = summarize(steadyA.map((s) => s.dsp_ms));
+    const inferStatsA = summarize(steadyA.map((s) => s.infer_ms));
+    const rtfStatsA = summarize(steadyA.map((s) => s.rtf));
+
+    const compositionCheckEntries = Object.values(compositionChecks);
+    const allCompositionChecksPassed =
+      compositionCheckEntries.length >= 2 && compositionCheckEntries.every((c) => c.passed);
+
+    const eval06j = {
+      schema_version: '1.2.0',
+      rfc: 'RFC-0012',
+      generated_at: new Date().toISOString(),
+      signal_spec: {
+        sample_rate_hz: 48000,
+        part_a_duration_sec: 20.8,
+        part_a_targets: PHASE06J_ALTERED_SPECS.map((s) => `${s.target} (${s.voicingLabel})`),
+        part_b_duration_sec: 12.4,
+        part_b_targets: PHASE06J_TRIAD_PURITY_SPECS.map((s) => `${s.target} (${s.voicingLabel})`),
+      },
+      part_a_altered_pro: {
+        vocab_mode: 'pro',
+        vocab_mode_hint_text: proHintText,
+        slash_toggle_checked: slashToggleCheckedPartA,
+        altered_matched_count: alteredMatchedCount,
+        altered_total_count: PHASE06J_ALTERED_SPECS.length,
+        altered_exact_recall: alteredExactRecall,
+        phantom_count: partAPhantomCount,
+        slash_leak_count: partASlashLeakCount,
+        composition_checks: compositionChecks,
+        windows: partAWindows,
+        dsp_ms: dspStatsA,
+        infer_ms: inferStatsA,
+        rtf: rtfStatsA,
+        samples_recorded: samplesA.length,
+      },
+      part_b_triad_purity_pro: partBPro,
+      part_b_triad_purity_standard: partBStandard,
+      console_errors: allConsoleErrors.length,
+      page_errors: allPageErrors.length,
+    };
+
+    fs.mkdirSync(BENCH_DIR, { recursive: true });
+    fs.writeFileSync(
+      path.join(BENCH_DIR, 'phase06j_altered_chords_and_audit_eval.json'),
+      `${JSON.stringify(eval06j, null, 2)}\n`,
+      'utf-8'
+    );
+
+    const anyFailed =
+      alteredMatchedCount < 6 ||
+      partAPhantomCount !== 0 ||
+      partASlashLeakCount !== 0 ||
+      !allCompositionChecksPassed ||
+      partBPro.recalled_count !== 4 ||
+      partBPro.triad_purity_pct < 90 ||
+      partBPro.extension_leak_count !== 0 ||
+      partBPro.slash_leak_count !== 0 ||
+      partBStandard.recalled_count !== 4 ||
+      partBStandard.triad_purity_pct < 90 ||
+      partBStandard.extension_leak_count !== 0 ||
+      partBStandard.slash_leak_count !== 0 ||
+      allConsoleErrors.length > 0 ||
+      allPageErrors.length > 0;
+
+    if (anyFailed) {
+      console.log('SCENARIO_15_DIAG:', JSON.stringify(eval06j, null, 2));
+    }
+
+    // Fixed Part A assertions
+    expect(slashToggleCheckedPartA).toBe(false);
+    expect(proHintText.length).toBeGreaterThan(5);
+    expect(alteredMatchedCount).toBeGreaterThanOrEqual(6);
+    expect(alteredExactRecall).toBeGreaterThanOrEqual(Number((6 / 7).toFixed(4)));
+    expect(partAPhantomCount).toBe(0);
+    expect(partASlashLeakCount).toBe(0);
+    expect(allCompositionChecksPassed).toBe(true);
+
+    // Fixed Part B assertions (Pro & Standard)
+    expect(partBPro.recalled_count).toBe(4);
+    expect(partBPro.triad_purity_pct).toBeGreaterThanOrEqual(90);
+    expect(partBPro.extension_leak_count).toBe(0);
+    expect(partBPro.slash_leak_count).toBe(0);
+
+    expect(partBStandard.recalled_count).toBe(4);
+    expect(partBStandard.triad_purity_pct).toBeGreaterThanOrEqual(90);
+    expect(partBStandard.extension_leak_count).toBe(0);
+    expect(partBStandard.slash_leak_count).toBe(0);
+
+    // Performance & error guards
+    expect(dspStatsA.p50).toBeLessThan(1.0);
+    expect(rtfStatsA.p50).toBeLessThan(1.0);
+    expect(partBPro.dsp_ms.p50).toBeLessThan(1.0);
+    expect(partBPro.rtf.p50).toBeLessThan(1.0);
+    expect(partBStandard.dsp_ms.p50).toBeLessThan(1.0);
+    expect(partBStandard.rtf.p50).toBeLessThan(1.0);
+    expect(allConsoleErrors).toEqual([]);
+    expect(allPageErrors).toEqual([]);
   });
 });

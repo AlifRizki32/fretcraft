@@ -243,6 +243,7 @@ export interface LiveChordUpdate {
   stabilityEnabled: boolean;
   vocabMode: LiveVocabModeId;
   detectionMode: LiveDetectionModeId;
+  slashEnabled?: boolean;
   stageState?: TwoStageStateId;
   newlyVerified?: boolean;
   isLatched?: boolean;
@@ -262,6 +263,7 @@ export interface LiveChordUpdate {
   watchdogCount?: number;
   lastRearm?: string;
   verifyPath?: string;
+  qualityPath?: string;
   evalCandidate?: string;
   evalPRoot?: number;
   evalMargin?: number;
@@ -378,6 +380,7 @@ export type WorkerRequest =
       inputAgc?: LiveInputAgcSettings;
       vocabMode?: LiveVocabModeId;
       detectionMode?: LiveDetectionModeId;
+      slashEnabled?: boolean;
       resetGen?: number;
     }
   | {
@@ -391,6 +394,7 @@ export type WorkerRequest =
       inputAgc?: LiveInputAgcSettings;
       vocabMode?: LiveVocabModeId;
       detectionMode?: LiveDetectionModeId;
+      slashEnabled?: boolean;
     }
   | {
       type: 'live_reset_latch';

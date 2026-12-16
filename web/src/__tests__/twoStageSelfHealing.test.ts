@@ -3,6 +3,7 @@ import {
   buildDiagTraceJson,
   pushDiagEvent,
   rejectHintKey,
+  resolveSlashEnabled,
   shouldAcceptLiveUpdate,
   shouldPushVerifiedTile,
   type DiagnosticTraceEvent,
@@ -156,5 +157,21 @@ describe('Stage 06I Self-Healing Worker/UI Sync & Diagnostics Helpers', () => {
     expect(parsed.eventCount).toBe(20);
     expect(parsed.events[0]).toHaveProperty('resetGen');
     expect(parsed.events[0]).toHaveProperty('chromaSim');
+  });
+
+  it('decouples slash toggle per detection mode and forces false in Simple vocab (RFC-0012)', () => {
+    const defaults = { twoStage: false, streaming: true };
+    // Simple always forces slash OFF regardless of detection mode or saved toggles
+    expect(resolveSlashEnabled('two_stage', 'simple', { twoStage: true, streaming: true })).toBe(false);
+    expect(resolveSlashEnabled('streaming', 'simple', { twoStage: true, streaming: true })).toBe(false);
+    // Two-stage defaults to slash OFF in Standard and Pro
+    expect(resolveSlashEnabled('two_stage', 'standard', defaults)).toBe(false);
+    expect(resolveSlashEnabled('two_stage', 'pro', defaults)).toBe(false);
+    // Streaming preserves slash ON in Standard and Pro by default
+    expect(resolveSlashEnabled('streaming', 'standard', defaults)).toBe(true);
+    expect(resolveSlashEnabled('streaming', 'pro', defaults)).toBe(true);
+    // Independent per-mode overrides work cleanly
+    expect(resolveSlashEnabled('two_stage', 'pro', { twoStage: true, streaming: false })).toBe(true);
+    expect(resolveSlashEnabled('streaming', 'pro', { twoStage: true, streaming: false })).toBe(false);
   });
 });

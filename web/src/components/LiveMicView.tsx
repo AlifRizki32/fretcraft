@@ -16,6 +16,7 @@ import {
   buildDiagTraceJson,
   pushDiagEvent,
   rejectHintKey,
+  resolveSlashEnabled,
   shouldPushVerifiedTile,
   type DiagnosticTraceEvent,
 } from '../lib/twoStageDiagnostics';
@@ -66,6 +67,7 @@ interface LiveMicViewProps {
     inputAgc: LiveInputAgcSettings;
     vocabMode: LiveVocabModeId;
     detectionMode: LiveDetectionModeId;
+    slashEnabled: boolean;
   }) => void;
   onUpdateLiveConfig: (params: {
     viterbiLag: ViterbiLag;
@@ -77,6 +79,7 @@ interface LiveMicViewProps {
     inputAgc: LiveInputAgcSettings;
     vocabMode: LiveVocabModeId;
     detectionMode: LiveDetectionModeId;
+    slashEnabled: boolean;
   }) => void;
   onPushPcm: (samples: Float32Array) => void;
   onCalibrateStart: () => void;
@@ -116,6 +119,13 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   }));
   const [detectionMode, setDetectionMode] = useState<LiveDetectionModeId>('two_stage');
   const [vocabMode, setVocabMode] = useState<LiveVocabModeId>('simple');
+  const [slashTwoStage, setSlashTwoStage] = useState<boolean>(false);
+  const [slashStreaming, setSlashStreaming] = useState<boolean>(true);
+  const activeSlashEnabled = resolveSlashEnabled(detectionMode, vocabMode, {
+    twoStage: slashTwoStage,
+    streaming: slashStreaming,
+  });
+  const modeSlashChecked = detectionMode === 'two_stage' ? slashTwoStage : slashStreaming;
   const [calibrating, setCalibrating] = useState(false);
   const [vuState, setVuState] = useState({ dbfs: -120, clipped: false });
   const [recentChords, setRecentChords] = useState<RecentChordEntry[]>([]);
@@ -215,6 +225,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         inputAgc,
         vocabMode,
         detectionMode,
+        slashEnabled: activeSlashEnabled,
       });
     }
   }, [
@@ -228,6 +239,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     inputAgc,
     vocabMode,
     detectionMode,
+    activeSlashEnabled,
     onUpdateLiveConfig,
   ]);
 
@@ -311,6 +323,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         inputAgc,
         vocabMode,
         detectionMode,
+        slashEnabled: activeSlashEnabled,
       });
 
       worklet.port.onmessage = (ev: MessageEvent) => {
@@ -911,12 +924,9 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                 </div>
 
                 <div className="mode-switch-row">
-                  <span className="control-label">
-                    {t('live.vocabModeLabel')}
-                    {vocabMode === 'simple' ? ` · ${t('live.vocabSimpleHint')}` : ''}
-                  </span>
+                  <span className="control-label">{t('live.vocabModeLabel')}</span>
                   <div
-                    className="seg-group"
+                    className="seg-group vocab-seg-group"
                     role="group"
                     aria-label={t('live.vocabModeLabel')}
                     data-testid="vocab-mode-selector"
@@ -937,6 +947,39 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+                <p className="vocab-mode-hint" data-testid="vocab-mode-hint">
+                  {vocabMode === 'simple'
+                    ? t('live.vocabSimpleHint')
+                    : vocabMode === 'standard'
+                      ? t('live.vocabStandardHint')
+                      : t('live.vocabProHint')}
+                </p>
+
+                <div className="slash-toggle-wrap">
+                  <label
+                    className={`slash-toggle-label ${vocabMode === 'simple' ? 'is-disabled' : ''}`}
+                  >
+                    <input
+                      type="checkbox"
+                      className="brass-switch"
+                      checked={vocabMode === 'simple' ? false : modeSlashChecked}
+                      disabled={vocabMode === 'simple'}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        if (detectionMode === 'two_stage') {
+                          setSlashTwoStage(checked);
+                        } else {
+                          setSlashStreaming(checked);
+                        }
+                      }}
+                      data-testid="slash-toggle"
+                    />
+                    <span className="slash-toggle-text">
+                      <span className="slash-toggle-title">{t('live.slashToggleLabel')}</span>
+                      <span className="slash-toggle-hint">{t('live.slashToggleHint')}</span>
+                    </span>
+                  </label>
                 </div>
               </div>
 

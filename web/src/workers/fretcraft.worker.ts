@@ -153,6 +153,7 @@ interface WasmTwoStageDecisionJs {
   watchdog_count?: number;
   last_rearm?: string;
   verify_path?: string;
+  quality_path?: string;
   eval_candidate?: string;
   eval_p_root?: number;
   eval_margin?: number;
@@ -249,6 +250,7 @@ let liveStabilitySettings: LiveStabilitySettings = { ...DEFAULT_LIVE_STABILITY_S
 let liveAgcSettings: LiveInputAgcSettings = { ...DEFAULT_LIVE_INPUT_AGC_SETTINGS };
 let liveVocabMode: LiveVocabModeId = 'simple';
 let liveDetectionMode: LiveDetectionModeId = 'two_stage';
+let liveSlashEnabled = false;
 let liveConfig = {
   viterbiLag: DSP_CONTRACT.liveViterbiLagDefault as ViterbiLag,
   tuning: 'eadgbe' as TuningId,
@@ -439,31 +441,49 @@ async function handleInitModel(
   });
 }
 
+function safeFree(obj: { free: () => void } | null): void {
+  if (!obj) return;
+  try {
+    obj.free();
+  } catch {
+    // Ignore double-free / dropped WASM handle cleanly
+  }
+}
+
+function stripSlashIfDisabled(
+  state: number,
+  bass: number | null,
+  slashEnabled: boolean
+): { bass: number | null; symbol: string; harte: string } {
+  if (slashEnabled || state < 0 || state >= NO_CHORD_STATE) {
+    return {
+      bass,
+      symbol: stateBassToSymbol(state, bass),
+      harte: stateBassToHarte(state, bass),
+    };
+  }
+  const root = Math.floor(state / 11);
+  const effBass = bass !== null && bass !== root ? null : bass;
+  return {
+    bass: effBass,
+    symbol: stateBassToSymbol(state, effBass),
+    harte: stateBassToHarte(state, effBass),
+  };
+}
+
 function resetLiveObjects(): void {
-  if (streamProc) {
-    streamProc.free();
-    streamProc = null;
-  }
-  if (liveDecoder) {
-    liveDecoder.free();
-    liveDecoder = null;
-  }
-  if (liveNoiseGate) {
-    liveNoiseGate.free();
-    liveNoiseGate = null;
-  }
-  if (liveSmoother) {
-    liveSmoother.free();
-    liveSmoother = null;
-  }
-  if (twoStageVerifier) {
-    twoStageVerifier.free();
-    twoStageVerifier = null;
-  }
-  if (liveVoicingTracker) {
-    liveVoicingTracker.free();
-    liveVoicingTracker = null;
-  }
+  safeFree(streamProc);
+  streamProc = null;
+  safeFree(liveDecoder);
+  liveDecoder = null;
+  safeFree(liveNoiseGate);
+  liveNoiseGate = null;
+  safeFree(liveSmoother);
+  liveSmoother = null;
+  safeFree(twoStageVerifier);
+  twoStageVerifier = null;
+  safeFree(liveVoicingTracker);
+  liveVoicingTracker = null;
   liveRingBuffer = [];
   liveMetaRing = [];
   liveHoldRing = [];
@@ -491,6 +511,8 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     : { ...DEFAULT_LIVE_INPUT_AGC_SETTINGS };
   liveDetectionMode = req.detectionMode ?? 'two_stage';
   liveVocabMode = req.vocabMode ?? (liveDetectionMode === 'two_stage' ? 'simple' : 'standard');
+  liveSlashEnabled =
+    req.slashEnabled !== undefined ? Boolean(req.slashEnabled) : liveDetectionMode === 'streaming';
   const hpfOn = Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled);
 
   streamProc = new WasmStreamProcessor(
@@ -536,7 +558,7 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
   liveSmoother = new WasmLiveSmoother(liveStabilitySettings.preset, liveStabilitySettings.enabled);
   liveSmoother.set_min_confidence(liveNoiseSettings.minChordConfidence);
   liveSmoother.set_vocab_mode(liveVocabMode);
-  twoStageVerifier = new WasmTwoStageVerifier(liveVocabMode);
+  twoStageVerifier = new WasmTwoStageVerifier(liveVocabMode, liveSlashEnabled);
   liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
 
   // Initialize rolling ring buffer of W zero raw log1p frames + L_a causal metadata FIFO
@@ -574,6 +596,11 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
     twoStageLastUpdate = null;
     prevRawCqtLinForFlux = null;
   }
+  if (req.slashEnabled !== undefined) {
+    liveSlashEnabled = Boolean(req.slashEnabled);
+  } else if (req.detectionMode) {
+    liveSlashEnabled = liveDetectionMode === 'streaming';
+  }
 
   if (liveActive && streamProc) {
     streamProc.set_live_hpf(Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled));
@@ -601,6 +628,7 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
   }
   if (liveActive && twoStageVerifier) {
     twoStageVerifier.set_vocab_mode(liveVocabMode);
+    twoStageVerifier.set_slash_enabled(liveSlashEnabled);
   }
   if (liveActive && lagChanged) {
     if (liveDecoder) liveDecoder.free();
@@ -688,6 +716,7 @@ function handleLiveResetLatch(req: Extract<WorkerRequest, { type: 'live_reset_la
     stabilityEnabled: liveStabilitySettings.enabled,
     vocabMode: liveVocabMode,
     detectionMode: liveDetectionMode,
+    slashEnabled: liveSlashEnabled,
     stageState: 'idle',
     newlyVerified: false,
     isLatched: false,
@@ -706,6 +735,8 @@ function handleLiveResetLatch(req: Extract<WorkerRequest, { type: 'live_reset_la
     cycleRestarts: 0,
     watchdogCount: twoStageLastUpdate?.watchdogCount ?? 0,
     lastRearm: 'none',
+    verifyPath: 'none',
+    qualityPath: 'none',
     evalCandidate: 'N',
     evalPRoot: 0,
     evalMargin: 0,
@@ -1014,6 +1045,7 @@ async function drainLiveQueue(): Promise<void> {
             stabilityEnabled: liveStabilitySettings.enabled,
             vocabMode: liveVocabMode,
             detectionMode: 'two_stage',
+            slashEnabled: liveSlashEnabled,
             stageState: tsDec.stage_state,
             newlyVerified: tsDec.newly_verified,
             isLatched: tsDec.is_latched,
@@ -1033,6 +1065,7 @@ async function drainLiveQueue(): Promise<void> {
             watchdogCount: tsDec.watchdog_count ?? 0,
             lastRearm: tsDec.last_rearm ?? 'none',
             verifyPath: tsDec.verify_path ?? 'none',
+            qualityPath: tsDec.quality_path ?? 'none',
             evalCandidate: tsDec.eval_candidate ?? 'N',
             evalPRoot: Number((tsDec.eval_p_root ?? 0).toFixed(4)),
             evalMargin: Number((tsDec.eval_margin ?? 0).toFixed(4)),
@@ -1124,7 +1157,7 @@ async function drainLiveQueue(): Promise<void> {
         const tInf1 = performance.now();
         const inferMs = tInf1 - tInf0;
 
-        const stabilizedCommitted =
+        const rawStabCommitted =
           postDec !== null
             ? {
                 frameIndex: postDec.frame_index,
@@ -1143,9 +1176,33 @@ async function drainLiveQueue(): Promise<void> {
                 }
               : null;
 
+        const streamSlashActive = liveSlashEnabled && liveVocabMode !== 'simple';
+        const stabilizedCommitted = rawStabCommitted
+          ? (() => {
+              const norm = stripSlashIfDisabled(
+                rawStabCommitted.state,
+                rawStabCommitted.bass,
+                streamSlashActive
+              );
+              return {
+                frameIndex: rawStabCommitted.frameIndex,
+                state: rawStabCommitted.state,
+                bass: norm.bass,
+                symbol: streamSlashActive ? rawStabCommitted.symbol : norm.symbol,
+                harte: norm.harte,
+              };
+            })()
+          : null;
+        const normTent = stripSlashIfDisabled(
+          dec.tentative_state,
+          dec.tentative_bass,
+          streamSlashActive
+        );
+        const normTop2 = stripSlashIfDisabled(dec.top2_state, dec.top2_bass, streamSlashActive);
+
         // Track ergonomic voicing using stabilized committed chord (or tentative during initial lag warmup)
         const targetState = stabilizedCommitted ? stabilizedCommitted.state : dec.tentative_state;
-        const targetBass = stabilizedCommitted ? stabilizedCommitted.bass : dec.tentative_bass;
+        const targetBass = stabilizedCommitted ? stabilizedCommitted.bass : normTent.bass;
         let voicing: VoicingData | null = liveLastVoicing;
 
         if (targetState === NO_CHORD_STATE) {
@@ -1171,13 +1228,13 @@ async function drainLiveQueue(): Promise<void> {
           frameIndex: latestFr.frame_index,
           timestampSec: alignedFr.timestamp_sec,
           tentativeState: dec.tentative_state,
-          tentativeBass: dec.tentative_bass,
-          tentativeSymbol: dec.tentative_symbol,
-          tentativeHarte: stateBassToHarte(dec.tentative_state, dec.tentative_bass),
+          tentativeBass: normTent.bass,
+          tentativeSymbol: streamSlashActive ? dec.tentative_symbol : normTent.symbol,
+          tentativeHarte: normTent.harte,
           tentativeConfidence: dec.tentative_confidence,
           top2State: dec.top2_state,
-          top2Bass: dec.top2_bass,
-          top2Symbol: dec.top2_symbol,
+          top2Bass: normTop2.bass,
+          top2Symbol: streamSlashActive ? dec.top2_symbol : normTop2.symbol,
           top2Confidence: dec.top2_confidence,
           committed: stabilizedCommitted,
           voicing,
@@ -1202,6 +1259,7 @@ async function drainLiveQueue(): Promise<void> {
           stabilityEnabled: liveStabilitySettings.enabled,
           vocabMode: liveVocabMode,
           detectionMode: 'streaming',
+          slashEnabled: streamSlashActive,
           resetGen: liveResetGen,
           verifySeq: liveVerifySeq,
           polyphonyNeff: Number(alignedSide.n_eff.toFixed(2)),

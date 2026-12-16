@@ -12,6 +12,7 @@ describe('chordTheory — 12 qualities, enharmonics, slash chords & per-string n
       { harte: 'F:maj7', notes: ['F', 'A', 'C', 'E'], formula: '1 · 3 · 5 · 7' },
       { harte: 'A:min7', notes: ['A', 'C', 'E', 'G'], formula: '1 · b3 · 5 · b7' },
       { harte: 'B:hdim7', notes: ['B', 'D', 'F', 'A'], formula: '1 · b3 · b5 · b7' },
+      { harte: 'B:dim', notes: ['B', 'D', 'F'], formula: '1 · b3 · b5' },
       { harte: 'C:dim', notes: ['C', 'Eb', 'Gb'], formula: '1 · b3 · b5' },
       { harte: 'C:aug', notes: ['C', 'E', 'G#'], formula: '1 · 3 · #5' },
       { harte: 'A:sus2', notes: ['A', 'B', 'E'], formula: '1 · 2 · 5' },

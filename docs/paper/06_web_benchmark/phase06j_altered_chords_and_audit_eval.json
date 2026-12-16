@@ -1,0 +1,500 @@
+{
+  "schema_version": "1.2.0",
+  "rfc": "RFC-0012",
+  "generated_at": "2026-12-16T04:10:05.355Z",
+  "signal_spec": {
+    "sample_rate_hz": 48000,
+    "part_a_duration_sec": 20.8,
+    "part_a_targets": [
+      "G7 (320001)",
+      "Cmaj7 (x32000)",
+      "Am7 (x02010)",
+      "Caug (x3211x)",
+      "Bdim (x2343x)",
+      "Bm7b5 (x2323x)",
+      "Dsus4 (xx0233)"
+    ],
+    "part_b_duration_sec": 12.4,
+    "part_b_targets": [
+      "C (x32010+h3+E2)",
+      "G (320003)",
+      "Am (x02210+h3)",
+      "Dm (xx0231+A2)"
+    ]
+  },
+  "part_a_altered_pro": {
+    "vocab_mode": "pro",
+    "vocab_mode_hint_text": "+ 7, maj7, m7, aug, dim, m7b5, sus2, sus4",
+    "slash_toggle_checked": false,
+    "altered_matched_count": 7,
+    "altered_total_count": 7,
+    "altered_exact_recall": 1,
+    "phantom_count": 0,
+    "slash_leak_count": 0,
+    "composition_checks": {
+      "Caug": {
+        "tileIndex": 0,
+        "expectedTones": [
+          "C",
+          "E",
+          "G#"
+        ],
+        "tonesText": "C\nR\nBASS\nE\n3\nG#\n#5",
+        "passed": true
+      },
+      "Bdim": {
+        "tileIndex": 1,
+        "expectedTones": [
+          "B",
+          "D",
+          "F"
+        ],
+        "tonesText": "B\nR\nBASS\nD\nb3\nF\nb5",
+        "passed": true
+      },
+      "Bm7b5": {
+        "tileIndex": 2,
+        "expectedTones": [
+          "B",
+          "D",
+          "F",
+          "A"
+        ],
+        "tonesText": "B\nR\nBASS\nD\nb3\nF\nb5\nA\nb7",
+        "passed": true
+      }
+    },
+    "windows": [
+      {
+        "target": "G7",
+        "voicing": "320001",
+        "window_sec": [
+          0.8,
+          3.52
+        ],
+        "final_latched": "G7",
+        "matched": true,
+        "verified_symbols": [
+          "G7"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_candidate": "G7",
+        "eval_p_root": 0.9772,
+        "eval_margin": 0.9687,
+        "eval_chroma_sim": 0.8414,
+        "eval_in_chord_energy": 0.9801,
+        "reject_code": "none",
+        "last_reject_reason": "none"
+      },
+      {
+        "target": "Cmaj7",
+        "voicing": "x32000",
+        "window_sec": [
+          3.6,
+          6.32
+        ],
+        "final_latched": "Cmaj7",
+        "matched": true,
+        "verified_symbols": [
+          "Cmaj7"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_candidate": "Cmaj7",
+        "eval_p_root": 0.9822,
+        "eval_margin": 0.9742,
+        "eval_chroma_sim": 0.9097,
+        "eval_in_chord_energy": 0.9844,
+        "reject_code": "none",
+        "last_reject_reason": "none"
+      },
+      {
+        "target": "Am7",
+        "voicing": "x02010",
+        "window_sec": [
+          6.4,
+          9.12
+        ],
+        "final_latched": "Am7",
+        "matched": true,
+        "verified_symbols": [
+          "Am7"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_candidate": "Am7",
+        "eval_p_root": 0.9878,
+        "eval_margin": 0.9844,
+        "eval_chroma_sim": 0.8939,
+        "eval_in_chord_energy": 0.97,
+        "reject_code": "none",
+        "last_reject_reason": "none"
+      },
+      {
+        "target": "Caug",
+        "voicing": "x3211x",
+        "window_sec": [
+          9.2,
+          11.92
+        ],
+        "final_latched": "Caug",
+        "matched": true,
+        "verified_symbols": [
+          "Caug"
+        ],
+        "quality_paths": [
+          "acoustic_rescue"
+        ],
+        "eval_candidate": "Caug",
+        "eval_p_root": 0.9803,
+        "eval_margin": 0.9756,
+        "eval_chroma_sim": 0.8873,
+        "eval_in_chord_energy": 1,
+        "reject_code": "none",
+        "last_reject_reason": "none"
+      },
+      {
+        "target": "Bdim",
+        "voicing": "x2343x",
+        "window_sec": [
+          12,
+          14.719999999999999
+        ],
+        "final_latched": "Bdim",
+        "matched": true,
+        "verified_symbols": [
+          "Bdim"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_candidate": "Bdim",
+        "eval_p_root": 0.9172,
+        "eval_margin": 0.8891,
+        "eval_chroma_sim": 0.8362,
+        "eval_in_chord_energy": 0.972,
+        "reject_code": "none",
+        "last_reject_reason": "none"
+      },
+      {
+        "target": "Bm7b5",
+        "voicing": "x2323x",
+        "window_sec": [
+          14.8,
+          17.52
+        ],
+        "final_latched": "Bm7b5",
+        "matched": true,
+        "verified_symbols": [
+          "Bm7b5"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_candidate": "Bm7b5",
+        "eval_p_root": 0.9649,
+        "eval_margin": 0.9594,
+        "eval_chroma_sim": 0.8961,
+        "eval_in_chord_energy": 0.9646,
+        "reject_code": "none",
+        "last_reject_reason": "none"
+      },
+      {
+        "target": "Dsus4",
+        "voicing": "xx0233",
+        "window_sec": [
+          17.6,
+          20.32
+        ],
+        "final_latched": "Dsus4",
+        "matched": true,
+        "verified_symbols": [
+          "Dsus4"
+        ],
+        "quality_paths": [
+          "acoustic_rescue"
+        ],
+        "eval_candidate": "Dsus4",
+        "eval_p_root": 0.8862,
+        "eval_margin": 0.8279,
+        "eval_chroma_sim": 0.9657,
+        "eval_in_chord_energy": 0.9807,
+        "reject_code": "none",
+        "last_reject_reason": "none"
+      }
+    ],
+    "dsp_ms": {
+      "count": 431,
+      "p50": 0.5,
+      "p95": 1.4,
+      "mean": 0.648,
+      "min": 0.2,
+      "max": 5.5
+    },
+    "infer_ms": {
+      "count": 431,
+      "p50": 14.7,
+      "p95": 28.9,
+      "mean": 16.912,
+      "min": 8.7,
+      "max": 54.7
+    },
+    "rtf": {
+      "count": 431,
+      "p50": 0.327,
+      "p95": 0.644,
+      "mean": 0.378,
+      "min": 0.194,
+      "max": 1.193
+    },
+    "samples_recorded": 435
+  },
+  "part_b_triad_purity_pro": {
+    "vocab_mode": "pro",
+    "slash_toggle_checked": false,
+    "recalled_count": 4,
+    "total_triads": 4,
+    "triad_purity_pct": 100,
+    "verified_event_count": 4,
+    "extension_leak_count": 0,
+    "slash_leak_count": 0,
+    "windows": [
+      {
+        "target": "C",
+        "voicing": "x32010+h3+E2",
+        "window_sec": [
+          0.8,
+          3.52
+        ],
+        "final_latched": "C",
+        "matched": true,
+        "verified_symbols": [
+          "C"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_p_root": 0.7572,
+        "eval_margin": 0.6415,
+        "eval_chroma_sim": 0.8268,
+        "eval_in_chord_energy": 0.9227,
+        "reject_code": "none"
+      },
+      {
+        "target": "G",
+        "voicing": "320003",
+        "window_sec": [
+          3.6,
+          6.32
+        ],
+        "final_latched": "G",
+        "matched": true,
+        "verified_symbols": [
+          "G"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_p_root": 0.9537,
+        "eval_margin": 0.9328,
+        "eval_chroma_sim": 0.8026,
+        "eval_in_chord_energy": 1,
+        "reject_code": "none"
+      },
+      {
+        "target": "Am",
+        "voicing": "x02210+h3",
+        "window_sec": [
+          6.4,
+          9.12
+        ],
+        "final_latched": "Am",
+        "matched": true,
+        "verified_symbols": [
+          "Am"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_p_root": 0.9754,
+        "eval_margin": 0.9683,
+        "eval_chroma_sim": 0.8146,
+        "eval_in_chord_energy": 0.9659,
+        "reject_code": "none"
+      },
+      {
+        "target": "Dm",
+        "voicing": "xx0231+A2",
+        "window_sec": [
+          9.2,
+          11.92
+        ],
+        "final_latched": "Dm",
+        "matched": true,
+        "verified_symbols": [
+          "Dm"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_p_root": 0.8902,
+        "eval_margin": 0.8496,
+        "eval_chroma_sim": 0.8443,
+        "eval_in_chord_energy": 0.9964,
+        "reject_code": "none"
+      }
+    ],
+    "dsp_ms": {
+      "count": 255,
+      "p50": 0.6,
+      "p95": 1.2,
+      "mean": 0.644,
+      "min": 0.2,
+      "max": 10.5
+    },
+    "infer_ms": {
+      "count": 255,
+      "p50": 14.4,
+      "p95": 24.3,
+      "mean": 15.681,
+      "min": 8.5,
+      "max": 72.2
+    },
+    "rtf": {
+      "count": 255,
+      "p50": 0.323,
+      "p95": 0.54,
+      "mean": 0.352,
+      "min": 0.192,
+      "max": 1.568
+    },
+    "samples_recorded": 259
+  },
+  "part_b_triad_purity_standard": {
+    "vocab_mode": "standard",
+    "slash_toggle_checked": false,
+    "recalled_count": 4,
+    "total_triads": 4,
+    "triad_purity_pct": 100,
+    "verified_event_count": 4,
+    "extension_leak_count": 0,
+    "slash_leak_count": 0,
+    "windows": [
+      {
+        "target": "C",
+        "voicing": "x32010+h3+E2",
+        "window_sec": [
+          0.8,
+          3.52
+        ],
+        "final_latched": "C",
+        "matched": true,
+        "verified_symbols": [
+          "C"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_p_root": 0.7061,
+        "eval_margin": 0.5647,
+        "eval_chroma_sim": 0.8259,
+        "eval_in_chord_energy": 0.9343,
+        "reject_code": "none"
+      },
+      {
+        "target": "G",
+        "voicing": "320003",
+        "window_sec": [
+          3.6,
+          6.32
+        ],
+        "final_latched": "G",
+        "matched": true,
+        "verified_symbols": [
+          "G"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_p_root": 0.9238,
+        "eval_margin": 0.8915,
+        "eval_chroma_sim": 0.8063,
+        "eval_in_chord_energy": 0.991,
+        "reject_code": "none"
+      },
+      {
+        "target": "Am",
+        "voicing": "x02210+h3",
+        "window_sec": [
+          6.4,
+          9.12
+        ],
+        "final_latched": "Am",
+        "matched": true,
+        "verified_symbols": [
+          "Am"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_p_root": 0.9827,
+        "eval_margin": 0.9788,
+        "eval_chroma_sim": 0.8045,
+        "eval_in_chord_energy": 0.9679,
+        "reject_code": "none"
+      },
+      {
+        "target": "Dm",
+        "voicing": "xx0231+A2",
+        "window_sec": [
+          9.2,
+          11.92
+        ],
+        "final_latched": "Dm",
+        "matched": true,
+        "verified_symbols": [
+          "Dm"
+        ],
+        "quality_paths": [
+          "neural"
+        ],
+        "eval_p_root": 0.9194,
+        "eval_margin": 0.8823,
+        "eval_chroma_sim": 0.8296,
+        "eval_in_chord_energy": 1,
+        "reject_code": "none"
+      }
+    ],
+    "dsp_ms": {
+      "count": 255,
+      "p50": 0.6,
+      "p95": 1.8,
+      "mean": 0.747,
+      "min": 0.2,
+      "max": 4.7
+    },
+    "infer_ms": {
+      "count": 255,
+      "p50": 16.8,
+      "p95": 37.2,
+      "mean": 19.817,
+      "min": 8.5,
+      "max": 110.8
+    },
+    "rtf": {
+      "count": 255,
+      "p50": 0.375,
+      "p95": 0.823,
+      "mean": 0.443,
+      "min": 0.192,
+      "max": 2.397
+    },
+    "samples_recorded": 259
+  },
+  "console_errors": 0,
+  "page_errors": 0
+}

@@ -20,6 +20,18 @@ export interface DiagnosticTraceEvent {
   verifySeq: number;
   cycleHops: number;
   verifyPath?: string;
+  qualityPath?: string;
+}
+
+export function resolveSlashEnabled(
+  detectionMode: LiveDetectionModeId,
+  vocabMode: LiveVocabModeId,
+  perModeState: { twoStage: boolean; streaming: boolean }
+): boolean {
+  if (vocabMode === 'simple') {
+    return false;
+  }
+  return detectionMode === 'two_stage' ? perModeState.twoStage : perModeState.streaming;
 }
 
 export function shouldAcceptLiveUpdate(
@@ -72,6 +84,7 @@ export function pushDiagEvent(
     verifySeq: update.verifySeq ?? 0,
     cycleHops: update.cycleHops ?? 0,
     verifyPath: update.verifyPath ?? 'none',
+    qualityPath: update.qualityPath ?? 'none',
   };
   const next = [...ring, ev];
   if (next.length > max) {

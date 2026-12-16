@@ -1577,3 +1577,241 @@ export function createTempSelfHealingStressWavB(): TempSynthWavHandle {
     sr
   );
 }
+
+export interface Phase06jChordWindowSpec {
+  target: string;
+  targetRoot: string;
+  voicingLabel: string;
+  midis: number[];
+  onsetSec: number;
+  endSec: number;
+  targetDbfs: number;
+  expectedTones?: string[];
+  extraHarm3?: number;
+  sympMidi?: number;
+  sympGain?: number;
+}
+
+/**
+ * Stage 06J (`RFC-0012`) Part A specs (`20.8 s`):
+ * 0.8 s initial silence + 7 altered/7th acoustic guitar voicings (each 2.2 s ring + 0.6 s gap) + 1.0 s final tail.
+ */
+export const PHASE06J_ALTERED_SPECS: readonly Phase06jChordWindowSpec[] = [
+  {
+    target: 'G7',
+    targetRoot: 'G',
+    voicingLabel: '320001',
+    midis: [43, 47, 50, 55, 59, 65],
+    onsetSec: 0.8,
+    endSec: 3.0,
+    targetDbfs: -20.0,
+    expectedTones: ['G', 'B', 'D', 'F'],
+  },
+  {
+    target: 'Cmaj7',
+    targetRoot: 'C',
+    voicingLabel: 'x32000',
+    midis: [48, 52, 55, 59, 64],
+    onsetSec: 3.6,
+    endSec: 5.8,
+    targetDbfs: -20.5,
+    expectedTones: ['C', 'E', 'G', 'B'],
+  },
+  {
+    target: 'Am7',
+    targetRoot: 'A',
+    voicingLabel: 'x02010',
+    midis: [45, 52, 55, 60, 64],
+    onsetSec: 6.4,
+    endSec: 8.6,
+    targetDbfs: -21.0,
+    expectedTones: ['A', 'C', 'E', 'G'],
+  },
+  {
+    target: 'Caug',
+    targetRoot: 'C',
+    voicingLabel: 'x3211x',
+    midis: [48, 52, 56, 60],
+    onsetSec: 9.2,
+    endSec: 11.4,
+    targetDbfs: -21.0,
+    expectedTones: ['C', 'E', 'G#'],
+  },
+  {
+    target: 'Bdim',
+    targetRoot: 'B',
+    voicingLabel: 'x2343x',
+    midis: [47, 53, 59, 62],
+    onsetSec: 12.0,
+    endSec: 14.2,
+    targetDbfs: -21.5,
+    expectedTones: ['B', 'D', 'F'],
+  },
+  {
+    target: 'Bm7b5',
+    targetRoot: 'B',
+    voicingLabel: 'x2323x',
+    midis: [47, 53, 57, 62],
+    onsetSec: 14.8,
+    endSec: 17.0,
+    targetDbfs: -21.5,
+    expectedTones: ['B', 'D', 'F', 'A'],
+  },
+  {
+    target: 'Dsus4',
+    targetRoot: 'D',
+    voicingLabel: 'xx0233',
+    midis: [50, 57, 62, 67],
+    onsetSec: 17.6,
+    endSec: 19.8,
+    targetDbfs: -21.0,
+    expectedTones: ['D', 'G', 'A'],
+  },
+];
+
+/**
+ * Stage 06J (`RFC-0012`) Part B specs (`12.4 s`):
+ * Pure triad anti-false-extension & anti-slash purity control (`C`, `G`, `Am`, `Dm`) with
+ * emphasized 3rd harmonics (`extraHarm3`) on `C`/`Am` and sympathetic open `E2`/`A2` on `C`/`Dm`.
+ */
+export const PHASE06J_TRIAD_PURITY_SPECS: readonly Phase06jChordWindowSpec[] = [
+  {
+    target: 'C',
+    targetRoot: 'C',
+    voicingLabel: 'x32010+h3+E2',
+    midis: [48, 52, 55, 60, 64],
+    onsetSec: 0.8,
+    endSec: 3.0,
+    targetDbfs: -20.0,
+    extraHarm3: 0.22,
+    sympMidi: 40,
+    sympGain: 0.22,
+  },
+  {
+    target: 'G',
+    targetRoot: 'G',
+    voicingLabel: '320003',
+    midis: [43, 47, 50, 55, 59, 67],
+    onsetSec: 3.6,
+    endSec: 5.8,
+    targetDbfs: -20.0,
+  },
+  {
+    target: 'Am',
+    targetRoot: 'A',
+    voicingLabel: 'x02210+h3',
+    midis: [45, 52, 57, 60, 64],
+    onsetSec: 6.4,
+    endSec: 8.6,
+    targetDbfs: -20.0,
+    extraHarm3: 0.22,
+  },
+  {
+    target: 'Dm',
+    targetRoot: 'D',
+    voicingLabel: 'xx0231+A2',
+    midis: [50, 57, 62, 65],
+    onsetSec: 9.2,
+    endSec: 11.4,
+    targetDbfs: -20.0,
+    sympMidi: 45,
+    sympGain: 0.24,
+  },
+];
+
+function renderPhase06jChordSpecsToTempWav(
+  specs: readonly Phase06jChordWindowSpec[],
+  totalSec: number,
+  seedBase: number,
+  prefix: string,
+  fileName: string
+): TempSynthWavHandle {
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(totalSec * sr);
+  const ambient = makeRoomNoise(totalSamples, sr, -60, -66, mulberry32(seedBase));
+  const guitar = new Float32Array(totalSamples);
+  const rng = mulberry32(seedBase + 1);
+
+  for (const spec of specs) {
+    const seg = new Float32Array(totalSamples);
+    const s0 = Math.round(spec.onsetSec * sr);
+    const s1 = Math.round(spec.endSec * sr);
+    const perStr = 0.72 / Math.sqrt(spec.midis.length);
+    const stepSec = 0.018 / Math.max(1, spec.midis.length - 1);
+    const extraH3 = spec.extraHarm3 ?? 0.0;
+
+    spec.midis.forEach((m, idx) => {
+      const stag = Math.round(idx * stepSec * sr);
+      renderAcousticSteelString(
+        seg,
+        sr,
+        midiToHz(m),
+        s0 + stag,
+        Math.max(1024, s1 - (s0 + stag)),
+        perStr,
+        rng,
+        0.9985,
+        extraH3
+      );
+    });
+
+    if (spec.sympMidi !== undefined && spec.sympGain !== undefined) {
+      renderAcousticSteelString(
+        seg,
+        sr,
+        midiToHz(spec.sympMidi),
+        s0,
+        Math.max(1024, s1 - s0),
+        spec.sympGain,
+        rng,
+        0.9982,
+        0.0
+      );
+    }
+
+    applyAcousticBodyAndRoom(seg, sr);
+    applyDiffuseRoomReverb(seg, sr, 0.22);
+    scaleActiveRegionToDbfs(seg, spec.onsetSec, spec.endSec - 0.05, sr, spec.targetDbfs);
+
+    const copyStart = Math.max(0, s0 - Math.round(0.01 * sr));
+    const tailSamp = Math.round(0.28 * sr);
+    const fadeLen = Math.round(0.06 * sr);
+    const copyEnd = Math.min(totalSamples, s1 + tailSamp);
+    for (let i = copyStart; i < copyEnd; i++) {
+      let env = 1.0;
+      const rem = copyEnd - i;
+      if (rem < fadeLen) {
+        env = rem / fadeLen;
+      }
+      guitar[i] += seg[i] * env;
+    }
+  }
+
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    mixed[i] = Math.max(-0.98, Math.min(0.98, ambient[i] + guitar[i]));
+  }
+  return writeUnnormalizedWav(prefix, fileName, mixed, sr);
+}
+
+/** Writes Stage 06J Part A (7 altered/7th guitar chords) strictly to `os.tmpdir()`. */
+export function createTempAlteredChordsWav(): TempSynthWavHandle {
+  return renderPhase06jChordSpecsToTempWav(
+    PHASE06J_ALTERED_SPECS,
+    20.8,
+    20261001,
+    'fretcraft-e2e-06j-altered-',
+    'altered_chords_7_aug_dim_sus_48k.wav'
+  );
+}
+
+/** Writes Stage 06J Part B (4 pure triads purity control) strictly to `os.tmpdir()`. */
+export function createTempTriadPurityWav(): TempSynthWavHandle {
+  return renderPhase06jChordSpecsToTempWav(
+    PHASE06J_TRIAD_PURITY_SPECS,
+    12.4,
+    20261011,
+    'fretcraft-e2e-06j-purity-',
+    'pure_triads_purity_control_48k.wav'
+  );
+}

@@ -313,6 +313,7 @@ const FretCraftShell: React.FC = () => {
       inputAgc: LiveInputAgcSettings;
       vocabMode: LiveVocabModeId;
       detectionMode: LiveDetectionModeId;
+      slashEnabled: boolean;
     }) => {
       window.__FRETCRAFT_TELEMETRY__?.reset();
       setCalibrationResult(null);
@@ -330,6 +331,7 @@ const FretCraftShell: React.FC = () => {
         inputAgc: params.inputAgc,
         vocabMode: params.vocabMode,
         detectionMode: params.detectionMode,
+        slashEnabled: params.slashEnabled,
         resetGen: liveResetGenRef.current,
       });
     },
@@ -347,6 +349,7 @@ const FretCraftShell: React.FC = () => {
       inputAgc: LiveInputAgcSettings;
       vocabMode: LiveVocabModeId;
       detectionMode: LiveDetectionModeId;
+      slashEnabled: boolean;
     }) => {
       postToWorker({
         type: 'live_config',
@@ -359,6 +362,7 @@ const FretCraftShell: React.FC = () => {
         inputAgc: params.inputAgc,
         vocabMode: params.vocabMode,
         detectionMode: params.detectionMode,
+        slashEnabled: params.slashEnabled,
       });
     },
     [postToWorker]

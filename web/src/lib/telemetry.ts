@@ -68,6 +68,8 @@ export interface FretCraftTelemetrySample {
   watchdog_count?: number;
   last_rearm?: string;
   verify_path?: string;
+  quality_path?: string;
+  slash_enabled?: boolean;
   eval_candidate?: string;
   eval_p_root?: number;
   eval_margin?: number;
@@ -373,6 +375,8 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
     watchdog_count: update.watchdogCount,
     last_rearm: update.lastRearm,
     verify_path: update.verifyPath,
+    quality_path: update.qualityPath,
+    slash_enabled: update.slashEnabled,
     eval_candidate: update.evalCandidate,
     eval_p_root: update.evalPRoot,
     eval_margin: update.evalMargin,

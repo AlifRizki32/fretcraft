@@ -977,13 +977,14 @@ pub struct WasmTwoStageVerifier {
 #[wasm_bindgen]
 impl WasmTwoStageVerifier {
     #[wasm_bindgen(constructor)]
-    pub fn new(vocab_mode: Option<String>) -> Self {
+    pub fn new(vocab_mode: Option<String>, slash_enabled: Option<bool>) -> Self {
         let vm = vocab_mode
             .as_deref()
             .map(LiveVocabMode::from_name)
             .unwrap_or(LiveVocabMode::Simple);
         let cfg = TwoStageConfig {
             vocab_mode: vm,
+            slash_enabled: slash_enabled.unwrap_or(false),
             ..TwoStageConfig::default()
         };
         Self {
@@ -994,6 +995,10 @@ impl WasmTwoStageVerifier {
     pub fn set_vocab_mode(&mut self, vocab_mode: &str) {
         self.inner
             .set_vocab_mode(LiveVocabMode::from_name(vocab_mode));
+    }
+
+    pub fn set_slash_enabled(&mut self, slash_enabled: bool) {
+        self.inner.set_slash_enabled(slash_enabled);
     }
 
     pub fn reset(&mut self) {

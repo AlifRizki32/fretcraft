@@ -1,8 +1,11 @@
 """Builds and pushes the lightweight code bundle (`< 2 MB`) to `johndoee32/fretcraft-code-bundle`.
 
 Follows RFC-0003 (Zero-Local-Dataset + Thin Runner/Dispatcher):
-- Bundles ONLY `Cargo.toml`, `Cargo.lock`, `crates/{fretcraft-core,fretcraft-py,fretcraft-wasm}` sources,
+- Bundles ONLY `Cargo.toml`, `Cargo.lock`, `crates/{fretcraft-core,fretcraft-py}` sources,
   `python/`, `train/`, `shared/chord_vocab.json`, `shared/LOCKS.json`, `kaggle_stage_mode.txt`, and `git_commit.txt`.
+- Browser-only `crates/fretcraft-wasm` and browser-only Live Mic `fretcraft-core` modules
+  (`two_stage.rs`, `live_smoother.rs`) are excluded from staged Kaggle bundles (staged `Cargo.toml`
+  drops `fretcraft-wasm`; staged `crates/fretcraft-core/src/lib.rs` drops their `pub mod`/`pub use` entries).
 - Rust `#[cfg(test)] mod tests` blocks are stripped from staged sources (cloud build never runs Rust unit tests).
 - Scans strictly for zero secrets/tokens (`KGAT_`, `hf_`, `.env*`, `kaggle.json`) and zero audio/binaries.
 - Pushes via `kaggle datasets version --dir-mode zip` (or `create --dir-mode zip` on first push).
@@ -32,7 +35,10 @@ FORBIDDEN_EXTS = {
 TOKEN_RE = re.compile(r"(KGAT_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{20,})")
 SECRET_NAME_RE = re.compile(r"(\.env|kaggle\.json|secret|token)", re.I)
 RUST_TEST_MOD_RE = re.compile(r"(?m)^#\[cfg\(test\)\]\r?\nmod tests \{[ \t]*\r?$")
+PUB_USE_TWO_STAGE_RE = re.compile(r"(?ms)^pub use two_stage::\{.*?\};[ \t]*\r?\n")
+BROWSER_ONLY_CORE_MODULES = ("two_stage.rs", "live_smoother.rs")
 EXCLUDE_LOCAL_ONLY_FILES = {
+    "build_code_bundle.py",
     "generate_paper_figures.py",
     "stat_tests_phase045.py",
     "diagnose_player_variance.py",
@@ -106,12 +112,22 @@ def stage_bundle(mode: str | None = None) -> tuple[Path, int]:
         shutil.rmtree(STAGE_DIR)
     STAGE_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 1. Root Cargo workspace manifests
+    # 1. Root Cargo workspace manifests (drop browser-only `crates/fretcraft-wasm` from staged Cargo.toml)
     for fname in ("Cargo.toml", "Cargo.lock"):
         shutil.copy2(ROOT / fname, STAGE_DIR / fname)
+    staged_cargo = STAGE_DIR / "Cargo.toml"
+    cargo_lines = staged_cargo.read_text(encoding="utf-8").splitlines(keepends=True)
+    filtered_cargo = "".join(
+        line for line in cargo_lines if '"crates/fretcraft-wasm"' not in line
+    )
+    assert "fretcraft-wasm" not in filtered_cargo, (
+        "Staged Cargo.toml must not reference browser-only fretcraft-wasm"
+    )
+    with staged_cargo.open("w", encoding="utf-8", newline="") as fh:
+        fh.write(filtered_cargo)
 
-    # 2. Rust crates (source + manifests only; no Golden Vector tests/examples needed in cloud build)
-    for crate in ("fretcraft-core", "fretcraft-py", "fretcraft-wasm"):
+    # 2. Rust crates (source + manifests only; no Golden Vector tests/examples or browser wasm crate in cloud build)
+    for crate in ("fretcraft-core", "fretcraft-py"):
         c_src = ROOT / "crates" / crate
         c_dst = STAGE_DIR / "crates" / crate
         c_dst.mkdir(parents=True, exist_ok=True)
@@ -119,6 +135,27 @@ def stage_bundle(mode: str | None = None) -> tuple[Path, int]:
         if (c_src / "pyproject.toml").exists():
             shutil.copy2(c_src / "pyproject.toml", c_dst / "pyproject.toml")
         copy_clean_tree(c_src / "src", c_dst / "src", {".rs"}, strip_rust_tests=True)
+
+    # Drop browser-only Live Mic modules (`two_stage.rs`, `live_smoother.rs`) from staged `fretcraft-core`
+    core_src_dst = STAGE_DIR / "crates" / "fretcraft-core" / "src"
+    for mod_fname in BROWSER_ONLY_CORE_MODULES:
+        mod_path = core_src_dst / mod_fname
+        if mod_path.exists():
+            mod_path.unlink()
+    staged_lib_rs = core_src_dst / "lib.rs"
+    with staged_lib_rs.open("r", encoding="utf-8", newline="") as fh:
+        lib_raw = fh.read()
+    lib_clean = PUB_USE_TWO_STAGE_RE.sub("", lib_raw)
+    lib_clean = "".join(
+        line
+        for line in lib_clean.splitlines(keepends=True)
+        if line.strip() not in ("pub mod two_stage;", "pub mod live_smoother;")
+    )
+    assert "two_stage" not in lib_clean and "live_smoother" not in lib_clean, (
+        "Staged fretcraft-core/src/lib.rs must not reference browser-only two_stage or live_smoother"
+    )
+    with staged_lib_rs.open("w", encoding="utf-8", newline="") as fh:
+        fh.write(lib_clean)
 
     # 3. Python & train modules
     copy_clean_tree(ROOT / "python", STAGE_DIR / "python", {".py"})

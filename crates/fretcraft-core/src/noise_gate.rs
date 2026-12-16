@@ -423,6 +423,47 @@ pub fn verify_octave_order_slash_bass(
     }
 }
 
+/// Returns the lowest prominent bass pitch class (`0..11`, `C..B`) inside `bins 0..66` (`D2..G#4`)
+/// using local-peak detection at the `0.22 * max_low` prominence floor so quarter-tone skirts never
+/// alias down by one semitone (`RFC-0012`).
+#[must_use]
+pub fn lowest_prominent_pitch_class(whitened_1x: &[f32; NUM_CQT_BINS]) -> Option<u8> {
+    let max_low = whitened_1x[..LOW_BASS_END_BIN]
+        .iter()
+        .copied()
+        .fold(0.0_f32, f32::max);
+    if max_low <= 1e-5 {
+        return None;
+    }
+    let thresh = 0.22 * max_low;
+
+    for b in 0..LOW_BASS_END_BIN {
+        let e = whitened_1x[b];
+        if e < thresh {
+            continue;
+        }
+        let prev = if b > 0 { whitened_1x[b - 1] } else { 0.0 };
+        let next = if b + 1 < LOW_BASS_END_BIN {
+            whitened_1x[b + 1]
+        } else {
+            0.0
+        };
+        if e >= prev && e >= next {
+            // Map local peak bin `b` (2 bins/st, bin 0 = D2) to its nearest semitone `s`
+            let semi = if b % 2 == 0 {
+                b / 2
+            } else if next > prev {
+                b.div_ceil(2)
+            } else {
+                b / 2
+            };
+            return Some(((semi + 2) % 12) as u8);
+        }
+    }
+
+    None
+}
+
 /// Real-time `< 0.05 ms` side-channel diagnostics extracted strictly from `1.0x` pre-AGC CQT (`RFC-0009`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LiveSideChannelMetrics {
