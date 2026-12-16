@@ -3,6 +3,7 @@
 Follows RFC-0003 (Zero-Local-Dataset + Thin Runner/Dispatcher):
 - Bundles ONLY `Cargo.toml`, `Cargo.lock`, `crates/{fretcraft-core,fretcraft-py,fretcraft-wasm}` sources,
   `python/`, `train/`, `shared/chord_vocab.json`, `shared/LOCKS.json`, `kaggle_stage_mode.txt`, and `git_commit.txt`.
+- Rust `#[cfg(test)] mod tests` blocks are stripped from staged sources (cloud build never runs Rust unit tests).
 - Scans strictly for zero secrets/tokens (`KGAT_`, `hf_`, `.env*`, `kaggle.json`) and zero audio/binaries.
 - Pushes via `kaggle datasets version --dir-mode zip` (or `create --dir-mode zip` on first push).
 """
@@ -30,6 +31,7 @@ FORBIDDEN_EXTS = {
 }
 TOKEN_RE = re.compile(r"(KGAT_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{20,})")
 SECRET_NAME_RE = re.compile(r"(\.env|kaggle\.json|secret|token)", re.I)
+RUST_TEST_MOD_RE = re.compile(r"(?m)^#\[cfg\(test\)\]\r?\nmod tests \{[ \t]*\r?$")
 EXCLUDE_LOCAL_ONLY_FILES = {
     "generate_paper_figures.py",
     "stat_tests_phase045.py",
@@ -52,7 +54,30 @@ def git_head_sha() -> str:
     return proc.stdout.strip() if proc.returncode == 0 else "unknown"
 
 
-def copy_clean_tree(src_dir: Path, dst_dir: Path, allowed_exts: set[str]) -> None:
+def strip_rust_cfg_test_module(text: str) -> str:
+    """Strips a trailing rustfmt-indented `#[cfg(test)] mod tests { ... }` block if present."""
+    match = RUST_TEST_MOD_RE.search(text)
+    if not match:
+        return text
+    rest_lines = text[match.end() :].splitlines()
+    non_blank = [i for i, line in enumerate(rest_lines) if line.strip() != ""]
+    if not non_blank:
+        return text
+    last_idx = non_blank[-1]
+    if rest_lines[last_idx].rstrip(" \t\r") != "}":
+        return text
+    for idx in non_blank[:-1]:
+        if not rest_lines[idx][0].isspace():
+            return text
+    return text[: match.start()].rstrip() + "\n"
+
+
+def copy_clean_tree(
+    src_dir: Path,
+    dst_dir: Path,
+    allowed_exts: set[str],
+    strip_rust_tests: bool = False,
+) -> None:
     for p in sorted(src_dir.rglob("*")):
         if not p.is_file():
             continue
@@ -66,7 +91,14 @@ def copy_clean_tree(src_dir: Path, dst_dir: Path, allowed_exts: set[str]) -> Non
         rel = p.relative_to(src_dir)
         out = dst_dir / rel
         out.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(p, out)
+        if strip_rust_tests and p.suffix.lower() == ".rs":
+            with p.open("r", encoding="utf-8", newline="") as fh:
+                raw = fh.read()
+            cleaned = strip_rust_cfg_test_module(raw)
+            with out.open("w", encoding="utf-8", newline="") as fh:
+                fh.write(cleaned)
+        else:
+            shutil.copy2(p, out)
 
 
 def stage_bundle(mode: str | None = None) -> tuple[Path, int]:
@@ -86,7 +118,7 @@ def stage_bundle(mode: str | None = None) -> tuple[Path, int]:
         shutil.copy2(c_src / "Cargo.toml", c_dst / "Cargo.toml")
         if (c_src / "pyproject.toml").exists():
             shutil.copy2(c_src / "pyproject.toml", c_dst / "pyproject.toml")
-        copy_clean_tree(c_src / "src", c_dst / "src", {".rs"})
+        copy_clean_tree(c_src / "src", c_dst / "src", {".rs"}, strip_rust_tests=True)
 
     # 3. Python & train modules
     copy_clean_tree(ROOT / "python", STAGE_DIR / "python", {".py"})

@@ -1934,3 +1934,39 @@ summary:focus-visible {
     width: 100%;
   }
 }
+
+.ts-status-line,
+.ts-reject-hint {
+  margin: 0;
+  max-width: 100%;
+  text-align: center;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ts-status-line {
+  color: var(--brass-light);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.ts-reject-hint {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-amber-bg);
+  border: 1px solid rgba(234, 183, 80, 0.28);
+  color: var(--ivory);
+}
+
+.diag-trace {
+  margin-top: 10px;
+  max-width: 100%;
+}
+
+.diag-trace-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}

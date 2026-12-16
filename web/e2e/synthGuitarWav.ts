@@ -1258,3 +1258,322 @@ export function createTempBeginnerAcousticCAmDmWav(): TempSynthWavHandle {
     sr
   );
 }
+
+/**
+ * 4-comb Schroeder/Moorer diffuse room reverb (`29.7 / 37.1 / 41.1 / 43.7 ms`) +
+ * 2 series allpasses (`5.0 / 1.7 ms`, `g = 0.7`), mixed at `25%` wet (`RFC-0011`).
+ */
+function applyDiffuseRoomReverb(samples: Float32Array, sr: number, rt60Sec: number): void {
+  const combDelaysMs = [29.7, 37.1, 41.1, 43.7];
+  const combs = combDelaysMs.map((ms) => {
+    const len = Math.max(16, Math.round((ms / 1000) * sr));
+    const g = Math.pow(10, (-3 * (ms / 1000)) / Math.max(0.08, rt60Sec));
+    return { buf: new Float32Array(len), idx: 0, g };
+  });
+  const apSpec = [
+    { ms: 5.0, g: 0.7 },
+    { ms: 1.7, g: 0.7 },
+  ];
+  const allpasses = apSpec.map(({ ms, g }) => ({
+    buf: new Float32Array(Math.max(8, Math.round((ms / 1000) * sr))),
+    idx: 0,
+    g,
+  }));
+
+  const wet = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const x = samples[i];
+    let combSum = 0;
+    for (const c of combs) {
+      const delayed = c.buf[c.idx];
+      c.buf[c.idx] = x + c.g * delayed;
+      c.idx = (c.idx + 1) % c.buf.length;
+      combSum += delayed * 0.25;
+    }
+    let y = combSum;
+    for (const ap of allpasses) {
+      const z = ap.buf[ap.idx];
+      const v = y + ap.g * z;
+      ap.buf[ap.idx] = v;
+      ap.idx = (ap.idx + 1) % ap.buf.length;
+      y = -ap.g * v + z;
+    }
+    wet[i] = y;
+  }
+
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = samples[i] * 0.75 + wet[i] * 0.25;
+  }
+}
+
+/**
+ * Stage 06I (`RFC-0011`) WAV A (`27.0 s`):
+ * Hard self-healing acoustic stress test covering legato overlaps with diffuse reverb,
+ * quiet `-33 dBFS` detuned `-22¢` strums + open `E2` sympathy, short gate choke + `Em`,
+ * same-chord `C -> C` after silence followed by rapid legato `C -> Am -> Dm`, and
+ * elevated `-50 dBFS` noise / squeaks / buzz / scrape / `D5/A` artifacts -> `Dm`.
+ */
+export function createTempSelfHealingStressWavA(): TempSynthWavHandle {
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(27.0 * sr);
+  const ambient = makeRoomNoise(totalSamples, sr, -60, -66, mulberry32(20260901));
+  const noiseBurst = makeRoomNoise(totalSamples, sr, -50, -66, mulberry32(20260902));
+  const n50Start = Math.round(21.5 * sr);
+  const n50End = Math.round(23.3 * sr);
+  for (let i = n50Start; i < n50End; i++) {
+    ambient[i] = noiseBurst[i];
+  }
+
+  const guitar = new Float32Array(totalSamples);
+  const rng = mulberry32(20260903);
+
+  const renderChordStrum = (
+    buf: Float32Array,
+    midis: number[],
+    startSec: number,
+    ringUntilSec: number,
+    sweepSec: number,
+    gainMul: number,
+    reverseOrder: boolean,
+    detuneFactor = 1.0,
+    decay = 0.998
+  ) => {
+    const notes = reverseOrder ? [...midis].reverse() : midis;
+    const perStr = (0.72 / Math.sqrt(Math.max(1, notes.length))) * gainMul;
+    const stepSec = sweepSec / Math.max(1, notes.length - 1);
+    const s0 = Math.round(startSec * sr);
+    const sEnd = Math.round(ringUntilSec * sr);
+    notes.forEach((m, idx) => {
+      const stag = Math.round(idx * stepSec * sr);
+      renderAcousticSteelString(
+        buf,
+        sr,
+        midiToHz(m) * detuneFactor,
+        s0 + stag,
+        Math.max(512, sEnd - (s0 + stag)),
+        perStr,
+        rng,
+        decay
+      );
+    });
+  };
+
+  // A1: Legato C -> Am -> Dm -> G at -20 dBFS, strums every 0.30s, RT60=0.30, +0.25s ring overlap
+  {
+    const seg = new Float32Array(totalSamples);
+    const a1Specs = [
+      { midis: [48, 52, 55, 60, 64], s: 1.0, e: 2.2 },
+      { midis: [45, 52, 57, 60, 64], s: 2.2, e: 3.4 },
+      { midis: [50, 57, 62, 65], s: 3.4, e: 4.6 },
+      { midis: [43, 47, 50, 55, 59, 67], s: 4.6, e: 5.8 },
+    ];
+    for (const ch of a1Specs) {
+      const ringUntil = ch.e + 0.25;
+      for (let k = 0; k < 4; k++) {
+        const onset = ch.s + k * 0.3;
+        const isUp = k % 2 === 1;
+        const activeNotes = isUp ? ch.midis.slice(-4) : ch.midis;
+        renderChordStrum(seg, activeNotes, onset, ringUntil, 0.022, isUp ? 0.7 : 1.0, isUp);
+      }
+    }
+    applyAcousticBodyAndRoom(seg, sr);
+    applyDiffuseRoomReverb(seg, sr, 0.3);
+    scaleActiveRegionToDbfs(seg, 1.0, 5.8, sr, -20.0);
+    for (let i = 0; i < totalSamples; i++) guitar[i] += seg[i];
+  }
+
+  // A2: Quiet -33 dBFS, -22c detuned, soft 45 ms sweep, RT60=0.25, +0.15s ring.
+  // Open 6th-string E2 sympathetic resonance applies only to chords where string 6 is unfretted (C=x32010, Am=x02210);
+  // in open G (320003) the 6th string is fretted at G2 (MIDI 43), so open E2 cannot sympathetically ring.
+  {
+    const seg = new Float32Array(totalSamples);
+    const detune = Math.pow(2, -22 / 1200);
+    const a2Specs = [
+      { midis: [43, 47, 50, 55, 59, 67], s: 7.4, e: 8.7, sympE2: false },
+      { midis: [48, 52, 55, 60, 64], s: 8.7, e: 10.0, sympE2: true },
+      { midis: [45, 52, 57, 60, 64], s: 10.0, e: 11.3, sympE2: true },
+    ];
+    for (const ch of a2Specs) {
+      const ringUntil = ch.e + 0.15;
+      for (const [off, mul] of [
+        [0.0, 1.0],
+        [0.65, 0.75],
+      ] as const) {
+        renderChordStrum(seg, ch.midis, ch.s + off, ringUntil, 0.045, mul, false, detune);
+        if (ch.sympE2) {
+          renderAcousticSteelString(
+            seg,
+            sr,
+            midiToHz(40) * detune,
+            Math.round((ch.s + off) * sr),
+            Math.max(512, Math.round((ringUntil - (ch.s + off)) * sr)),
+            0.22 * mul,
+            rng,
+            0.998
+          );
+        }
+      }
+    }
+    applyAcousticBodyAndRoom(seg, sr);
+    applyDiffuseRoomReverb(seg, sr, 0.25);
+    scaleActiveRegionToDbfs(seg, 7.4, 11.3, sr, -33.0);
+    for (let i = 0; i < totalSamples; i++) guitar[i] += seg[i];
+  }
+
+  // A3: Choked A major [12.80..12.93] (-22 dBFS) -> Em [13.30..14.60] (-20 dBFS, re-strum +0.6)
+  {
+    const chokeA = new Float32Array(totalSamples);
+    renderChordStrum(chokeA, [45, 52, 57, 61, 64], 12.8, 12.93, 0.008, 1.0, false, 1.0, 0.995);
+    applyAcousticBodyAndRoom(chokeA, sr);
+    scaleActiveRegionToDbfs(chokeA, 12.8, 12.93, sr, -22.0);
+    for (let i = Math.round(12.75 * sr); i < Math.round(13.0 * sr); i++) guitar[i] += chokeA[i];
+
+    const segEm = new Float32Array(totalSamples);
+    const em = [40, 47, 52, 55, 59, 64];
+    renderChordStrum(segEm, em, 13.3, 14.6, 0.02, 1.0, false);
+    renderChordStrum(segEm, em, 13.9, 14.6, 0.02, 0.78, false);
+    applyAcousticBodyAndRoom(segEm, sr);
+    applyDiffuseRoomReverb(segEm, sr, 0.25);
+    scaleActiveRegionToDbfs(segEm, 13.3, 14.6, sr, -20.0);
+    for (let i = 0; i < totalSamples; i++) guitar[i] += segEm[i];
+  }
+
+  // A4: Choked C [16.00..16.80] -> silence -> C [17.60..18.40] -> Am [18.40..19.20] -> Dm [19.20..20.20]
+  {
+    const cChoke = new Float32Array(totalSamples);
+    const cMidis = [48, 52, 55, 60, 64];
+    renderChordStrum(cChoke, cMidis, 16.0, 16.8, 0.016, 1.0, false);
+    renderChordStrum(cChoke, cMidis, 16.4, 16.8, 0.016, 0.78, false);
+    applyAcousticBodyAndRoom(cChoke, sr);
+    scaleActiveRegionToDbfs(cChoke, 16.0, 16.8, sr, -20.0);
+    for (let i = Math.round(15.95 * sr); i < Math.round(16.88 * sr); i++) guitar[i] += cChoke[i];
+
+    const segLeg = new Float32Array(totalSamples);
+    renderChordStrum(segLeg, cMidis, 17.6, 18.6, 0.018, 1.0, false);
+    renderChordStrum(segLeg, cMidis, 18.0, 18.6, 0.018, 0.78, false);
+    const amMidis = [45, 52, 57, 60, 64];
+    renderChordStrum(segLeg, amMidis, 18.4, 19.4, 0.018, 1.0, false);
+    renderChordStrum(segLeg, amMidis, 18.8, 19.4, 0.018, 0.78, false);
+    const dmMidis = [50, 57, 62, 65];
+    renderChordStrum(segLeg, dmMidis, 19.2, 20.2, 0.018, 1.0, false);
+    renderChordStrum(segLeg, dmMidis, 19.6, 20.2, 0.018, 0.78, false);
+    applyAcousticBodyAndRoom(segLeg, sr);
+    scaleActiveRegionToDbfs(segLeg, 17.6, 20.2, sr, -20.0);
+    for (let i = 0; i < totalSamples; i++) guitar[i] += segLeg[i];
+  }
+
+  // A5: Artifacts [21.5..23.3] + D5/A [23.40..23.54] + D5/A->Dm [24.20..25.60]
+  for (const sqSec of [21.6, 22.3]) {
+    const start = Math.round(sqSec * sr);
+    const len = Math.round(0.12 * sr);
+    let phase = 0;
+    for (let j = 0; j < len; j++) {
+      const f = 1900 + (1000 * j) / len;
+      phase += (2 * Math.PI * f) / sr;
+      ambient[start + j] += Math.sin(phase) * Math.sin((Math.PI * j) / len) * 0.045;
+    }
+  }
+  {
+    const start = Math.round(22.0 * sr);
+    const len = Math.round(0.08 * sr);
+    for (let j = 0; j < len; j++) {
+      const env = Math.exp(-j / (0.015 * sr));
+      ambient[start + j] += Math.tanh((rng() * 2 - 1) * 2.5) * env * 0.04;
+    }
+  }
+  {
+    const start = Math.round(22.7 * sr);
+    const len = Math.round(0.14 * sr);
+    let hp = 0;
+    let prev = 0;
+    for (let j = 0; j < len; j++) {
+      const w = rng() * 2 - 1;
+      hp = 0.88 * (hp + w - prev);
+      prev = w;
+      ambient[start + j] += hp * Math.sin((Math.PI * j) / len) * 0.06;
+    }
+  }
+
+  for (const onset of [23.4, 24.2]) {
+    const d5 = new Float32Array(totalSamples);
+    renderChordStrum(d5, [45, 50, 57], onset, onset + 0.14, 0.004, 1.0, false, 1.0, 0.996);
+    applyAcousticBodyAndRoom(d5, sr);
+    scaleActiveRegionToDbfs(d5, onset, onset + 0.14, sr, -28.0);
+    for (let i = Math.round(onset * sr); i < Math.round((onset + 0.18) * sr); i++) guitar[i] += d5[i];
+  }
+  {
+    const dmSeg = new Float32Array(totalSamples);
+    renderChordStrum(dmSeg, [50, 57, 62, 65], 24.34, 25.6, 0.014, 1.0, false, 1.0, 0.9985);
+    applyAcousticBodyAndRoom(dmSeg, sr);
+    scaleActiveRegionToDbfs(dmSeg, 24.34, 25.6, sr, -17.5);
+    for (let i = 0; i < totalSamples; i++) guitar[i] += dmSeg[i];
+  }
+
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    mixed[i] = Math.max(-0.98, Math.min(0.98, ambient[i] + guitar[i]));
+  }
+  return writeUnnormalizedWav(
+    'fretcraft-e2e-06i-a-',
+    'self_healing_stress_a_48k.wav',
+    mixed,
+    sr
+  );
+}
+
+/**
+ * Stage 06I (`RFC-0011`) WAV B (`18.0 s`):
+ * Clean single strums (`-19 dBFS`) separated by silence for Reset / Mode-Switch / Vocab-Toggle UI testing:
+ * C (1.0-2.4) -> C (4.0-5.4) -> Am (7.0-8.4) -> Dm (10.0-11.4) -> G (13.0-15.8, long sustain).
+ */
+export function createTempSelfHealingStressWavB(): TempSynthWavHandle {
+  const sr = SYNTH_WAV_SAMPLE_RATE;
+  const totalSamples = Math.round(18.0 * sr);
+  const ambient = makeRoomNoise(totalSamples, sr, -64, -70, mulberry32(20260911));
+  const guitar = new Float32Array(totalSamples);
+  const rng = mulberry32(20260912);
+
+  const specs: Array<{ midis: number[]; s: number; e: number; decay: number }> = [
+    { midis: [48, 52, 55, 60, 64], s: 1.0, e: 2.4, decay: 0.9984 },
+    { midis: [48, 52, 55, 60, 64], s: 4.0, e: 5.4, decay: 0.9984 },
+    { midis: [45, 52, 57, 60, 64], s: 7.0, e: 8.4, decay: 0.9984 },
+    { midis: [50, 57, 62, 65], s: 10.0, e: 11.4, decay: 0.9984 },
+    { midis: [43, 47, 50, 55, 59, 67], s: 13.0, e: 15.8, decay: 0.9988 },
+  ];
+
+  for (const ch of specs) {
+    const seg = new Float32Array(totalSamples);
+    const s0 = Math.round(ch.s * sr);
+    const s1 = Math.round(ch.e * sr);
+    const perStr = 0.72 / Math.sqrt(ch.midis.length);
+    ch.midis.forEach((m, idx) => {
+      const stag = Math.round(idx * 0.005 * sr);
+      renderAcousticSteelString(
+        seg,
+        sr,
+        midiToHz(m),
+        s0 + stag,
+        Math.max(1024, s1 - (s0 + stag)),
+        perStr,
+        rng,
+        ch.decay
+      );
+    });
+    applyAcousticBodyAndRoom(seg, sr);
+    scaleActiveRegionToDbfs(seg, ch.s, Math.max(ch.s + 0.1, ch.e - 0.05), sr, -19.0);
+    for (let i = Math.max(0, s0 - 100); i < Math.min(totalSamples, s1 + Math.round(0.06 * sr)); i++) {
+      guitar[i] += seg[i];
+    }
+  }
+
+  const mixed = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    mixed[i] = Math.max(-0.98, Math.min(0.98, ambient[i] + guitar[i]));
+  }
+  return writeUnnormalizedWav(
+    'fretcraft-e2e-06i-b-',
+    'self_healing_stress_b_48k.wav',
+    mixed,
+    sr
+  );
+}

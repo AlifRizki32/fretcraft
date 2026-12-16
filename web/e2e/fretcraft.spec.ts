@@ -8,6 +8,8 @@ import {
   createTempBeginnerAcousticCAmDmWav,
   createTempNoisyRoomGuitarWav,
   createTempQuietLaptopMicGuitarWav,
+  createTempSelfHealingStressWavA,
+  createTempSelfHealingStressWavB,
   createTempStrumFingerLiftWav,
   createTempSuiteA1PureTriadsWav,
   createTempSuiteA2IntentionalExtensionsWav,
@@ -68,6 +70,22 @@ interface TelemetrySnapshot {
     stability_preset?: string;
     stability_enabled?: boolean;
     vocab_mode?: string;
+    newly_verified?: boolean;
+    verify_seq?: number;
+    reset_gen?: number;
+    reject_code?: string;
+    reject_seq?: number;
+    cycle_hops?: number;
+    cycle_restarts?: number;
+    watchdog_count?: number;
+    last_rearm?: string;
+    eval_candidate?: string;
+    eval_p_root?: number;
+    eval_margin?: number;
+    eval_consistency?: number;
+    eval_chroma_sim?: number;
+    eval_in_chord_energy?: number;
+    eval_peak_rms_db?: number;
     polyphony_neff?: number;
     solo_likely?: boolean;
     transient_hold_active?: boolean;
@@ -79,6 +97,7 @@ interface TelemetrySnapshot {
     tentative_symbol: string;
     committed_symbol: string;
   }>;
+  lastDiagnosticTrace?: string;
   audioOnsets: Array<{ perfMs: number; dbfs: number }>;
   chordChanges: Array<{
     perfMs: number;
@@ -272,9 +291,11 @@ let suiteA2WavHandle: TempSynthWavHandle;
 let suiteA3WavHandle: TempSynthWavHandle;
 let suiteA4WavHandle: TempSynthWavHandle;
 let beginnerWavHandle: TempSynthWavHandle;
+let stressWavAHandle: TempSynthWavHandle;
+let stressWavBHandle: TempSynthWavHandle;
 const phase06gResults: Record<string, unknown> = {};
 
-test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H Playwright E2E & Benchmarks', () => {
+test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06I Playwright E2E & Benchmarks', () => {
   test.beforeAll(() => {
     wavHandle = createTempSynthGuitarWav();
     noisyWavHandle = createTempNoisyRoomGuitarWav();
@@ -285,6 +306,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H Pl
     suiteA3WavHandle = createTempSuiteA3ArtifactsAndSoloWav();
     suiteA4WavHandle = createTempSuiteA4TuningsCapoDetuneWav();
     beginnerWavHandle = createTempBeginnerAcousticCAmDmWav();
+    stressWavAHandle = createTempSelfHealingStressWavA();
+    stressWavBHandle = createTempSelfHealingStressWavB();
   });
 
   test.afterAll(() => {
@@ -298,6 +321,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H Pl
       suiteA3WavHandle,
       suiteA4WavHandle,
       beginnerWavHandle,
+      stressWavAHandle,
+      stressWavBHandle,
     ]) {
       if (h) h.cleanup();
     }
@@ -1041,6 +1066,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H Pl
 
     const resOff = analyzePass(snapOff);
     const resOn = analyzePass(snapOn);
+    console.log('SCENARIO_6_RESULTS:', JSON.stringify({ off: { noise_frames: resOff.noise_frames, fp_c: resOff.noise_fp_committed_pct, fp_t: resOff.noise_fp_tentative_pct, gate_open_noise: resOff.noise_gate_open_pct, chord_gate: resOff.chord_gate_open_pct, chords: resOff.detected_chord_symbols }, on: { noise_frames: resOn.noise_frames, fp_c: resOn.noise_fp_committed_pct, fp_t: resOn.noise_fp_tentative_pct, gate_open_noise: resOn.noise_gate_open_pct, chord_gate: resOn.chord_gate_open_pct, chords: resOn.detected_chord_symbols } }));
 
     // Gate ON must crush noise false positives (Guardrail #3: <= 2.0%) and preserve C, G, Am, F chord detection
     expect(resOff.noise_frames).toBeGreaterThanOrEqual(40);
@@ -2189,42 +2215,640 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H Pl
       expect(consoleErrors).toEqual([]);
       expect(pageErrors).toEqual([]);
 
-      fs.mkdirSync(BENCH_DIR, { recursive: true });
-      const eval06h = {
-        schema_version: '1.2.0',
-        rfc: 'RFC-0010',
-        generated_at: new Date().toISOString(),
-        signal_spec: {
-          sample_rate_hz: 48000,
-          duration_sec: 13.8,
-          progression:
-            'Silence (1.1s) -> C + open E2 (1.9s) -> Silence (2.0s) -> 140ms D5/A -> Am + open E2 (1.86s) -> Silence (2.0s) -> 140ms D5/A -> Dm + open A2 (1.86s) -> Silence (2.8s)',
-        },
-        detected_recent_tiles: detectedRecentTiles,
-        slash_leak_count: slashLeakCount,
-        transition_d5_over_a_leak_count: d5LeakCount,
-        duplicate_tile_count: dupCount,
-        rejected_uncertain_total: rejectedTotal,
-        latched_dm_tones_retained_in_silence: latchedDmRetained,
-        tile_click_c_tones_verified: tileClickVerified,
-        initial_n_alternatif_hidden: true,
-        tuning_dropdown_unclipped: tuningBox.scrollWidth <= tuningBox.clientWidth + 2,
-        verified_confidence_stats: summarize(verifiedConfs),
-        chroma_agreement_stats: summarize(chromaSims),
-        dsp_ms: dspStats,
-        infer_ms: inferStats,
-        rtf: rtfStats,
-        samples_recorded: snap.samples.length,
-        console_errors: consoleErrors.length,
-        page_errors: pageErrors.length,
-      };
-      fs.writeFileSync(
-        path.join(BENCH_DIR, 'phase06h_two_stage_precision_eval.json'),
-        `${JSON.stringify(eval06h, null, 2)}\n`,
-        'utf-8'
-      );
+      if (process.env.FRETCRAFT_WRITE_06H_BENCH === '1') {
+        fs.mkdirSync(BENCH_DIR, { recursive: true });
+        const eval06h = {
+          schema_version: '1.2.0',
+          rfc: 'RFC-0010',
+          generated_at: new Date().toISOString(),
+          signal_spec: {
+            sample_rate_hz: 48000,
+            duration_sec: 13.8,
+            progression:
+              'Silence (1.1s) -> C + open E2 (1.9s) -> Silence (2.0s) -> 140ms D5/A -> Am + open E2 (1.86s) -> Silence (2.0s) -> 140ms D5/A -> Dm + open A2 (1.86s) -> Silence (2.8s)',
+          },
+          detected_recent_tiles: detectedRecentTiles,
+          slash_leak_count: slashLeakCount,
+          transition_d5_over_a_leak_count: d5LeakCount,
+          duplicate_tile_count: dupCount,
+          rejected_uncertain_total: rejectedTotal,
+          latched_dm_tones_retained_in_silence: latchedDmRetained,
+          tile_click_c_tones_verified: tileClickVerified,
+          initial_n_alternatif_hidden: true,
+          tuning_dropdown_unclipped: tuningBox.scrollWidth <= tuningBox.clientWidth + 2,
+          verified_confidence_stats: summarize(verifiedConfs),
+          chroma_agreement_stats: summarize(chromaSims),
+          dsp_ms: dspStats,
+          infer_ms: inferStats,
+          rtf: rtfStats,
+          samples_recorded: snap.samples.length,
+          console_errors: consoleErrors.length,
+          page_errors: pageErrors.length,
+        };
+        fs.writeFileSync(
+          path.join(BENCH_DIR, 'phase06h_two_stage_precision_eval.json'),
+          `${JSON.stringify(eval06h, null, 2)}\n`,
+          'utf-8'
+        );
+      }
     } finally {
       await browser.close();
+    }
+  });
+
+  test('Scenario 14 (Stage 06I RFC-0011): Two-Stage Self-Healing — Anti-Stall, Legato, Detuned Soft Acoustic, Reset & Mode-Switch Resilience', async () => {
+    const outFileName =
+      process.env.FRETCRAFT_06I_BENCH_NAME || 'phase06i_two_stage_self_healing_eval.json';
+    const allConsoleErrors: string[] = [];
+    const allPageErrors: string[] = [];
+
+    // ---------------- SESSION 1: WAV A (Acoustics, Legato, Detuned Quiet, Choked & Artifacts) ----------------
+    let snapA: TelemetrySnapshot = {
+      version: '1.2.0',
+      modelReady: false,
+      track: 'B',
+      precision: 'int8',
+      commitSha: '',
+      crossOriginIsolated: false,
+      ortNumThreads: 1,
+      ortProxy: false,
+      viterbiLag: 2,
+      latest: {
+        rtf: 0,
+        infer_ms: 0,
+        dsp_ms: 0,
+        queue_depth: 0,
+        tuning_cents: 0,
+        tentative_symbol: 'N',
+        committed_symbol: 'N',
+        updated_at_perf_ms: 0,
+      },
+      samples: [],
+      audioOnsets: [],
+      chordChanges: [],
+      domUpdates: [],
+    };
+    let twoStageStatusVisible = false;
+    let defaultTwoStageSelected = false;
+    let defaultSimpleSelected = false;
+
+    const browserA = await chromium.launch({
+      headless: true,
+      args: [
+        '--use-fake-ui-for-media-stream',
+        '--use-fake-device-for-media-stream',
+        `--use-file-for-fake-audio-capture=${stressWavAHandle.wavPath}`,
+      ],
+    });
+    try {
+      const ctxA = await browserA.newContext({
+        viewport: { width: 1280, height: 960 },
+        permissions: ['microphone'],
+      });
+      const pageA = await ctxA.newPage();
+      const { consoleErrors, pageErrors } = attachErrorGuards(pageA);
+
+      await pageA.goto('http://127.0.0.1:4173/');
+      await waitForModelReady(pageA);
+      defaultTwoStageSelected = await pageA
+        .getByTestId('detection-mode-two-stage')
+        .evaluate((el) => el.classList.contains('selected'));
+      defaultSimpleSelected = await pageA
+        .getByTestId('vocab-mode-simple')
+        .evaluate((el) => el.classList.contains('selected'));
+
+      await pageA.getByTestId('live-mic-toggle').click();
+
+      try {
+        await pageA.waitForFunction(
+          () => {
+            const tel = window.__FRETCRAFT_TELEMETRY__;
+            if (!tel || tel.samples.length === 0) return false;
+            return tel.samples[tel.samples.length - 1].timestamp_sec >= 26.0;
+          },
+          null,
+          { timeout: 35_000 }
+        );
+      } catch {
+        // Keep partial telemetry cleanly for evaluation JSON
+      }
+
+      twoStageStatusVisible = await pageA
+        .getByTestId('two-stage-status-line')
+        .isVisible()
+        .catch(() => false);
+      snapA = await readTelemetry(pageA);
+      await pageA.getByTestId('live-mic-toggle').click().catch(() => {});
+      allConsoleErrors.push(...consoleErrors);
+      allPageErrors.push(...pageErrors);
+    } finally {
+      await browserA.close();
+    }
+
+    // Extract verified events (with fallback for pre-fix schema lacking `newly_verified`)
+    const hasNewlyVerifiedField = snapA.samples.some(
+      (s) => typeof s.newly_verified === 'boolean'
+    );
+    const verifiedEvents: Array<{
+      ts: number;
+      sym: string;
+      pRoot: number;
+      chromaSim: number;
+      ice: number;
+    }> = [];
+    let prevSym = 'N';
+    for (const s of snapA.samples) {
+      const sym = s.committed_symbol ?? 'N';
+      const isEvent = hasNewlyVerifiedField
+        ? Boolean(s.newly_verified) && sym !== 'N' && sym !== '—'
+        : sym !== prevSym && sym !== 'N' && sym !== '—';
+      if (isEvent) {
+        verifiedEvents.push({
+          ts: s.timestamp_sec,
+          sym,
+          pRoot: s.eval_p_root ?? s.verified_confidence ?? 0,
+          chromaSim: s.eval_chroma_sim ?? s.chroma_agreement ?? 0,
+          ice: s.eval_in_chord_energy ?? 0,
+        });
+      }
+      prevSym = sym;
+    }
+
+    const collapseConsecutive = (syms: string[]): string[] => {
+      const out: string[] = [];
+      for (const s of syms) {
+        if (out.length === 0 || out[out.length - 1] !== s) {
+          out.push(s);
+        }
+      }
+      return out;
+    };
+
+    const inWindow = (lo: number, hi: number) =>
+      verifiedEvents.filter((e) => e.ts >= lo && e.ts <= hi);
+
+    const w1Events = inWindow(1.0, 6.4);
+    const w1Seq = collapseConsecutive(w1Events.map((e) => e.sym));
+    const w1Expected = ['C', 'Am', 'Dm', 'G'];
+    const w1Onsets: Record<string, number> = { C: 1.0, Am: 2.2, Dm: 3.4, G: 4.6 };
+    const w1LatenciesMs: Record<string, number | null> = {};
+    for (const ch of w1Expected) {
+      const hit = w1Events.find((e) => e.sym === ch);
+      w1LatenciesMs[ch] = hit ? Number(((hit.ts - w1Onsets[ch]) * 1000).toFixed(1)) : null;
+    }
+    const w1SubsetOk = w1Seq.every((s) => w1Expected.includes(s));
+    const w1LatenciesOk = w1Expected.every(
+      (ch) => w1LatenciesMs[ch] !== null && (w1LatenciesMs[ch] as number) <= 1100
+    );
+
+    const w2Events = inWindow(7.4, 11.8);
+    const w2Seq = collapseConsecutive(w2Events.map((e) => e.sym));
+    const w2Expected = ['G', 'C', 'Am'];
+
+    const w3Events = inWindow(12.8, 14.9);
+    const w3Seq = collapseConsecutive(w3Events.map((e) => e.sym));
+    const w3ALeak = w3Events.filter((e) => e.sym === 'A').length;
+
+    if (JSON.stringify(w2Seq) !== JSON.stringify(w2Expected) || !w3Seq.includes('Em')) {
+      const w2Diag = snapA.samples
+        .filter((s) => s.timestamp_sec >= 7.2 && s.timestamp_sec <= 15.0)
+        .map((s) => ({
+          t: Number(s.timestamp_sec.toFixed(2)),
+          gate_open: s.gate_open,
+          rms_db: s.rms_db,
+          harmonicity_score: s.harmonicity_score,
+          stage_state: s.stage_state,
+          cycle_hops: s.cycle_hops,
+          cycle_restarts: s.cycle_restarts,
+          last_rearm: s.last_rearm,
+          verify_path: s.verify_path,
+          tentative_symbol: s.tentative_symbol,
+          committed_symbol: s.committed_symbol,
+          reject_code: s.reject_code,
+          reject_seq: s.reject_seq,
+          eval_candidate: s.eval_candidate,
+          eval_p_root: s.eval_p_root,
+          eval_margin: s.eval_margin,
+          eval_consistency: s.eval_consistency,
+          eval_chroma_sim: s.eval_chroma_sim,
+          eval_in_chord_energy: s.eval_in_chord_energy,
+          eval_peak_rms_db: s.eval_peak_rms_db,
+          last_reject_reason: s.last_reject_reason,
+        }));
+      console.log('SCENARIO_14_W2_DIAG:', JSON.stringify(w2Diag));
+    }
+
+    const w4Events = inWindow(16.0, 20.6);
+    const w4Seq = collapseConsecutive(w4Events.map((e) => e.sym));
+    const cRepeatCount = w4Events.filter((e) => e.ts <= 18.6 && e.sym === 'C').length;
+
+    const w5Events = inWindow(21.5, 24.3);
+    const w6Events = inWindow(24.2, 26.0);
+    const w6Seq = collapseConsecutive(w6Events.map((e) => e.sym));
+
+    const windowAllowed = (ts: number): string[] => {
+      if (ts >= 1.0 && ts <= 6.4) return ['C', 'Am', 'Dm', 'G'];
+      if (ts >= 7.4 && ts <= 11.8) return ['G', 'C', 'Am'];
+      if (ts >= 12.8 && ts <= 14.9) return ['Em'];
+      if (ts >= 16.0 && ts <= 20.6) return ['C', 'Am', 'Dm'];
+      if (ts >= 24.2 && ts <= 26.0) return ['Dm'];
+      return [];
+    };
+    const phantomCount = verifiedEvents.filter(
+      (e) => !windowAllowed(e.ts).includes(e.sym)
+    ).length;
+
+    const committedAllA = snapA.samples.map((s) => s.committed_symbol ?? 'N');
+    const slashLeakCount = committedAllA.filter((sym) => sym.includes('/')).length;
+    const d5LeakCount = committedAllA.filter((sym) => sym.startsWith('D5')).length;
+
+    let curConsecAnalyzing = 0;
+    let maxConsecAnalyzing = 0;
+    for (const s of snapA.samples) {
+      if (s.stage_state === 'analyzing') {
+        curConsecAnalyzing += 1;
+        maxConsecAnalyzing = Math.max(maxConsecAnalyzing, curConsecAnalyzing);
+      } else {
+        curConsecAnalyzing = 0;
+      }
+    }
+
+    const rejectCodeHist: Record<string, number> = {};
+    let prevRejSeq = 0;
+    for (const s of snapA.samples) {
+      const rSeq = s.reject_seq ?? 0;
+      if (rSeq > prevRejSeq && s.reject_code && s.reject_code !== 'none') {
+        rejectCodeHist[s.reject_code] = (rejectCodeHist[s.reject_code] ?? 0) + 1;
+      }
+      prevRejSeq = rSeq;
+    }
+
+    const lastWatchdogCount =
+      snapA.samples.length > 0
+        ? (snapA.samples[snapA.samples.length - 1].watchdog_count ?? 0)
+        : 0;
+
+    // ---------------- SESSION 2: WAV B (Reset / Mode-Switch / Vocab-Toggle / Mid-Sustain Reset / Trace) ----------------
+    let snapB: TelemetrySnapshot = {
+      ...snapA,
+      samples: [],
+      audioOnsets: [],
+      chordChanges: [],
+      domUpdates: [],
+    };
+    let resetThenCOk = false;
+    let modeSwitchThenAmOk = false;
+    let vocabToggleThenDmOk = false;
+    let midSustainResetThenGOk = false;
+    let tilesBeforeSecondReset: string[] = [];
+    let tilesFinal: string[] = [];
+    let maxGapAfterResetMs = 0;
+    let diagTraceEvents: Array<Record<string, unknown>> = [];
+    let diagCopiedBadgeVisible = false;
+
+    const browserB = await chromium.launch({
+      headless: true,
+      args: [
+        '--use-fake-ui-for-media-stream',
+        '--use-fake-device-for-media-stream',
+        `--use-file-for-fake-audio-capture=${stressWavBHandle.wavPath}`,
+      ],
+    });
+    try {
+      const ctxB = await browserB.newContext({
+        viewport: { width: 1280, height: 960 },
+        permissions: ['microphone', 'clipboard-read', 'clipboard-write'],
+      });
+      const pageB = await ctxB.newPage();
+      const { consoleErrors, pageErrors } = attachErrorGuards(pageB);
+
+      const waitForTs = async (targetTs: number, timeoutMs = 12_000): Promise<number> => {
+        await pageB.waitForFunction(
+          (ts: number) => {
+            const tel = window.__FRETCRAFT_TELEMETRY__;
+            if (!tel || tel.samples.length === 0) return false;
+            return tel.samples[tel.samples.length - 1].timestamp_sec >= ts;
+          },
+          targetTs,
+          { timeout: timeoutMs }
+        );
+        return pageB.evaluate(() => {
+          const tel = window.__FRETCRAFT_TELEMETRY__;
+          return tel && tel.samples.length > 0
+            ? tel.samples[tel.samples.length - 1].timestamp_sec
+            : 0;
+        });
+      };
+
+      const readTileSymbols = async (): Promise<string[]> => {
+        const raw = await Promise.all(
+          [0, 1, 2, 3].map((i) => pageB.getByTestId(`recent-chord-symbol-${i}`).innerText())
+        );
+        return raw.map((s) => s.trim()).filter((s) => s !== '' && s !== '—' && s !== 'N');
+      };
+
+      await pageB.goto('http://127.0.0.1:4173/');
+      await waitForModelReady(pageB);
+      await pageB.getByTestId('live-mic-toggle').click();
+
+      const resetTsMarkers: number[] = [];
+
+      try {
+        const tsReset1 = await waitForTs(3.0);
+        resetTsMarkers.push(tsReset1);
+        const resetBtnVisible = await pageB
+          .getByTestId('reset-latch-btn')
+          .isVisible()
+          .catch(() => false);
+        if (resetBtnVisible) {
+          await pageB.getByTestId('reset-latch-btn').click();
+        }
+        await pageB.waitForFunction(
+          () => {
+            const tel = window.__FRETCRAFT_TELEMETRY__;
+            if (!tel || tel.samples.length === 0) return false;
+            const last = tel.samples[tel.samples.length - 1];
+            const sym = document.querySelector('[data-testid="committed-chord-symbol"]')?.textContent?.trim();
+            const t0 = document.querySelector('[data-testid="recent-chord-symbol-0"]')?.textContent?.trim();
+            return last.timestamp_sec <= 5.9 && sym === 'C' && t0 === 'C';
+          },
+          null,
+          { timeout: 6_000 }
+        );
+        resetThenCOk = true;
+      } catch {
+        resetThenCOk = false;
+      }
+
+      try {
+        await waitForTs(5.9);
+        await pageB.getByTestId('detection-mode-streaming').click();
+        await waitForTs(6.4);
+        await pageB.getByTestId('detection-mode-two-stage').click();
+        await pageB.waitForFunction(
+          () => {
+            const tel = window.__FRETCRAFT_TELEMETRY__;
+            if (!tel || tel.samples.length === 0) return false;
+            const last = tel.samples[tel.samples.length - 1];
+            const sym = document.querySelector('[data-testid="committed-chord-symbol"]')?.textContent?.trim();
+            const tiles = [0, 1, 2, 3]
+              .map((i) => document.querySelector(`[data-testid="recent-chord-symbol-${i}"]`)?.textContent?.trim() ?? '')
+              .filter((s) => s !== '' && s !== '—' && s !== 'N');
+            return (
+              last.timestamp_sec <= 8.9 &&
+              sym === 'Am' &&
+              tiles.length > 0 &&
+              tiles[tiles.length - 1] === 'Am'
+            );
+          },
+          null,
+          { timeout: 6_000 }
+        );
+        modeSwitchThenAmOk = true;
+      } catch {
+        modeSwitchThenAmOk = false;
+      }
+
+      try {
+        await waitForTs(8.9);
+        await pageB.getByTestId('vocab-mode-standard').click();
+        await waitForTs(9.3);
+        await pageB.getByTestId('vocab-mode-simple').click();
+        await pageB.waitForFunction(
+          () => {
+            const tel = window.__FRETCRAFT_TELEMETRY__;
+            if (!tel || tel.samples.length === 0) return false;
+            const last = tel.samples[tel.samples.length - 1];
+            const sym = document.querySelector('[data-testid="committed-chord-symbol"]')?.textContent?.trim();
+            const tiles = [0, 1, 2, 3]
+              .map((i) => document.querySelector(`[data-testid="recent-chord-symbol-${i}"]`)?.textContent?.trim() ?? '')
+              .filter((s) => s !== '' && s !== '—' && s !== 'N');
+            return (
+              last.timestamp_sec <= 11.9 &&
+              sym === 'Dm' &&
+              tiles.length === 3 &&
+              tiles[0] === 'C' &&
+              tiles[1] === 'Am' &&
+              tiles[2] === 'Dm'
+            );
+          },
+          null,
+          { timeout: 6_000 }
+        );
+        tilesBeforeSecondReset = await readTileSymbols();
+        vocabToggleThenDmOk =
+          JSON.stringify(tilesBeforeSecondReset) === JSON.stringify(['C', 'Am', 'Dm']);
+      } catch {
+        tilesBeforeSecondReset = await readTileSymbols().catch(() => []);
+        vocabToggleThenDmOk = false;
+      }
+
+      try {
+        const tsReset2 = await waitForTs(13.8);
+        resetTsMarkers.push(tsReset2);
+        const resetBtnVisible2 = await pageB
+          .getByTestId('reset-latch-btn')
+          .isVisible()
+          .catch(() => false);
+        if (resetBtnVisible2) {
+          await pageB.getByTestId('reset-latch-btn').click();
+        }
+        await pageB.waitForFunction(
+          () => {
+            const tel = window.__FRETCRAFT_TELEMETRY__;
+            if (!tel || tel.samples.length === 0) return false;
+            const last = tel.samples[tel.samples.length - 1];
+            const sym = document.querySelector('[data-testid="committed-chord-symbol"]')?.textContent?.trim();
+            const tiles = [0, 1, 2, 3]
+              .map((i) => document.querySelector(`[data-testid="recent-chord-symbol-${i}"]`)?.textContent?.trim() ?? '')
+              .filter((s) => s !== '' && s !== '—' && s !== 'N');
+            return (
+              last.timestamp_sec <= 15.6 &&
+              sym === 'G' &&
+              tiles.length === 1 &&
+              tiles[0] === 'G'
+            );
+          },
+          null,
+          { timeout: 6_000 }
+        );
+        tilesFinal = await readTileSymbols();
+        midSustainResetThenGOk = JSON.stringify(tilesFinal) === JSON.stringify(['G']);
+      } catch {
+        tilesFinal = await readTileSymbols().catch(() => []);
+        midSustainResetThenGOk = false;
+      }
+
+      // Open diagnostic trace panel & copy JSON trace cleanly
+      try {
+        const panel = pageB.getByTestId('diag-trace-panel');
+        if ((await panel.count()) > 0) {
+          await panel.locator('summary').click();
+          await pageB.getByTestId('copy-diag-trace-btn').click();
+          diagCopiedBadgeVisible = await pageB
+            .getByTestId('diag-trace-copied')
+            .isVisible()
+            .catch(() => false);
+          const rawTrace = await pageB.evaluate(
+            () => window.__FRETCRAFT_TELEMETRY__?.lastDiagnosticTrace ?? ''
+          );
+          if (rawTrace) {
+            const parsed = JSON.parse(rawTrace) as { events?: Array<Record<string, unknown>> };
+            diagTraceEvents = parsed.events ?? [];
+          }
+        }
+      } catch {
+        diagTraceEvents = [];
+      }
+
+      snapB = await readTelemetry(pageB);
+      for (const rTs of resetTsMarkers) {
+        const winSamples = snapB.samples.filter(
+          (s) => s.timestamp_sec >= rTs - 0.1 && s.timestamp_sec <= rTs + 2.0
+        );
+        if (winSamples.length >= 2) {
+          for (let i = 1; i < winSamples.length; i++) {
+            const gapMs = (winSamples[i].timestamp_sec - winSamples[i - 1].timestamp_sec) * 1000;
+            if (gapMs > maxGapAfterResetMs) {
+              maxGapAfterResetMs = Number(gapMs.toFixed(1));
+            }
+          }
+        } else {
+          maxGapAfterResetMs = 2000;
+        }
+      }
+
+      await pageB.getByTestId('live-mic-toggle').click().catch(() => {});
+      allConsoleErrors.push(...consoleErrors);
+      allPageErrors.push(...pageErrors);
+    } finally {
+      await browserB.close();
+    }
+
+    const steadyA = snapA.samples.slice(4);
+    const dspStatsA = summarize(steadyA.map((s) => s.dsp_ms));
+    const inferStatsA = summarize(steadyA.map((s) => s.infer_ms));
+    const rtfStatsA = summarize(steadyA.map((s) => s.rtf));
+
+    const totalExpectedCount = 4 + 3 + 1 + 3 + 1; // 12 chord milestones across W1..W4,W6
+    const matchedCount =
+      w1Expected.filter((c) => w1Seq.includes(c)).length +
+      w2Expected.filter((c) => w2Seq.includes(c)).length +
+      (w3Seq.includes('Em') ? 1 : 0) +
+      ['C', 'Am', 'Dm'].filter((c) => w4Seq.includes(c)).length +
+      (w6Seq.includes('Dm') ? 1 : 0);
+
+    const eval06i = {
+      schema_version: '1.2.0',
+      rfc: 'RFC-0011',
+      generated_at: new Date().toISOString(),
+      signal_spec: {
+        wav_a_duration_sec: 27.0,
+        wav_b_duration_sec: 18.0,
+        sample_rate_hz: 48000,
+      },
+      part_a: {
+        w1_legato_seq: w1Seq,
+        w1_expected: w1Expected,
+        w1_latencies_ms: w1LatenciesMs,
+        w2_detuned_quiet_seq: w2Seq,
+        w2_expected: w2Expected,
+        w3_choke_em_seq: w3Seq,
+        w3_a_leak_count: w3ALeak,
+        w4_repeat_and_rapid_seq: w4Seq,
+        w4_c_repeat_count: cRepeatCount,
+        w5_noise_false_verifications: w5Events.length,
+        w6_post_transition_seq: w6Seq,
+        recall: Number((matchedCount / totalExpectedCount).toFixed(4)),
+      },
+      global: {
+        slash_leak_count: slashLeakCount,
+        d5_leak_count: d5LeakCount,
+        phantom_count: phantomCount,
+        max_consecutive_analyzing_hops: maxConsecAnalyzing,
+        watchdog_count: lastWatchdogCount,
+        reject_code_histogram: rejectCodeHist,
+        eval_p_root: summarize(verifiedEvents.map((e) => e.pRoot)),
+        eval_chroma_sim: summarize(verifiedEvents.map((e) => e.chromaSim)),
+        eval_in_chord_energy: summarize(verifiedEvents.map((e) => e.ice)),
+      },
+      part_b: {
+        reset_then_c_ok: resetThenCOk,
+        mode_switch_then_am_ok: modeSwitchThenAmOk,
+        vocab_toggle_then_dm_ok: vocabToggleThenDmOk,
+        mid_sustain_reset_then_g_ok: midSustainResetThenGOk,
+        max_gap_after_reset_ms: maxGapAfterResetMs,
+        tiles_before_second_reset: tilesBeforeSecondReset,
+        tiles_final: tilesFinal,
+        diag_trace_events: diagTraceEvents.length,
+        diag_copied_badge_visible: diagCopiedBadgeVisible,
+      },
+      dsp_ms: dspStatsA,
+      infer_ms: inferStatsA,
+      rtf: rtfStatsA,
+      samples_recorded_a: snapA.samples.length,
+      samples_recorded_b: snapB.samples.length,
+      console_errors: allConsoleErrors.length,
+      page_errors: allPageErrors.length,
+    };
+
+    fs.mkdirSync(BENCH_DIR, { recursive: true });
+    fs.writeFileSync(
+      path.join(BENCH_DIR, outFileName),
+      `${JSON.stringify(eval06i, null, 2)}\n`,
+      'utf-8'
+    );
+
+    expect(defaultTwoStageSelected).toBe(true);
+    expect(defaultSimpleSelected).toBe(true);
+    expect(twoStageStatusVisible).toBe(true);
+
+    // Part A strict checks
+    expect(w1Seq).toEqual(w1Expected);
+    expect(w1SubsetOk).toBe(true);
+    expect(w1LatenciesOk).toBe(true);
+    expect(w2Seq).toEqual(w2Expected);
+    expect(w3ALeak).toBe(0);
+    expect(w3Seq).toContain('Em');
+    expect(cRepeatCount).toBeGreaterThanOrEqual(2);
+    expect(w4Seq).toEqual(['C', 'Am', 'Dm']);
+    expect(w5Events.length).toBe(0);
+    expect(w6Seq).toContain('Dm');
+
+    // Global strict checks
+    expect(slashLeakCount).toBe(0);
+    expect(d5LeakCount).toBe(0);
+    expect(phantomCount).toBe(0);
+    expect(maxConsecAnalyzing).toBeLessThanOrEqual(14);
+    expect(dspStatsA.p50).toBeLessThan(1.0);
+    expect(rtfStatsA.p50).toBeLessThan(1.0);
+    expect(allConsoleErrors).toEqual([]);
+    expect(allPageErrors).toEqual([]);
+
+    // Part B strict checks
+    expect(resetThenCOk).toBe(true);
+    expect(modeSwitchThenAmOk).toBe(true);
+    expect(vocabToggleThenDmOk).toBe(true);
+    expect(midSustainResetThenGOk).toBe(true);
+    expect(maxGapAfterResetMs).toBeLessThanOrEqual(300);
+    expect(tilesFinal).toEqual(['G']);
+    expect(diagTraceEvents.length).toBeGreaterThanOrEqual(5);
+    expect(diagTraceEvents.length).toBeLessThanOrEqual(20);
+    const reqTraceKeys = [
+      'stageState',
+      'lastRejectReason',
+      'pRoot',
+      'margin',
+      'chromaSim',
+      'inChordEnergy',
+      'gateOpen',
+      'rmsDb',
+      'resetGen',
+    ];
+    for (const ev of diagTraceEvents) {
+      for (const k of reqTraceKeys) {
+        expect(ev).toHaveProperty(k);
+      }
     }
   });
 });

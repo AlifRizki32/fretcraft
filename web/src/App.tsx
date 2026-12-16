@@ -92,7 +92,7 @@ const FretCraftShell: React.FC = () => {
 
   const workerRef = useRef<Worker | null>(null);
   const activeReqIdRef = useRef<string>('');
-  const liveResetPerfRef = useRef<number>(0);
+  const liveResetGenRef = useRef<number>(0);
   const diagResolversRef = useRef<
     Map<
       string,
@@ -182,7 +182,7 @@ const FretCraftShell: React.FC = () => {
           });
           break;
         case 'live_update':
-          if (msg.update.emittedAtPerfMs < liveResetPerfRef.current) {
+          if ((msg.update.resetGen ?? 0) < liveResetGenRef.current) {
             break;
           }
           setLatestLive(msg.update);
@@ -330,6 +330,7 @@ const FretCraftShell: React.FC = () => {
         inputAgc: params.inputAgc,
         vocabMode: params.vocabMode,
         detectionMode: params.detectionMode,
+        resetGen: liveResetGenRef.current,
       });
     },
     [postToWorker]
@@ -364,9 +365,9 @@ const FretCraftShell: React.FC = () => {
   );
 
   const handleResetLatch = useCallback(() => {
-    liveResetPerfRef.current = performance.now();
+    liveResetGenRef.current += 1;
     setLatestLive(null);
-    postToWorker({ type: 'live_reset_latch' });
+    postToWorker({ type: 'live_reset_latch', resetGen: liveResetGenRef.current });
   }, [postToWorker]);
 
   const handleCalibrateStart = useCallback(() => {

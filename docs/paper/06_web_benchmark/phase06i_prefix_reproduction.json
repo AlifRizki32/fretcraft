@@ -1,0 +1,124 @@
+{
+  "schema_version": "1.2.0",
+  "rfc": "RFC-0011",
+  "generated_at": "2026-12-16T01:14:11.333Z",
+  "signal_spec": {
+    "wav_a_duration_sec": 27,
+    "wav_b_duration_sec": 18,
+    "sample_rate_hz": 48000
+  },
+  "part_a": {
+    "w1_legato_seq": [
+      "C",
+      "Am",
+      "Dm",
+      "G"
+    ],
+    "w1_expected": [
+      "C",
+      "Am",
+      "Dm",
+      "G"
+    ],
+    "w1_latencies_ms": {
+      "C": 439.6,
+      "Am": 586.4,
+      "Dm": 640.3,
+      "G": 601.3
+    },
+    "w2_detuned_quiet_seq": [],
+    "w2_expected": [
+      "G",
+      "C",
+      "Am"
+    ],
+    "w3_choke_em_seq": [],
+    "w3_a_leak_count": 0,
+    "w4_repeat_and_rapid_seq": [
+      "C",
+      "Dm"
+    ],
+    "w4_c_repeat_count": 1,
+    "w5_noise_false_verifications": 0,
+    "w6_post_transition_seq": [],
+    "recall": 0.5
+  },
+  "global": {
+    "slash_leak_count": 0,
+    "d5_leak_count": 0,
+    "phantom_count": 0,
+    "max_consecutive_analyzing_hops": 10,
+    "watchdog_count": 0,
+    "reject_code_histogram": {},
+    "eval_p_root": {
+      "count": 6,
+      "p50": 0.964,
+      "p95": 0.969,
+      "mean": 0.959,
+      "min": 0.93,
+      "max": 0.969
+    },
+    "eval_chroma_sim": {
+      "count": 6,
+      "p50": 0.843,
+      "p95": 0.892,
+      "mean": 0.859,
+      "min": 0.833,
+      "max": 0.892
+    },
+    "eval_in_chord_energy": {
+      "count": 6,
+      "p50": 0,
+      "p95": 0,
+      "mean": 0,
+      "min": 0,
+      "max": 0
+    }
+  },
+  "part_b": {
+    "reset_then_c_ok": true,
+    "mode_switch_then_am_ok": false,
+    "vocab_toggle_then_dm_ok": false,
+    "mid_sustain_reset_then_g_ok": false,
+    "max_gap_after_reset_ms": 603.7,
+    "tiles_before_second_reset": [
+      "C",
+      "G",
+      "C"
+    ],
+    "tiles_final": [
+      "C",
+      "Am"
+    ],
+    "diag_trace_events": 0,
+    "diag_copied_badge_visible": false
+  },
+  "dsp_ms": {
+    "count": 558,
+    "p50": 0.5,
+    "p95": 1,
+    "mean": 0.608,
+    "min": 0.2,
+    "max": 19.9
+  },
+  "infer_ms": {
+    "count": 558,
+    "p50": 12,
+    "p95": 33,
+    "mean": 16.988,
+    "min": 5,
+    "max": 637.6
+  },
+  "rtf": {
+    "count": 558,
+    "p50": 0.267,
+    "p95": 0.749,
+    "mean": 0.379,
+    "min": 0.112,
+    "max": 13.742
+  },
+  "samples_recorded_a": 562,
+  "samples_recorded_b": 539,
+  "console_errors": 0,
+  "page_errors": 0
+}

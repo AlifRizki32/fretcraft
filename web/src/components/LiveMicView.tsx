@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
+import type { TranslationKey } from '../i18n/translations';
 import {
   ALLOWED_VITERBI_LAGS,
   computeAlgorithmicLatencyMs,
@@ -11,6 +12,13 @@ import {
   pushDeduplicatedHistory,
   type RecentChordEntry,
 } from '../lib/liveHistory';
+import {
+  buildDiagTraceJson,
+  pushDiagEvent,
+  rejectHintKey,
+  shouldPushVerifiedTile,
+  type DiagnosticTraceEvent,
+} from '../lib/twoStageDiagnostics';
 import {
   applyLiveStabilityPreset,
   DEFAULT_LIVE_STABILITY_SETTINGS,
@@ -114,8 +122,15 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   const [selectedHistoryIdx, setSelectedHistoryIdx] = useState<number | null>(null);
   const [osApoSuspected, setOsApoSuspected] = useState(false);
   const [osApoDismissed, setOsApoDismissed] = useState(false);
-  const lastVerifiedCountRef = useRef<number>(0);
-  const lastResetPerfRef = useRef<number>(0);
+  const [activeRejectHint, setActiveRejectHint] = useState<TranslationKey | null>(null);
+  const [diagCopied, setDiagCopied] = useState(false);
+  const lastVerifySeqRef = useRef<number>(0);
+  const lastRejectSeqRef = useRef<number>(0);
+  const lastDiagStageRef = useRef<string>('idle');
+  const lastDiagRejSeqRef = useRef<number>(0);
+  const diagEventsRef = useRef<DiagnosticTraceEvent[]>([]);
+  const rejectHintTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -133,6 +148,15 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
       window.clearTimeout(calTimerRef.current);
       calTimerRef.current = null;
     }
+    if (rejectHintTimerRef.current !== null) {
+      window.clearTimeout(rejectHintTimerRef.current);
+      rejectHintTimerRef.current = null;
+    }
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    setActiveRejectHint(null);
     setCalibrating(false);
     if (workletNodeRef.current) {
       try {
@@ -232,8 +256,10 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     lastVuRenderMsRef.current = 0;
     setRecentChords([]);
     setSelectedHistoryIdx(null);
-    lastVerifiedCountRef.current = 0;
-    lastResetPerfRef.current = 0;
+    setActiveRejectHint(null);
+    diagEventsRef.current = [];
+    lastDiagStageRef.current = 'idle';
+    lastDiagRejSeqRef.current = 0;
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -375,17 +401,45 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
   }, [micActive, tentativeSymbol, viterbiLag]);
 
   useEffect(() => {
+    if (!micActive || detectionMode !== 'two_stage' || !latestUpdate) return;
+    const rSeq = latestUpdate.rejectSeq ?? 0;
+    if (rSeq > lastRejectSeqRef.current) {
+      lastRejectSeqRef.current = rSeq;
+      const key = rejectHintKey(latestUpdate.rejectCode);
+      if (key) {
+        setActiveRejectHint(key);
+        if (rejectHintTimerRef.current !== null) {
+          window.clearTimeout(rejectHintTimerRef.current);
+        }
+        rejectHintTimerRef.current = window.setTimeout(() => {
+          rejectHintTimerRef.current = null;
+          setActiveRejectHint(null);
+        }, 2000);
+      }
+    }
+    const st = latestUpdate.stageState ?? 'idle';
+    const shouldLog =
+      st !== lastDiagStageRef.current ||
+      Boolean(latestUpdate.newlyVerified) ||
+      rSeq > lastDiagRejSeqRef.current;
+    if (shouldLog) {
+      lastDiagStageRef.current = st;
+      lastDiagRejSeqRef.current = rSeq;
+      diagEventsRef.current = pushDiagEvent(diagEventsRef.current, latestUpdate, 20);
+    }
+  }, [latestUpdate, micActive, detectionMode]);
+
+  useEffect(() => {
     if (!micActive || committedSymbol === '—') return;
     recordDomChordPaint('committed', committedSymbol, viterbiLag);
     if (committedSymbol === 'N') return;
 
     const isTwoStageUpdate = detectionMode === 'two_stage';
     if (isTwoStageUpdate) {
-      if (!latestUpdate || latestUpdate.emittedAtPerfMs < lastResetPerfRef.current) {
+      if (!latestUpdate) {
         return;
       }
-      const vCnt = latestUpdate.verifiedCount ?? 0;
-      const shouldPush = vCnt > lastVerifiedCountRef.current && Boolean(latestUpdate.isLatched);
+      const shouldPush = shouldPushVerifiedTile(latestUpdate, lastVerifySeqRef.current);
       if (!shouldPush) {
         // Refresh voicing/metadata on active tile if tuning/capo re-solved while latched
         if (latestUpdate.isLatched && latestUpdate.voicing) {
@@ -399,7 +453,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         }
         return;
       }
-      lastVerifiedCountRef.current = vCnt;
+      lastVerifySeqRef.current = latestUpdate.verifySeq;
     }
 
     setSelectedHistoryIdx(null);
@@ -427,7 +481,9 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     activeState,
     activeBass,
     viterbiLag,
+    latestUpdate,
     latestUpdate?.newlyVerified,
+    latestUpdate?.verifySeq,
     latestUpdate?.verifiedCount,
     latestUpdate?.isLatched,
     latestUpdate?.voicing,
@@ -520,6 +576,20 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
       : 'muted';
   const micQuietNote =
     micActive && isTwoStage && !latestUpdate?.gateOpen ? t('live.silentIndicator') : null;
+  const twoStageStatusText =
+    micActive && isTwoStage
+      ? isAnalyzing
+        ? (latestUpdate?.cycleRestarts ?? 0) > 0
+          ? t('live.ts.settling')
+          : t('live.ts.analyzing')
+        : isLatchedDisplay
+          ? `${t('live.ts.lockedPrefix')} (${Math.round(
+              (selectedEntry?.verifiedConfidence ?? latestUpdate?.verifiedConfidence ?? 0) * 100
+            )}%)`
+          : t('live.ts.ready')
+      : null;
+  const twoStageRejectHintText =
+    micActive && isTwoStage && activeRejectHint ? t(activeRejectHint) : null;
 
   const confAlt = formatConfidenceAndAltDisplay({
     micActive,
@@ -537,14 +607,62 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     selectedHistoryIdx !== null ? selectedHistoryIdx : recentChords.length - 1;
 
   const handleResetLatch = () => {
-    lastResetPerfRef.current = performance.now();
-    lastVerifiedCountRef.current = Math.max(
-      lastVerifiedCountRef.current,
-      latestUpdate?.verifiedCount ?? 0
+    lastVerifySeqRef.current = Math.max(
+      lastVerifySeqRef.current,
+      latestUpdate?.verifySeq ?? 0
     );
     setRecentChords([]);
     setSelectedHistoryIdx(null);
+    setActiveRejectHint(null);
     onResetLatch();
+  };
+
+  const handleCopyDiagTrace = async () => {
+    const payload = buildDiagTraceJson({
+      detectionMode,
+      vocabMode,
+      events: diagEventsRef.current,
+    });
+    if (typeof window !== 'undefined' && window.__FRETCRAFT_TELEMETRY__) {
+      window.__FRETCRAFT_TELEMETRY__.lastDiagnosticTrace = payload;
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(payload);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = payload;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = payload;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // Ignore clipboard denial without emitting console.error
+      }
+    }
+    setDiagCopied(true);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => {
+      copiedTimerRef.current = null;
+      setDiagCopied(false);
+    }, 2000);
   };
 
   return (
@@ -594,6 +712,8 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
               statusTag={dialStatusTag}
               statusTone={dialStatusTone}
               micQuietNote={micQuietNote}
+              twoStageStatusText={twoStageStatusText}
+              twoStageRejectHint={twoStageRejectHintText}
               symbolTestId="committed-chord-symbol"
               cardTestId="committed-chord-card"
             />
@@ -872,6 +992,30 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                   </select>
                 </div>
               </div>
+
+              <details className="tech-drawer diag-trace" data-testid="diag-trace-panel">
+                <summary>
+                  <span>{t('live.diag.title')}</span>
+                  <span aria-hidden="true">▾</span>
+                </summary>
+                <div className="tech-drawer-body">
+                  <div className="diag-trace-actions">
+                    <button
+                      type="button"
+                      className="outline-brass-btn"
+                      onClick={() => void handleCopyDiagTrace()}
+                      data-testid="copy-diag-trace-btn"
+                    >
+                      {t('live.diag.copy')}
+                    </button>
+                    {diagCopied && (
+                      <span className="badge badge-teal" data-testid="diag-trace-copied">
+                        {t('live.diag.copied')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </details>
             </div>
           </div>
         </div>

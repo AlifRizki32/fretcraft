@@ -253,6 +253,22 @@ export interface LiveChordUpdate {
   verifiedCount?: number;
   windowProgress?: number;
   lastRejectReason?: string;
+  resetGen: number;
+  verifySeq: number;
+  rejectCode?: string;
+  rejectSeq?: number;
+  cycleHops?: number;
+  cycleRestarts?: number;
+  watchdogCount?: number;
+  lastRearm?: string;
+  verifyPath?: string;
+  evalCandidate?: string;
+  evalPRoot?: number;
+  evalMargin?: number;
+  evalConsistency?: number;
+  evalChromaSim?: number;
+  evalInChordEnergy?: number;
+  evalPeakRmsDb?: number;
   polyphonyNeff: number;
   transientHoldActive: boolean;
   confirmStreak: number;
@@ -362,6 +378,7 @@ export type WorkerRequest =
       inputAgc?: LiveInputAgcSettings;
       vocabMode?: LiveVocabModeId;
       detectionMode?: LiveDetectionModeId;
+      resetGen?: number;
     }
   | {
       type: 'live_config';
@@ -377,6 +394,7 @@ export type WorkerRequest =
     }
   | {
       type: 'live_reset_latch';
+      resetGen: number;
     }
   | {
       type: 'live_diagnose_pcm';

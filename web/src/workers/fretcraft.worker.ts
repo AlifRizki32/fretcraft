@@ -146,6 +146,20 @@ interface WasmTwoStageDecisionJs {
   gate_open: boolean;
   is_latched: boolean;
   last_reject_reason: string;
+  reject_code?: string;
+  reject_seq?: number;
+  cycle_hops?: number;
+  cycle_restarts?: number;
+  watchdog_count?: number;
+  last_rearm?: string;
+  verify_path?: string;
+  eval_candidate?: string;
+  eval_p_root?: number;
+  eval_margin?: number;
+  eval_consistency?: number;
+  eval_chroma_sim?: number;
+  eval_in_chord_energy?: number;
+  eval_peak_rms_db?: number;
 }
 
 interface WasmLiveDecisionJs {
@@ -228,6 +242,8 @@ let liveLastVoicingKey = '';
 let liveLastVoicing: VoicingData | null = null;
 let twoStageLastUpdate: LiveChordUpdate | null = null;
 let prevRawCqtLinForFlux: Float32Array | null = null;
+let liveResetGen = 0;
+let liveVerifySeq = 0;
 let liveNoiseSettings: LiveNoiseGateSettings = { ...DEFAULT_NOISE_GATE_SETTINGS };
 let liveStabilitySettings: LiveStabilitySettings = { ...DEFAULT_LIVE_STABILITY_SETTINGS };
 let liveAgcSettings: LiveInputAgcSettings = { ...DEFAULT_LIVE_INPUT_AGC_SETTINGS };
@@ -465,6 +481,7 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     return;
   }
   resetLiveObjects();
+  liveResetGen = req.resetGen ?? liveResetGen;
   activeLiveSampleRate = req.inputSampleRate;
   const dsp = getDspParams();
   liveNoiseSettings = { ...req.noiseGate };
@@ -555,6 +572,7 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
     liveDetectionMode = req.detectionMode;
     twoStageVerifier?.reset();
     twoStageLastUpdate = null;
+    prevRawCqtLinForFlux = null;
   }
 
   if (liveActive && streamProc) {
@@ -607,7 +625,12 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
         ) as VoicingData;
         liveLastVoicing = reSolved;
         liveLastVoicingKey = `${twoStageLastUpdate.committed.state}:${twoStageLastUpdate.committed.bass ?? -1}`;
-        twoStageLastUpdate = { ...twoStageLastUpdate, voicing: reSolved };
+        twoStageLastUpdate = {
+          ...twoStageLastUpdate,
+          voicing: reSolved,
+          resetGen: liveResetGen,
+          verifySeq: liveVerifySeq,
+        };
         post({ type: 'live_update', update: twoStageLastUpdate });
       } catch {
         // Ignore re-solve errors cleanly
@@ -616,7 +639,8 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
   }
 }
 
-function handleLiveResetLatch(): void {
+function handleLiveResetLatch(req: Extract<WorkerRequest, { type: 'live_reset_latch' }>): void {
+  liveResetGen = req.resetGen;
   twoStageVerifier?.reset_latch();
   liveLastVoicing = null;
   liveLastVoicingKey = 'N';
@@ -673,6 +697,22 @@ function handleLiveResetLatch(): void {
     rejectedCount: twoStageLastUpdate?.rejectedCount ?? 0,
     verifiedCount: twoStageLastUpdate?.verifiedCount ?? 0,
     windowProgress: 0,
+    lastRejectReason: 'none',
+    resetGen: liveResetGen,
+    verifySeq: liveVerifySeq,
+    rejectCode: 'none',
+    rejectSeq: twoStageLastUpdate?.rejectSeq ?? 0,
+    cycleHops: 0,
+    cycleRestarts: 0,
+    watchdogCount: twoStageLastUpdate?.watchdogCount ?? 0,
+    lastRearm: 'none',
+    evalCandidate: 'N',
+    evalPRoot: 0,
+    evalMargin: 0,
+    evalConsistency: 0,
+    evalChromaSim: 0,
+    evalInChordEnergy: 0,
+    evalPeakRmsDb: -96,
     polyphonyNeff: 1,
     transientHoldActive: false,
     confirmStreak: 0,
@@ -687,6 +727,26 @@ function handleLiveResetLatch(): void {
   };
   twoStageLastUpdate = null;
   post({ type: 'live_update', update: resetUpdate });
+}
+
+function computePositiveFlux(rawLogCqt: Float32Array | number[]): number {
+  if (!prevRawCqtLinForFlux) {
+    prevRawCqtLinForFlux = new Float32Array(108);
+    for (let b = 0; b < 108; b++) {
+      prevRawCqtLinForFlux[b] = Math.expm1(Math.max(0, rawLogCqt[b] ?? 0));
+    }
+    return 0;
+  }
+  let posDiff = 0;
+  let prevEnergy = 0;
+  for (let b = 0; b < 108; b++) {
+    const curV = Math.expm1(Math.max(0, rawLogCqt[b] ?? 0));
+    const prevV = prevRawCqtLinForFlux[b];
+    if (curV > prevV) posDiff += curV - prevV;
+    prevEnergy += prevV;
+    prevRawCqtLinForFlux[b] = curV;
+  }
+  return posDiff / (prevEnergy + 0.05);
 }
 
 function handleLiveStop(): void {
@@ -804,6 +864,12 @@ async function drainLiveQueue(): Promise<void> {
               skipped.alignedGate.gate_open
             );
           }
+          if (liveDetectionMode === 'two_stage' && twoStageVerifier) {
+            twoStageVerifier.observe_skipped_hop(
+              skipped.alignedGate.gate_open,
+              skipped.alignedGate.rms_db
+            );
+          }
         }
       }
 
@@ -844,31 +910,14 @@ async function drainLiveQueue(): Promise<void> {
         outputs.bass_logits.dispose();
         outputs.boundary_prob.dispose();
 
+        const positiveFlux = computePositiveFlux(alignedFr.raw_log_cqt);
+
         if (liveDetectionMode === 'two_stage' && twoStageVerifier) {
           for (let s = 0; s < NUM_CHORD_STATES; s++) {
             probs133Buf[s] = Math.exp(chordLp[s]);
           }
           for (let b = 0; b < NUM_BASS_CLASSES; b++) {
             bassProbsBuf[b] = Math.exp(bassLp[b]);
-          }
-
-          let positiveFlux = 0;
-          if (!prevRawCqtLinForFlux) {
-            prevRawCqtLinForFlux = new Float32Array(108);
-            for (let b = 0; b < 108; b++) {
-              prevRawCqtLinForFlux[b] = Math.expm1(Math.max(0, alignedFr.raw_log_cqt[b] ?? 0));
-            }
-          } else {
-            let posDiff = 0;
-            let prevEnergy = 0;
-            for (let b = 0; b < 108; b++) {
-              const curV = Math.expm1(Math.max(0, alignedFr.raw_log_cqt[b] ?? 0));
-              const prevV = prevRawCqtLinForFlux[b];
-              if (curV > prevV) posDiff += curV - prevV;
-              prevEnergy += prevV;
-              prevRawCqtLinForFlux[b] = curV;
-            }
-            positiveFlux = posDiff / (prevEnergy + 0.05);
           }
 
           const tsDec = twoStageVerifier.step(
@@ -880,6 +929,9 @@ async function drainLiveQueue(): Promise<void> {
             alignedGate.harmonicity_score,
             positiveFlux
           ) as WasmTwoStageDecisionJs;
+          if (tsDec.newly_verified) {
+            liveVerifySeq += 1;
+          }
           const tInf1 = performance.now();
           const inferMs = tInf1 - tInf0;
 
@@ -972,6 +1024,22 @@ async function drainLiveQueue(): Promise<void> {
             verifiedCount: tsDec.verified_count,
             windowProgress: Number(tsDec.window_progress.toFixed(3)),
             lastRejectReason: tsDec.last_reject_reason,
+            resetGen: liveResetGen,
+            verifySeq: liveVerifySeq,
+            rejectCode: tsDec.reject_code ?? 'none',
+            rejectSeq: tsDec.reject_seq ?? 0,
+            cycleHops: tsDec.cycle_hops ?? 0,
+            cycleRestarts: tsDec.cycle_restarts ?? 0,
+            watchdogCount: tsDec.watchdog_count ?? 0,
+            lastRearm: tsDec.last_rearm ?? 'none',
+            verifyPath: tsDec.verify_path ?? 'none',
+            evalCandidate: tsDec.eval_candidate ?? 'N',
+            evalPRoot: Number((tsDec.eval_p_root ?? 0).toFixed(4)),
+            evalMargin: Number((tsDec.eval_margin ?? 0).toFixed(4)),
+            evalConsistency: Number((tsDec.eval_consistency ?? 0).toFixed(4)),
+            evalChromaSim: Number((tsDec.eval_chroma_sim ?? 0).toFixed(4)),
+            evalInChordEnergy: Number((tsDec.eval_in_chord_energy ?? 0).toFixed(4)),
+            evalPeakRmsDb: Number((tsDec.eval_peak_rms_db ?? -96).toFixed(1)),
             polyphonyNeff: Number(alignedSide.n_eff.toFixed(2)),
             transientHoldActive: tsDec.stage_state === 'analyzing',
             confirmStreak: 0,
@@ -1134,6 +1202,8 @@ async function drainLiveQueue(): Promise<void> {
           stabilityEnabled: liveStabilitySettings.enabled,
           vocabMode: liveVocabMode,
           detectionMode: 'streaming',
+          resetGen: liveResetGen,
+          verifySeq: liveVerifySeq,
           polyphonyNeff: Number(alignedSide.n_eff.toFixed(2)),
           transientHoldActive: transientHold,
           confirmStreak: postDec?.confirm_streak ?? 0,
@@ -1978,7 +2048,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         handleLiveStop();
         break;
       case 'live_reset_latch':
-        handleLiveResetLatch();
+        handleLiveResetLatch(req);
         break;
       case 'studio_analyze':
         await handleStudioAnalyze(req);

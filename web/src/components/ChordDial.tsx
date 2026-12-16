@@ -12,6 +12,8 @@ interface ChordDialProps {
   statusTag?: string | null;
   statusTone?: 'brass' | 'emerald' | 'muted';
   micQuietNote?: string | null;
+  twoStageStatusText?: string | null;
+  twoStageRejectHint?: string | null;
   symbolTestId?: string;
   cardTestId?: string;
 }
@@ -32,6 +34,8 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
   statusTag = null,
   statusTone = 'muted',
   micQuietNote = null,
+  twoStageStatusText = null,
+  twoStageRejectHint = null,
   symbolTestId,
   cardTestId,
 }) => {
@@ -162,6 +166,17 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
             </span>
           )}
         </div>
+      )}
+
+      {twoStageStatusText && (
+        <p className="ts-status-line" data-testid="two-stage-status-line">
+          {twoStageStatusText}
+        </p>
+      )}
+      {twoStageRejectHint && (
+        <p className="ts-reject-hint" data-testid="two-stage-reject-hint" role="status">
+          {twoStageRejectHint}
+        </p>
       )}
     </div>
   );

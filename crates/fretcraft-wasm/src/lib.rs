@@ -1004,6 +1004,15 @@ impl WasmTwoStageVerifier {
         self.inner.reset_latch();
     }
 
+    pub fn observe_skipped_hop(
+        &mut self,
+        gate_open: bool,
+        rms_db: f32,
+    ) -> Result<JsValue, JsValue> {
+        let dec = self.inner.observe_skipped_hop(gate_open, rms_db);
+        serde_wasm_bindgen::to_value(&dec).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,

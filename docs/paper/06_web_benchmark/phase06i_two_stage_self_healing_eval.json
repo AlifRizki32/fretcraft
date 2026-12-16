@@ -1,0 +1,135 @@
+{
+  "schema_version": "1.2.0",
+  "rfc": "RFC-0011",
+  "generated_at": "2026-12-16T02:05:58.727Z",
+  "signal_spec": {
+    "wav_a_duration_sec": 27,
+    "wav_b_duration_sec": 18,
+    "sample_rate_hz": 48000
+  },
+  "part_a": {
+    "w1_legato_seq": [
+      "C",
+      "Am",
+      "Dm",
+      "G"
+    ],
+    "w1_expected": [
+      "C",
+      "Am",
+      "Dm",
+      "G"
+    ],
+    "w1_latencies_ms": {
+      "C": 532.5,
+      "Am": 540,
+      "Dm": 454.5,
+      "G": 601.3
+    },
+    "w2_detuned_quiet_seq": [
+      "G",
+      "C",
+      "Am"
+    ],
+    "w2_expected": [
+      "G",
+      "C",
+      "Am"
+    ],
+    "w3_choke_em_seq": [
+      "Em"
+    ],
+    "w3_a_leak_count": 0,
+    "w4_repeat_and_rapid_seq": [
+      "C",
+      "Am",
+      "Dm"
+    ],
+    "w4_c_repeat_count": 2,
+    "w5_noise_false_verifications": 0,
+    "w6_post_transition_seq": [
+      "Dm"
+    ],
+    "recall": 1
+  },
+  "global": {
+    "slash_leak_count": 0,
+    "d5_leak_count": 0,
+    "phantom_count": 0,
+    "max_consecutive_analyzing_hops": 10,
+    "watchdog_count": 0,
+    "reject_code_histogram": {
+      "neural_uncertain": 1,
+      "too_short": 2
+    },
+    "eval_p_root": {
+      "count": 13,
+      "p50": 0.936,
+      "p95": 0.983,
+      "mean": 0.919,
+      "min": 0.679,
+      "max": 0.983
+    },
+    "eval_chroma_sim": {
+      "count": 13,
+      "p50": 0.879,
+      "p95": 0.988,
+      "mean": 0.881,
+      "min": 0.767,
+      "max": 0.988
+    },
+    "eval_in_chord_energy": {
+      "count": 13,
+      "p50": 0.956,
+      "p95": 0.998,
+      "mean": 0.931,
+      "min": 0.658,
+      "max": 0.998
+    }
+  },
+  "part_b": {
+    "reset_then_c_ok": true,
+    "mode_switch_then_am_ok": true,
+    "vocab_toggle_then_dm_ok": true,
+    "mid_sustain_reset_then_g_ok": true,
+    "max_gap_after_reset_ms": 46.4,
+    "tiles_before_second_reset": [
+      "C",
+      "Am",
+      "Dm"
+    ],
+    "tiles_final": [
+      "G"
+    ],
+    "diag_trace_events": 17,
+    "diag_copied_badge_visible": true
+  },
+  "dsp_ms": {
+    "count": 558,
+    "p50": 0.5,
+    "p95": 1,
+    "mean": 0.559,
+    "min": 0.2,
+    "max": 3.7
+  },
+  "infer_ms": {
+    "count": 558,
+    "p50": 14.1,
+    "p95": 23,
+    "mean": 14.947,
+    "min": 8.3,
+    "max": 44.4
+  },
+  "rtf": {
+    "count": 558,
+    "p50": 0.314,
+    "p95": 0.51,
+    "mean": 0.334,
+    "min": 0.187,
+    "max": 0.969
+  },
+  "samples_recorded_a": 562,
+  "samples_recorded_b": 325,
+  "console_errors": 0,
+  "page_errors": 0
+}

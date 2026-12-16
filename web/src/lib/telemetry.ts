@@ -55,9 +55,26 @@ export interface FretCraftTelemetrySample {
   vocab_mode: LiveVocabModeId;
   detection_mode: LiveDetectionModeId;
   stage_state: TwoStageStateId;
+  newly_verified: boolean;
+  verify_seq: number;
+  reset_gen: number;
   verified_confidence: number;
   chroma_agreement: number;
   rejected_count: number;
+  reject_code?: string;
+  reject_seq?: number;
+  cycle_hops?: number;
+  cycle_restarts?: number;
+  watchdog_count?: number;
+  last_rearm?: string;
+  verify_path?: string;
+  eval_candidate?: string;
+  eval_p_root?: number;
+  eval_margin?: number;
+  eval_consistency?: number;
+  eval_chroma_sim?: number;
+  eval_in_chord_energy?: number;
+  eval_peak_rms_db?: number;
   last_reject_reason?: string;
   polyphony_neff: number;
   solo_likely: boolean;
@@ -117,6 +134,7 @@ export interface FretCraftTelemetryState {
   chordChanges: ChordTransitionEvent[];
   domUpdates: DomChordPaintEvent[];
   lastDiagnosticReport: LiveDiagnostic4WayReport | null;
+  lastDiagnosticTrace?: string;
   diagnosePcm?: (samples: Float32Array, sampleRate: number) => Promise<LiveDiagnostic4WayReport>;
   reset: () => void;
 }
@@ -127,7 +145,7 @@ declare global {
   }
 }
 
-const MAX_SAMPLES = 900;
+const MAX_SAMPLES = 1500;
 const MAX_EVENTS = 300;
 
 let lastTentativeSymbol = 'N';
@@ -188,6 +206,7 @@ export function initTelemetryHook(): FretCraftTelemetryState {
       chordChanges: [],
       domUpdates: [],
       lastDiagnosticReport: null,
+      lastDiagnosticTrace: undefined,
       reset() {
         state.samples.length = 0;
         state.audioOnsets.length = 0;
@@ -341,9 +360,26 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
     vocab_mode: update.vocabMode,
     detection_mode: update.detectionMode,
     stage_state: update.stageState ?? 'idle',
+    newly_verified: Boolean(update.newlyVerified),
+    verify_seq: update.verifySeq ?? 0,
+    reset_gen: update.resetGen ?? 0,
     verified_confidence: update.verifiedConfidence ?? 0,
     chroma_agreement: update.chromaAgreement ?? 0,
     rejected_count: update.rejectedCount ?? 0,
+    reject_code: update.rejectCode,
+    reject_seq: update.rejectSeq,
+    cycle_hops: update.cycleHops,
+    cycle_restarts: update.cycleRestarts,
+    watchdog_count: update.watchdogCount,
+    last_rearm: update.lastRearm,
+    verify_path: update.verifyPath,
+    eval_candidate: update.evalCandidate,
+    eval_p_root: update.evalPRoot,
+    eval_margin: update.evalMargin,
+    eval_consistency: update.evalConsistency,
+    eval_chroma_sim: update.evalChromaSim,
+    eval_in_chord_energy: update.evalInChordEnergy,
+    eval_peak_rms_db: update.evalPeakRmsDb,
     last_reject_reason: update.lastRejectReason,
     polyphony_neff: update.polyphonyNeff,
     solo_likely: update.soloLikely,
