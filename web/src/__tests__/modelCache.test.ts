@@ -170,4 +170,71 @@ describe('modelCache — WebCrypto SHA-256 & Browser Cache API', () => {
     expect(res.sha256).toBe(expectedSha);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
+
+  it('retries transient HTTP 502 responses with backoff and succeeds once CDN returns 200', async () => {
+    const payload = new TextEncoder().encode('retry-verified-onnx-bytes');
+    const expectedSha = await computeSha256Hex(payload, subtle);
+    const cacheStorage = new MockCacheStorage();
+    const url = 'https://huggingface.co/example/transient-502.onnx';
+    const cacheName = 'fretcraft-cdn-v1-retry';
+
+    let call = 0;
+    const fetchFn = vi.fn(async () => {
+      call += 1;
+      if (call <= 2) {
+        return new Response(null, { status: 502, statusText: 'Bad Gateway' });
+      }
+      return new Response(payload, { status: 200 });
+    });
+
+    const res = await fetchVerifiedPinnedAsset({
+      cacheName,
+      url,
+      expectedSha256: expectedSha,
+      retryDelaysMs: [0, 0, 0],
+      fetchFn: fetchFn as unknown as typeof fetch,
+      cacheStorage,
+      subtle,
+    });
+
+    expect(res.source).toBe('network');
+    expect(res.sha256).toBe(expectedSha);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+
+  it('never retries permanent HTTP 404 or SHA-256 IntegrityError failures', async () => {
+    const genuine = new TextEncoder().encode('expected-bytes');
+    const tampered = new TextEncoder().encode('corrupted-bytes');
+    const expectedSha = await computeSha256Hex(genuine, subtle);
+    const cacheStorage = new MockCacheStorage();
+    const cacheName = 'fretcraft-cdn-v1-noretry';
+
+    const fetch404 = vi.fn(async () => new Response(null, { status: 404, statusText: 'Not Found' }));
+    await expect(
+      fetchVerifiedPinnedAsset({
+        cacheName,
+        url: 'https://huggingface.co/example/missing.onnx',
+        expectedSha256: expectedSha,
+        retryDelaysMs: [0, 0, 0],
+        fetchFn: fetch404 as unknown as typeof fetch,
+        cacheStorage,
+        subtle,
+      })
+    ).rejects.toThrow(/CDN fetch failed \(404/);
+    expect(fetch404).toHaveBeenCalledTimes(1);
+
+    const fetchBadSha = vi.fn(async () => new Response(tampered, { status: 200 }));
+    await expect(
+      fetchVerifiedPinnedAsset({
+        cacheName,
+        url: 'https://huggingface.co/example/tampered.onnx',
+        expectedSha256: expectedSha,
+        retryDelaysMs: [0, 0, 0],
+        fetchFn: fetchBadSha as unknown as typeof fetch,
+        cacheStorage,
+        subtle,
+      })
+    ).rejects.toBeInstanceOf(IntegrityError);
+    expect(fetchBadSha).toHaveBeenCalledTimes(1);
+  });
 });

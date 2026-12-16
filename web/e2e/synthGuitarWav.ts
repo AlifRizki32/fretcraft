@@ -1590,6 +1590,8 @@ export interface Phase06jChordWindowSpec {
   extraHarm3?: number;
   sympMidi?: number;
   sympGain?: number;
+  bleedMidi?: number;
+  bleedDb?: number;
 }
 
 /**
@@ -1724,7 +1726,8 @@ function renderPhase06jChordSpecsToTempWav(
   totalSec: number,
   seedBase: number,
   prefix: string,
-  fileName: string
+  fileName: string,
+  rt60 = 0.22
 ): TempSynthWavHandle {
   const sr = SYNTH_WAV_SAMPLE_RATE;
   const totalSamples = Math.round(totalSec * sr);
@@ -1769,8 +1772,24 @@ function renderPhase06jChordSpecsToTempWav(
       );
     }
 
+    if (spec.bleedMidi !== undefined && spec.bleedDb !== undefined) {
+      const bleedOff = Math.round(0.004 * sr);
+      const bleedGain = perStr * Math.pow(10, spec.bleedDb / 20);
+      renderAcousticSteelString(
+        seg,
+        sr,
+        midiToHz(spec.bleedMidi),
+        s0 + bleedOff,
+        Math.max(1024, s1 - (s0 + bleedOff)),
+        bleedGain,
+        rng,
+        0.9985,
+        0.0
+      );
+    }
+
     applyAcousticBodyAndRoom(seg, sr);
-    applyDiffuseRoomReverb(seg, sr, 0.22);
+    applyDiffuseRoomReverb(seg, sr, rt60);
     scaleActiveRegionToDbfs(seg, spec.onsetSec, spec.endSec - 0.05, sr, spec.targetDbfs);
 
     const copyStart = Math.max(0, s0 - Math.round(0.01 * sr));
@@ -1813,5 +1832,130 @@ export function createTempTriadPurityWav(): TempSynthWavHandle {
     20261011,
     'fretcraft-e2e-06j-purity-',
     'pure_triads_purity_control_48k.wav'
+  );
+}
+
+/**
+ * Stage 06K-1 (`RFC-0013` Pillar 1) Held-Out Altered/7th/Sus Voicings (`34.4 s`, 12 windows):
+ * Completely disjoint from Stage 06J calibration shapes & `REGIME_A`/`REGIME_B`.
+ */
+export const PHASE06K_HELDOUT_SPECS: readonly Phase06jChordWindowSpec[] = [
+  { target: 'D7', targetRoot: 'D', voicingLabel: 'x57575', midis: [50, 57, 60, 66, 69], onsetSec: 0.8, endSec: 3.0, targetDbfs: -20.0 },
+  { target: 'E7', targetRoot: 'E', voicingLabel: 'x7979x', midis: [52, 59, 62, 68], onsetSec: 3.6, endSec: 5.8, targetDbfs: -20.0 },
+  { target: 'Gmaj7', targetRoot: 'G', voicingLabel: '3x443x', midis: [43, 54, 59, 62], onsetSec: 6.4, endSec: 8.6, targetDbfs: -20.5 },
+  { target: 'Dmaj7', targetRoot: 'D', voicingLabel: 'x5767x', midis: [50, 57, 61, 66], onsetSec: 9.2, endSec: 11.4, targetDbfs: -20.5 },
+  { target: 'Fm7', targetRoot: 'F', voicingLabel: '131111', midis: [41, 48, 51, 56, 60, 65], onsetSec: 12.0, endSec: 14.2, targetDbfs: -20.0 },
+  { target: 'Bm7', targetRoot: 'B', voicingLabel: 'x24232', midis: [47, 54, 57, 62, 66], onsetSec: 14.8, endSec: 17.0, targetDbfs: -20.5 },
+  { target: 'Csus4', targetRoot: 'C', voicingLabel: 'x33011', midis: [48, 53, 55, 60, 65], onsetSec: 17.6, endSec: 19.8, targetDbfs: -20.0 },
+  { target: 'Bsus4', targetRoot: 'B', voicingLabel: 'x24452', midis: [47, 54, 59, 64, 66], onsetSec: 20.4, endSec: 22.6, targetDbfs: -20.5 },
+  { target: 'Gsus2', targetRoot: 'G', voicingLabel: '300033', midis: [43, 45, 50, 55, 62, 67], onsetSec: 23.2, endSec: 25.4, targetDbfs: -20.0 },
+  { target: 'Eaug', targetRoot: 'E', voicingLabel: 'x7655x', midis: [52, 56, 60, 64], onsetSec: 26.0, endSec: 28.2, targetDbfs: -20.5 },
+  { target: 'C#dim', targetRoot: 'C#', voicingLabel: 'x4565x', midis: [49, 55, 61, 64], onsetSec: 28.8, endSec: 31.0, targetDbfs: -21.0 },
+  { target: 'Am7b5', targetRoot: 'A', voicingLabel: 'x01013', midis: [45, 51, 55, 60, 67], onsetSec: 31.6, endSec: 33.8, targetDbfs: -21.0 },
+];
+
+/**
+ * Stage 06K-1 (`RFC-0013` Pillar 1) Triad + Open-String Bleed Purity Suite (`45.6 s`, 16 windows):
+ * 4 held-out triads (`B`, `Gm`, `F`, `D`) × 4 adjacent open-string bleed levels (`-15, -12, -9, -6 dB`).
+ */
+export const PHASE06K_BLEED_SPECS: readonly Phase06jChordWindowSpec[] = (() => {
+  const triads: Array<{ target: string; root: string; shape: string; midis: number[]; bleedMidi: number }> = [
+    { target: 'B', root: 'B', shape: 'x24442', midis: [47, 54, 59, 63, 66], bleedMidi: 64 },
+    { target: 'Gm', root: 'G', shape: '355333', midis: [43, 50, 55, 58, 62, 67], bleedMidi: 64 },
+    { target: 'F', root: 'F', shape: 'xx3211', midis: [53, 57, 60, 65], bleedMidi: 55 },
+    { target: 'D', root: 'D', shape: 'xx0232', midis: [50, 57, 62, 66], bleedMidi: 59 },
+  ];
+  const dbs = [-15, -12, -9, -6];
+  const out: Phase06jChordWindowSpec[] = [];
+  let idx = 0;
+  for (const t of triads) {
+    for (const db of dbs) {
+      const onsetSec = Number((0.8 + idx * 2.8).toFixed(2));
+      const endSec = Number((onsetSec + 2.2).toFixed(2));
+      out.push({
+        target: t.target,
+        targetRoot: t.root,
+        voicingLabel: `${t.shape}+m${t.bleedMidi}@${db}dB`,
+        midis: t.midis,
+        onsetSec,
+        endSec,
+        targetDbfs: -20.0,
+        bleedMidi: t.bleedMidi,
+        bleedDb: db,
+      });
+      idx += 1;
+    }
+  }
+  return out;
+})();
+
+/** Re-times a slice of Stage 06K chord specs to start at `0.8 s` with `2.2 s` ring + `0.6 s` gap. */
+export function retimePhase06kSlice(
+  specs: readonly Phase06jChordWindowSpec[],
+  startIdx: number,
+  endIdx: number
+): Phase06jChordWindowSpec[] {
+  return specs.slice(startIdx, endIdx).map((spec, idx) => {
+    const onsetSec = Number((0.8 + idx * 2.8).toFixed(2));
+    const endSec = Number((onsetSec + 2.2).toFixed(2));
+    return { ...spec, onsetSec, endSec };
+  });
+}
+
+/** Writes a Stage 06K-1 held-out altered/7th/sus slice (`part A` = 0..6 or `part B` = 6..12, `17.8 s`) to `os.tmpdir()`. */
+export function createTempHeldoutSliceWav(part: 'A' | 'B', rt60: number): TempSynthWavHandle {
+  const tag = Math.round(rt60 * 100);
+  const startIdx = part === 'A' ? 0 : 6;
+  const endIdx = part === 'A' ? 6 : 12;
+  const sliced = retimePhase06kSlice(PHASE06K_HELDOUT_SPECS, startIdx, endIdx);
+  const partOffset = part === 'A' ? 10 : 20;
+  return renderPhase06jChordSpecsToTempWav(
+    sliced,
+    17.8,
+    20261101 + tag + partOffset,
+    `fretcraft-e2e-06k-heldout-${part.toLowerCase()}-rt${tag}-`,
+    `heldout_7_sus_aug_dim_${part.toLowerCase()}_rt${tag}_48k.wav`,
+    rt60
+  );
+}
+
+/** Writes a Stage 06K-1 triad+bleed purity slice (`part A` = 0..8 or `part B` = 8..16, `23.4 s`, `rt60 = 0.40`) to `os.tmpdir()`. */
+export function createTempBleedPuritySliceWav(part: 'A' | 'B'): TempSynthWavHandle {
+  const startIdx = part === 'A' ? 0 : 8;
+  const endIdx = part === 'A' ? 8 : 16;
+  const sliced = retimePhase06kSlice(PHASE06K_BLEED_SPECS, startIdx, endIdx);
+  const partOffset = part === 'A' ? 0 : 30;
+  return renderPhase06jChordSpecsToTempWav(
+    sliced,
+    23.4,
+    20261151 + partOffset,
+    `fretcraft-e2e-06k-bleed-${part.toLowerCase()}-`,
+    `triad_bleed_purity_${part.toLowerCase()}_rt40_48k.wav`,
+    0.40
+  );
+}
+
+/** Writes Stage 06K-1 held-out altered/7th/sus suite strictly to `os.tmpdir()` at chosen `rt60`. */
+export function createTempHeldoutWav(rt60: number): TempSynthWavHandle {
+  const tag = Math.round(rt60 * 100);
+  return renderPhase06jChordSpecsToTempWav(
+    PHASE06K_HELDOUT_SPECS,
+    34.4,
+    20261101 + tag,
+    `fretcraft-e2e-06k-heldout-rt${tag}-`,
+    `heldout_7_sus_aug_dim_rt${tag}_48k.wav`,
+    rt60
+  );
+}
+
+/** Writes Stage 06K-1 triad+bleed purity suite (`rt60 = 0.40`) strictly to `os.tmpdir()`. */
+export function createTempBleedPurityWav(): TempSynthWavHandle {
+  return renderPhase06jChordSpecsToTempWav(
+    PHASE06K_BLEED_SPECS,
+    45.6,
+    20261151,
+    'fretcraft-e2e-06k-bleed-',
+    'triad_bleed_purity_rt40_48k.wav',
+    0.40
   );
 }

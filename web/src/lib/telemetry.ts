@@ -77,6 +77,7 @@ export interface FretCraftTelemetrySample {
   eval_chroma_sim?: number;
   eval_in_chord_energy?: number;
   eval_peak_rms_db?: number;
+  eval_fused_post?: number;
   last_reject_reason?: string;
   polyphony_neff: number;
   solo_likely: boolean;
@@ -384,6 +385,7 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
     eval_chroma_sim: update.evalChromaSim,
     eval_in_chord_energy: update.evalInChordEnergy,
     eval_peak_rms_db: update.evalPeakRmsDb,
+    eval_fused_post: update.evalFusedPost,
     last_reject_reason: update.lastRejectReason,
     polyphony_neff: update.polyphonyNeff,
     solo_likely: update.soloLikely,

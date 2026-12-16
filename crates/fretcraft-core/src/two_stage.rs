@@ -45,6 +45,54 @@ const ACTR_T_SUS: f32 = 0.030;
 const ACTR_MIN_ALT_SIM: f32 = 0.72;
 const ACTR_MIN_ALT_SIM_ADV: f32 = 0.025;
 
+/// Local RMS rebound (dB) above running post-lock minimum indicating a fresh pluck rather than a
+/// monotonic decay tail (`1.0 dB` sits below `soft_onset_rms_db = 2.5 dB` so soft legato plucks
+/// still rebound, while staying above per-hop RMS jitter on a decaying ring, `RFC-0013` §4.1).
+const TAIL_REBOUND_DB: f32 = 1.0;
+/// Half-power drop (`3.0 dB`) below post-lock RMS reference indicating monotonic decay (`RFC-0013` §4.1).
+const TAIL_DROP_DB: f32 = 3.0;
+
+/// Chow (1970) optimal reject log-odds `ln(tau / (1 - tau))` (`= 0.9445` at `tau = 0.72`, `t = 0.28`, `RFC-0013` §4.1).
+#[must_use]
+pub fn chow_log_odds(tau: f32) -> f64 {
+    let t = f64::from(tau).clamp(0.01, 0.99);
+    (t / (1.0 - t)).ln()
+}
+
+/// Multinomial chroma likelihood crossover `e_x*(eps)` at which adding a 4th pitch class to a
+/// 3-tone triad breaks even in log-likelihood (`= 0.0652` at `eps = 0.05`, equivalent to `-4.57 dB`
+/// for 1 string in a 5-string voicing — safely above `-9 dB` bleed `2.46%`, `RFC-0013` §4.1).
+#[must_use]
+pub fn ext_presence_threshold(eps: f32) -> f32 {
+    let e = f64::from(eps).clamp(1e-4, 0.5);
+    let mu3 = (1.0 - e) / 3.0 + e / 12.0;
+    let mu4 = (1.0 - e) / 4.0 + e / 12.0;
+    let mu_bg = e / 12.0;
+    let a = (mu3 / mu4).ln();
+    let b = (mu4 / mu_bg).ln();
+    (a / (a + b)) as f32
+}
+
+fn pcs_mask_for(root: usize, quality: ChordQuality) -> u16 {
+    let mut mask = 0_u16;
+    for &iv in quality.intervals() {
+        mask |= 1_u16 << ((root + usize::from(iv)) % NUM_ROOTS);
+    }
+    mask
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PcsClass {
+    pcs_mask: u16,
+    card: usize,
+    members: [(usize, ChordQuality); 3],
+    member_len: usize,
+    p_theta: f64,
+    ll: f64,
+    f_score: f64,
+    p_f: f64,
+}
+
 /// State machine status reported by [`TwoStageChordVerifier::step`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -120,6 +168,12 @@ pub struct TwoStageConfig {
     pub corridor_min_in_chord_energy: f32,
     /// Enables verified slash/inversion bass annotations in `Standard`/`Pro` (`false` default in beginner mode).
     pub slash_enabled: bool,
+    /// Log-linear acoustic chroma fusion weight `alpha` (`4.0`, midpoint of dev-optimal plateau `α ∈ {2, 4, 8}`, `RFC-0013` §4.1).
+    pub fusion_alpha: f32,
+    /// Multinomial chroma background leakage floor `eps` (`0.05`, pure-triad floor `0–3.2%` + `-9 dB` bleed `2.46%`, `RFC-0013` §4.1).
+    pub fusion_eps: f32,
+    /// Post-fusion softmax calibration temperature `T` (`1.0`, calibrated on dev suite for `ECE <= 0.05`, Guo 2017 / `RFC-0013` §4.1).
+    pub fusion_temperature: f32,
 }
 
 impl Default for TwoStageConfig {
@@ -156,6 +210,9 @@ impl Default for TwoStageConfig {
             corridor_min_chroma_sim: 0.82,
             corridor_min_in_chord_energy: 0.85,
             slash_enabled: false,
+            fusion_alpha: 4.0,
+            fusion_eps: 0.05,
+            fusion_temperature: 1.0,
         }
     }
 }
@@ -192,6 +249,8 @@ pub struct TwoStageDecision {
     pub eval_chroma_sim: f32,
     pub eval_in_chord_energy: f32,
     pub eval_peak_rms_db: f32,
+    pub eval_fused_post: f32,
+    pub eval_llr_margin: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +487,11 @@ pub struct TwoStageChordVerifier {
     eval_chroma_sim: f32,
     eval_in_chord_energy: f32,
     eval_peak_rms_db: f32,
+    eval_fused_post: f32,
+    eval_llr_margin: f32,
+    tail_peak_db: f32,
+    tail_min_db: f32,
+    tail_rebounded: bool,
 }
 
 impl Default for TwoStageChordVerifier {
@@ -487,6 +551,11 @@ impl TwoStageChordVerifier {
             eval_chroma_sim: 0.0,
             eval_in_chord_energy: 0.0,
             eval_peak_rms_db: -96.0,
+            eval_fused_post: 0.0,
+            eval_llr_margin: 0.0,
+            tail_peak_db: -96.0,
+            tail_min_db: 96.0,
+            tail_rebounded: false,
         }
     }
 
@@ -524,6 +593,13 @@ impl TwoStageChordVerifier {
         self.config
     }
 
+    /// Updates probabilistic fusion parameters (`alpha`, `eps`, `temperature`) for `Standard`/`Pro` (`RFC-0013`).
+    pub fn set_fusion_params(&mut self, alpha: f32, eps: f32, temperature: f32) {
+        self.config.fusion_alpha = alpha.clamp(0.0, 32.0);
+        self.config.fusion_eps = eps.clamp(0.005, 0.5);
+        self.config.fusion_temperature = temperature.clamp(0.1, 10.0);
+    }
+
     /// Manually clears only the latched chord back to `"N"` while keeping monotonic counters intact.
     pub fn reset_latch(&mut self) {
         self.latched_state = NO_CHORD_STATE;
@@ -547,6 +623,8 @@ impl TwoStageChordVerifier {
         self.eval_chroma_sim = 0.0;
         self.eval_in_chord_energy = 0.0;
         self.eval_peak_rms_db = -96.0;
+        self.eval_fused_post = 0.0;
+        self.eval_llr_margin = 0.0;
         self.clear_accumulators();
     }
 
@@ -573,6 +651,9 @@ impl TwoStageChordVerifier {
         self.acc_bass_probs = [0.0; NUM_BASS_CLASSES];
         self.acc_chroma12 = [0.0; NUM_ROOTS];
         self.acc_cqt_1x = [0.0; NUM_CQT_BINS];
+        self.tail_peak_db = -96.0;
+        self.tail_min_db = 96.0;
+        self.tail_rebounded = false;
     }
 
     fn build_decision(
@@ -612,6 +693,8 @@ impl TwoStageChordVerifier {
             eval_chroma_sim: self.eval_chroma_sim,
             eval_in_chord_energy: self.eval_in_chord_energy,
             eval_peak_rms_db: self.eval_peak_rms_db,
+            eval_fused_post: self.eval_fused_post,
+            eval_llr_margin: self.eval_llr_margin,
         }
     }
 
@@ -829,9 +912,6 @@ impl TwoStageChordVerifier {
 
                 for q in qualities[..q_cnt].iter().flatten().copied() {
                     let sim = cosine_sim_12(chroma_l1, &build_chord_template_l2(r as u8, q));
-                    // When neural already predicts this exact symmetric/altered quality (`r == r1 && q == neural_q`)
-                    // but splits root probability across its rotationally symmetric chord tones (e.g., Caug -> C 0.45 + G# 0.30 + E 0.22),
-                    // `sim == neural_tpl_sim` by identity so requiring `+ ACTR_MIN_ALT_SIM_ADV` would be mathematically impossible.
                     let same_altered_needs_sym_consensus = r == r1
                         && q == neural_q
                         && root_masses[r1] < f64::from(self.config.min_root_prob);
@@ -842,28 +922,28 @@ impl TwoStageChordVerifier {
                         continue;
                     }
                     if r == r1 {
-                        // For symmetric/ambiguous altered qualities (`Aug/Dim/Hdim7/Sus`), when
-                        // `r == r1 == bass_root` and neural splits mass across the chord's own
-                        // pitch classes (e.g. Caug -> C 0.45 + G# 0.30 + E 0.22), allow tone-set
-                        // consensus under the exact same `>= 0.72 / >= 0.20 / p_n < 0.35 / cons >= 0.75` gate.
                         let mut in_tones = [false; NUM_ROOTS];
                         for &iv in q.intervals() {
                             in_tones[(r + usize::from(iv)) % NUM_ROOTS] = true;
                         }
                         let mut tone_sum = 0.0_f64;
                         let mut max_outside = 0.0_f64;
+                        let mut in_tone_wins = 0_u32;
                         for (pc, &mass) in root_masses.iter().enumerate() {
                             if in_tones[pc] {
                                 tone_sum += mass;
+                                in_tone_wins += u32::from(self.root_win_counts[pc]);
                             } else if mass > max_outside {
                                 max_outside = mass;
                             }
                         }
+                        let tone_cons = (in_tone_wins as f32 / f32::from(self.accum_hops.max(1)))
+                            .max(consistency);
                         let sym_stats = if bass_root == Some(r as u8)
                             && tone_sum >= f64::from(self.config.min_root_prob)
                             && (tone_sum - max_outside) >= f64::from(self.config.min_root_margin)
                             && p_n < 0.35
-                            && consistency >= self.config.min_frame_consistency
+                            && tone_cons >= self.config.min_frame_consistency
                         {
                             Some((tone_sum, tone_sum - max_outside))
                         } else {
@@ -885,16 +965,11 @@ impl TwoStageChordVerifier {
                             ));
                         }
                     } else {
-                        // Strict root_reassign guards (must match bass_root & neural tone-set mass)
                         let is_bass = bass_root == Some(r as u8);
                         let mut in_tones = [false; NUM_ROOTS];
                         for &iv in q.intervals() {
                             in_tones[(r + usize::from(iv)) % NUM_ROOTS] = true;
                         }
-                        // A diminished triad (`vii°`, e.g. Bdim = B-D-F) is the rootless upper
-                        // structure of `V7` (`(r + 8) % 12`, e.g. G7); when acoustic energy at
-                        // `(r + 8) % 12` is genuinely absent (`<= ACTR_T_ABSENT`), neural mass
-                        // placed on that implied `V7` root belongs to the same diminished event.
                         if q == ChordQuality::Dim && e(r, 8) <= ACTR_T_ABSENT {
                             in_tones[(r + 8) % NUM_ROOTS] = true;
                         }
@@ -903,17 +978,21 @@ impl TwoStageChordVerifier {
                         }
                         let mut tone_sum = 0.0_f64;
                         let mut max_outside = 0.0_f64;
+                        let mut in_tone_wins = 0_u32;
                         for (pc, &mass) in root_masses.iter().enumerate() {
                             if in_tones[pc] {
                                 tone_sum += mass;
+                                in_tone_wins += u32::from(self.root_win_counts[pc]);
                             } else if mass > max_outside {
                                 max_outside = mass;
                             }
                         }
+                        let tone_cons = (in_tone_wins as f32 / f32::from(self.accum_hops.max(1)))
+                            .max(consistency);
                         let reassign_ok = tone_sum >= f64::from(self.config.min_root_prob)
                             && (tone_sum - max_outside) >= f64::from(self.config.min_root_margin)
                             && p_n < 0.35
-                            && consistency >= self.config.min_frame_consistency;
+                            && tone_cons >= self.config.min_frame_consistency;
                         if reassign_ok {
                             let better = best_alt.as_ref().is_none_or(|(bs, _)| sim > *bs + 1e-4);
                             if better {
@@ -937,31 +1016,9 @@ impl TwoStageChordVerifier {
             }
         }
 
-        // (a) Anti-false-extension Triad Fallback (Standard + Pro)
+        // One-directional `(a) triad_fallback` (`ACTR_T_ABSENT`) removed in `RFC-0013` §4.1:
+        // extension back-off is now handled symmetrically by multinomial chroma fusion + hierarchical back-off.
         let maj7_ot = is_maj7_likely_third_overtone(whitened_mean, r1 as u8);
-        let weak_extension = match neural_q {
-            ChordQuality::Dom7 | ChordQuality::Min7 => e(r1, 10) < ACTR_T_ABSENT,
-            ChordQuality::Maj7 => e(r1, 11) < ACTR_T_ABSENT || maj7_ot,
-            ChordQuality::Aug => e(r1, 8) < ACTR_T_ABSENT,
-            ChordQuality::Dim => e(r1, 6) < ACTR_T_ABSENT,
-            ChordQuality::Hdim7 => e(r1, 6) < ACTR_T_ABSENT || e(r1, 10) < ACTR_T_ABSENT,
-            ChordQuality::Sus2 => e(r1, 2) < ACTR_T_ABSENT,
-            ChordQuality::Sus4 => e(r1, 5) < ACTR_T_ABSENT,
-            ChordQuality::Maj | ChordQuality::Min | ChordQuality::Power5 => false,
-        };
-        if weak_extension {
-            let base_triad = if e(r1, 4) >= e(r1, 3) {
-                ChordQuality::Maj
-            } else {
-                ChordQuality::Min
-            };
-            return Some(ActrRescueResult {
-                root: r1,
-                quality: base_triad,
-                path: "triad_fallback",
-                reassign_stats: None,
-            });
-        }
 
         // (b) Seventh Rescue (Standard + Pro) when neural base collapsed to a triad on r1
         if matches!(neural_q, ChordQuality::Maj | ChordQuality::Min) {
@@ -1016,6 +1073,661 @@ impl TwoStageChordVerifier {
         None
     }
 
+    /// Probabilistic pitch-class-set fusion decoder (`RFC-0013` Pillar 1) for `Standard` & `Pro`.
+    /// Replaces cosine Top-2, strict third polarity, and fixed Occam exponents with:
+    /// - P1.1 Pitch-class-set equivalence pooling (`aug` × 3, `sus2(r) <-> sus4(r+7)`)
+    /// - P1.2 Multinomial chroma likelihood (`eps = 0.05`) + LLR veto (`-ln(0.72/0.28) / alpha`)
+    /// - P1.3 Log-linear Kittler product fusion (`alpha = 4.0`, calibrated `T`)
+    /// - P1.4a–c Nested-hypothesis guards (third-protection, superset presence `e_x*`, N-guard)
+    /// - P1.5 Chow acceptance (`P_f >= 0.72`) + hierarchical back-off (`|S'| >= 3`) + ICE (`>= 0.62`).
+    fn verify_fused(&mut self, gate_open: bool) -> TwoStageDecision {
+        let peak_rms_db = self.peak_rms_db;
+        let inv_w = 1.0 / self.weight_sum;
+        let mut mean_probs = [0.0_f64; NUM_CHORD_STATES];
+        for (dst, &acc) in mean_probs.iter_mut().zip(self.acc_probs133.iter()) {
+            *dst = acc * inv_w;
+        }
+        let mut mean_bass = [0.0_f64; NUM_BASS_CLASSES];
+        for (dst, &acc) in mean_bass.iter_mut().zip(self.acc_bass_probs.iter()) {
+            *dst = (acc * inv_w).max(1e-12);
+        }
+        let mut mean_chroma_raw = [0.0_f32; NUM_ROOTS];
+        for (dst, &acc) in mean_chroma_raw.iter_mut().zip(self.acc_chroma12.iter()) {
+            *dst = (acc * inv_w) as f32;
+        }
+        let chroma_l1 = normalize_l1_12(&mean_chroma_raw);
+
+        let mut mean_cqt_1x = [0.0_f32; NUM_CQT_BINS];
+        for (dst, &acc) in mean_cqt_1x.iter_mut().zip(self.acc_cqt_1x.iter()) {
+            *dst = (acc * inv_w) as f32;
+        }
+        let whitened_mean = compute_whitened_cqt_1x(&mean_cqt_1x);
+
+        // Step 2: Vocab-folded neural state masses (zero fixed Occam exponents)
+        let mut root_masses = [0.0_f64; NUM_ROOTS];
+        let mut folded = [[0.0_f64; NUM_QUALITIES]; NUM_ROOTS];
+        let mut maj7_overtone = [false; NUM_ROOTS];
+
+        for r in 0..NUM_ROOTS {
+            let base = r * NUM_QUALITIES;
+            let p_maj = mean_probs[base];
+            let p_min = mean_probs[base + 1];
+            let p_7 = mean_probs[base + 2];
+            let p_maj7 = mean_probs[base + 3];
+            let p_min7 = mean_probs[base + 4];
+            let p_hdim7 = mean_probs[base + 5];
+            let p_dim = mean_probs[base + 6];
+            let p_aug = mean_probs[base + 7];
+            let p_sus2 = mean_probs[base + 8];
+            let p_sus4 = mean_probs[base + 9];
+            let p_5 = mean_probs[base + 10];
+            maj7_overtone[r] = is_maj7_likely_third_overtone(&whitened_mean, r as u8);
+
+            match self.config.vocab_mode {
+                LiveVocabMode::Standard => {
+                    folded[r][0] = p_maj + p_aug + 0.35 * (p_sus2 + p_sus4);
+                    folded[r][1] = p_min + p_hdim7 + p_dim;
+                    folded[r][2] = p_7;
+                    folded[r][3] = p_maj7;
+                    folded[r][4] = p_min7;
+                    folded[r][10] = p_5;
+                }
+                LiveVocabMode::Pro | LiveVocabMode::Simple => {
+                    folded[r].copy_from_slice(&mean_probs[base..base + NUM_QUALITIES]);
+                }
+            }
+            root_masses[r] = (0..NUM_QUALITIES).map(|q| mean_probs[base + q]).sum();
+        }
+
+        let (mut r1, mut p_r1) = (0_usize, -1.0_f64);
+        let (mut r2, mut p_r2) = (1_usize, -1.0_f64);
+        for (r, &m) in root_masses.iter().enumerate() {
+            if m > p_r1 {
+                r2 = r1;
+                p_r2 = p_r1;
+                r1 = r;
+                p_r1 = m;
+            } else if m > p_r2 {
+                r2 = r;
+                p_r2 = m;
+            }
+        }
+
+        let mut raw_r = r1;
+        let mut raw_q = ChordQuality::Maj;
+        let mut raw_p = -1.0_f64;
+        for (r, row) in folded.iter().enumerate() {
+            for &q in &ChordQuality::ALL {
+                if !quality_allowed_in_vocab(q, self.config.vocab_mode) {
+                    continue;
+                }
+                let p = row[q as usize];
+                if p > raw_p {
+                    raw_p = p;
+                    raw_r = r;
+                    raw_q = q;
+                }
+            }
+        }
+
+        let mut best_q_r1 = ChordQuality::Maj;
+        let mut best_qw_r1 = -1.0_f64;
+        for &q in &ChordQuality::ALL {
+            if !quality_allowed_in_vocab(q, self.config.vocab_mode) {
+                continue;
+            }
+            let qw = folded[r1][q as usize];
+            if qw > best_qw_r1 {
+                best_qw_r1 = qw;
+                best_q_r1 = q;
+            }
+        }
+
+        let p_n = mean_probs[NO_CHORD_STATE];
+        let r1_consistency =
+            f32::from(self.root_win_counts[r1]) / f32::from(self.accum_hops.max(1));
+
+        // Step 3: Pitch-class-set equivalence classes (Pro: 112 classes; Standard: 72 singletons)
+        let mut classes = [PcsClass {
+            pcs_mask: 0,
+            card: 0,
+            members: [(0, ChordQuality::Maj); 3],
+            member_len: 0,
+            p_theta: 0.0,
+            ll: 0.0,
+            f_score: 0.0,
+            p_f: 0.0,
+        }; 112];
+        let mut n_classes = 0_usize;
+
+        for (r, row) in folded.iter().enumerate() {
+            for &q in &ChordQuality::ALL {
+                if !quality_allowed_in_vocab(q, self.config.vocab_mode) {
+                    continue;
+                }
+                let mask = pcs_mask_for(r, q);
+                let mut found = None;
+                for (idx, cl) in classes[..n_classes].iter().enumerate() {
+                    if cl.pcs_mask == mask {
+                        found = Some(idx);
+                        break;
+                    }
+                }
+                let idx = match found {
+                    Some(i) => i,
+                    None => {
+                        let i = n_classes;
+                        classes[i].pcs_mask = mask;
+                        classes[i].card = mask.count_ones() as usize;
+                        n_classes += 1;
+                        i
+                    }
+                };
+                let cl = &mut classes[idx];
+                if cl.member_len < 3 {
+                    cl.members[cl.member_len] = (r, q);
+                    cl.member_len += 1;
+                }
+                cl.p_theta += row[q as usize];
+            }
+        }
+
+        let alpha = f64::from(self.config.fusion_alpha);
+        let eps = f64::from(self.config.fusion_eps).clamp(1e-4, 0.5);
+        let temp = f64::from(self.config.fusion_temperature).max(1e-3);
+        let tau = f64::from(self.config.min_root_prob);
+        let chow_odds = chow_log_odds(self.config.min_root_prob);
+        let ext_thr = ext_presence_threshold(self.config.fusion_eps);
+
+        let ln_out = (eps / 12.0).ln();
+        let ot_pen_val = if self.config.vocab_mode == LiveVocabMode::Pro {
+            -0.60_f64
+        } else {
+            -0.70_f64
+        };
+
+        let mut max_ft = f64::NEG_INFINITY;
+        for cl in &mut classes[..n_classes] {
+            let mu_in = (1.0 - eps) / (cl.card as f64) + eps / 12.0;
+            let ln_in = mu_in.ln();
+            let mut ll = 0.0_f64;
+            for (pc, &c_val) in chroma_l1.iter().enumerate() {
+                let w_ln = if (cl.pcs_mask & (1_u16 << pc)) != 0 {
+                    ln_in
+                } else {
+                    ln_out
+                };
+                ll += f64::from(c_val) * w_ln;
+            }
+            cl.ll = ll;
+            let mut ot_pen = 0.0_f64;
+            if cl.member_len == 1 {
+                let (mr, mq) = cl.members[0];
+                if mq == ChordQuality::Maj7 && maj7_overtone[mr] {
+                    ot_pen = ot_pen_val;
+                }
+            }
+            cl.f_score = cl.p_theta.max(1e-12).ln() + alpha * ll + ot_pen;
+            max_ft = max_ft.max(cl.f_score / temp);
+        }
+
+        let chroma_sum: f64 = chroma_l1.iter().map(|&v| f64::from(v)).sum();
+        let ll_n = chroma_sum * (1.0_f64 / 12.0_f64).ln();
+        let f_n = p_n.max(1e-12).ln() + alpha * ll_n;
+        max_ft = max_ft.max(f_n / temp);
+
+        let mut z_sum = ((f_n / temp) - max_ft).exp();
+        for cl in &mut classes[..n_classes] {
+            let ex = ((cl.f_score / temp) - max_ft).exp();
+            cl.p_f = ex;
+            z_sum += ex;
+        }
+        let inv_z = 1.0 / z_sum.max(1e-30);
+        let p_f_n = ((f_n / temp) - max_ft).exp() * inv_z;
+        for cl in &mut classes[..n_classes] {
+            cl.p_f *= inv_z;
+        }
+
+        // Step 4: Neural argmax class S_nn + P1.4c N-Guard
+        let mut s_nn_idx = 0_usize;
+        let mut s_nn_p = -1.0_f64;
+        for (idx, cl) in classes[..n_classes].iter().enumerate() {
+            if cl.p_theta > s_nn_p {
+                s_nn_p = cl.p_theta;
+                s_nn_idx = idx;
+            }
+        }
+        let m_nn = classes[s_nn_idx].pcs_mask;
+
+        if p_n >= 0.35 || p_n >= s_nn_p {
+            let code = if peak_rms_db < self.config.quiet_peak_db {
+                "too_quiet"
+            } else {
+                "neural_uncertain"
+            };
+            let best_chord_post = (1.0 - p_f_n).clamp(0.0, 1.0) as f32;
+            self.eval_candidate = "N".to_string();
+            self.eval_p_root = p_r1 as f32;
+            self.eval_margin = (p_r1 - p_r2) as f32;
+            self.eval_consistency = r1_consistency;
+            self.eval_chroma_sim = 0.0;
+            self.eval_in_chord_energy = 0.0;
+            self.eval_peak_rms_db = peak_rms_db;
+            self.eval_fused_post = best_chord_post;
+            self.eval_llr_margin = 0.0;
+            self.clear_accumulators();
+            self.cycle_hops = 0;
+            self.cycle_restarts = 0;
+            self.rejected_count = self.rejected_count.saturating_add(1);
+            self.reject_seq = self.reject_seq.saturating_add(1);
+            self.reject_code = code.to_string();
+            self.verify_path = "none".to_string();
+            self.quality_path = "none".to_string();
+            self.last_reject_reason = format!(
+                "code={code} cand=N p_r1={p_r1:.3} margin={:.3} cons={r1_consistency:.2} pn={p_n:.3} rms={peak_rms_db:.1} fpost={best_chord_post:.3} llr=0.000 src=n_guard",
+                p_r1 - p_r2
+            );
+            self.lock_or_idle(gate_open);
+            return self.build_decision(TwoStageState::RejectedUncertain, false, 0.0, gate_open);
+        }
+
+        let passes_superset_presence = |cand_mask: u16| -> bool {
+            let is_strict_superset = cand_mask != m_nn && (m_nn & cand_mask) == m_nn;
+            if !is_strict_superset {
+                return true;
+            }
+            let added = cand_mask & !m_nn;
+            for (pc, &c_val) in chroma_l1.iter().enumerate() {
+                if (added & (1_u16 << pc)) != 0 && c_val < ext_thr {
+                    return false;
+                }
+            }
+            true
+        };
+
+        // Step 5: Candidate Source A (ACTR altered + 7th rescue, subject to P1.4b)
+        let mut source_a: Option<(usize, ActrRescueResult)> = None;
+        if let Some(res) = self.acoustic_quality_rescue(
+            &chroma_l1,
+            &whitened_mean,
+            &mean_probs,
+            &root_masses,
+            r1,
+            r2,
+            best_q_r1,
+            p_n,
+            r1_consistency,
+        ) {
+            let mask = pcs_mask_for(res.root, res.quality);
+            if let Some(idx) = classes[..n_classes].iter().position(|c| c.pcs_mask == mask) {
+                if passes_superset_presence(mask) {
+                    source_a = Some((idx, res));
+                }
+            }
+        }
+
+        // Step 6: Candidate Source B (Probabilistic Fusion + Hierarchical Back-off)
+        let (
+            cand_cls_idx,
+            mut cand_root,
+            mut cand_quality,
+            cand_quality_path,
+            reassign_stats,
+            fused_post,
+            direct_fusion,
+            src_label,
+        ) = if let Some((cls_idx, res)) = source_a {
+            (
+                cls_idx,
+                res.root,
+                res.quality,
+                res.path,
+                res.reassign_stats,
+                classes[cls_idx].p_f,
+                false,
+                "actr",
+            )
+        } else {
+            let mut best_sf_idx = s_nn_idx;
+            let mut best_sf_p = -1.0_f64;
+            for (idx, cl) in classes[..n_classes].iter().enumerate() {
+                // P1.4a Third-Protection: `X5` subset of `S_nn` allowed iff neural log-odds <= Chow log-odds
+                let is_x5_subset =
+                    cl.card == 2 && cl.pcs_mask != m_nn && (cl.pcs_mask & m_nn) == cl.pcs_mask;
+                if is_x5_subset && (s_nn_p.max(1e-12).ln() - cl.p_theta.max(1e-12).ln()) > chow_odds
+                {
+                    continue;
+                }
+                // P1.4b Superset Presence
+                if !passes_superset_presence(cl.pcs_mask) {
+                    continue;
+                }
+                if cl.p_f > best_sf_p {
+                    best_sf_p = cl.p_f;
+                    best_sf_idx = idx;
+                }
+            }
+
+            let (chosen_idx, chosen_post, is_direct, src_lbl) = if best_sf_p >= tau {
+                (best_sf_idx, best_sf_p, true, "fusion")
+            } else {
+                // Hierarchical Back-off: largest-cardinality S' subset of S_f (|S'| >= 3) with M(S') >= tau
+                let m_sf = classes[best_sf_idx].pcs_mask;
+                let mut best_bo: Option<(usize, usize, f64)> = None;
+                for (j, cl_j) in classes[..n_classes].iter().enumerate() {
+                    if cl_j.card < 3 || (cl_j.pcs_mask & m_sf) != cl_j.pcs_mask {
+                        continue;
+                    }
+                    if !passes_superset_presence(cl_j.pcs_mask) {
+                        continue;
+                    }
+                    let mut mass = 0.0_f64;
+                    for cl_u in &classes[..n_classes] {
+                        if (cl_j.pcs_mask & cl_u.pcs_mask) == cl_j.pcs_mask {
+                            mass += cl_u.p_f;
+                        }
+                    }
+                    if mass >= tau {
+                        let better = best_bo.is_none_or(|(_, bc, bm)| {
+                            cl_j.card > bc || (cl_j.card == bc && mass > bm + 1e-12)
+                        });
+                        if better {
+                            best_bo = Some((j, cl_j.card, mass));
+                        }
+                    }
+                }
+
+                if let Some((bo_idx, _, bo_mass)) = best_bo {
+                    (bo_idx, bo_mass, false, "backoff")
+                } else {
+                    // Reject immediately: fused posterior and hierarchical back-off both < tau
+                    let cl = &classes[best_sf_idx];
+                    let (mut br, mut bq) = cl.members[0];
+                    let mut bs = f64::NEG_INFINITY;
+                    for &(mr, mq) in &cl.members[..cl.member_len] {
+                        let sc =
+                            folded[mr][mq as usize].max(1e-12).ln() + mean_bass[mr].max(1e-12).ln();
+                        if sc > bs {
+                            bs = sc;
+                            br = mr;
+                            bq = mq;
+                        }
+                    }
+                    let cand_sym =
+                        ChordLabel::from_state(br * NUM_QUALITIES + bq as usize, Some(br as u8))
+                            .to_symbol();
+                    let code = if peak_rms_db < self.config.quiet_peak_db {
+                        "too_quiet"
+                    } else {
+                        "neural_uncertain"
+                    };
+                    let cand_sim =
+                        cosine_sim_12(&chroma_l1, &build_chord_template_l2(br as u8, bq));
+                    let ice: f32 = bq
+                        .intervals()
+                        .iter()
+                        .map(|&iv| chroma_l1[(br + usize::from(iv)) % NUM_ROOTS])
+                        .sum::<f32>()
+                        .clamp(0.0, 1.0);
+                    self.eval_candidate = cand_sym.clone();
+                    self.eval_p_root = p_r1 as f32;
+                    self.eval_margin = (p_r1 - p_r2) as f32;
+                    self.eval_consistency = r1_consistency;
+                    self.eval_chroma_sim = cand_sim;
+                    self.eval_in_chord_energy = ice;
+                    self.eval_peak_rms_db = peak_rms_db;
+                    self.eval_fused_post = best_sf_p.max(0.0) as f32;
+                    self.eval_llr_margin = 0.0;
+                    self.clear_accumulators();
+                    self.cycle_hops = 0;
+                    self.cycle_restarts = 0;
+                    self.rejected_count = self.rejected_count.saturating_add(1);
+                    self.reject_seq = self.reject_seq.saturating_add(1);
+                    self.reject_code = code.to_string();
+                    self.verify_path = "none".to_string();
+                    self.quality_path = "none".to_string();
+                    self.last_reject_reason = format!(
+                            "code={code} cand={cand_sym} p_r1={p_r1:.3} margin={:.3} cons={r1_consistency:.2} pn={p_n:.3} ice={ice:.3} rms={peak_rms_db:.1} fpost={best_sf_p:.3} llr=0.000 src=fusion_low_post",
+                            p_r1 - p_r2
+                        );
+                    self.lock_or_idle(gate_open);
+                    return self.build_decision(
+                        TwoStageState::RejectedUncertain,
+                        false,
+                        0.0,
+                        gate_open,
+                    );
+                }
+            };
+
+            // Step 7: Root disambiguation inside equivalence class using bass head
+            let cl = &classes[chosen_idx];
+            let (mut br, mut bq) = cl.members[0];
+            let mut bs = f64::NEG_INFINITY;
+            for &(mr, mq) in &cl.members[..cl.member_len] {
+                let sc = folded[mr][mq as usize].max(1e-12).ln() + mean_bass[mr].max(1e-12).ln();
+                if sc > bs {
+                    bs = sc;
+                    br = mr;
+                    bq = mq;
+                }
+            }
+
+            // Step 9 quality_path classification for Source B
+            let raw_mask = pcs_mask_for(raw_r, raw_q);
+            let cand_mask = cl.pcs_mask;
+            let qpath = if br == raw_r && bq == raw_q && raw_p >= tau {
+                "neural"
+            } else if br != raw_r {
+                "root_reassign"
+            } else if cand_mask != raw_mask && (cand_mask & raw_mask) == cand_mask {
+                "triad_fallback"
+            } else {
+                "acoustic_rescue"
+            };
+
+            (
+                chosen_idx,
+                br,
+                bq,
+                qpath,
+                None,
+                chosen_post,
+                is_direct,
+                src_lbl,
+            )
+        };
+
+        // RFC-0013 P1.1: Inside a pitch-class-set equivalence class (`aug` orbits, `sus2`/`sus4` pairs),
+        // chroma likelihood is identical across every member. Under the root-position assumption,
+        // `lowest_prominent_pitch_class` provides direct acoustic bass evidence; `P_bass` (`ln folded
+        // + ln mean_bass`, or ACTR's root) serves as fallback when the lowest prominent pitch is not a member root.
+        if classes[cand_cls_idx].member_len > 1 {
+            if let Some(lp) = lowest_prominent_pitch_class(&whitened_mean) {
+                let lp_idx = usize::from(lp);
+                for &(mr, mq) in &classes[cand_cls_idx].members[..classes[cand_cls_idx].member_len]
+                {
+                    if mr == lp_idx {
+                        cand_root = mr;
+                        cand_quality = mq;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let cand_state = cand_root * NUM_QUALITIES + cand_quality as usize;
+
+        // Slash bass selection (identical to existing; disabled when !slash_enabled)
+        let cand_bass = if !self.config.slash_enabled {
+            Some(cand_root as u8)
+        } else {
+            let intervals = cand_quality.intervals();
+            let root_score = mean_bass[cand_root]
+                .ln()
+                .max(mean_bass[NUM_ROOTS].ln() - 0.30);
+            let mut best_b = cand_root;
+            let mut best_score = root_score;
+            for (b, &bp) in mean_bass[..NUM_ROOTS].iter().enumerate() {
+                if b == cand_root {
+                    continue;
+                }
+                let rel = ((b + NUM_ROOTS - cand_root) % NUM_ROOTS) as u8;
+                let prior = if intervals.contains(&rel) {
+                    self.config.slash_chord_tone_prior
+                } else {
+                    self.config.slash_non_chord_prior
+                };
+                let sc = bp.ln() + prior;
+                if sc > best_score + self.config.min_slash_margin
+                    && verify_octave_order_slash_bass(&whitened_mean, cand_root as u8, b as u8)
+                {
+                    best_score = sc;
+                    best_b = b;
+                }
+            }
+            Some(best_b as u8)
+        };
+
+        // Step 8: Final Gates — Class-Root Consistency/Family + P1.2 LLR Veto + ICE
+        let cand_cl = &classes[cand_cls_idx];
+        let mut class_roots_mask = 0_u16;
+        for &(mr, _) in &cand_cl.members[..cand_cl.member_len] {
+            class_roots_mask |= 1_u16 << mr;
+        }
+        let mut fam = 0.0_f64;
+        let mut max_outside = 0.0_f64;
+        let mut class_wins = 0_u32;
+        for (r, &m) in root_masses.iter().enumerate() {
+            if (class_roots_mask & (1_u16 << r)) != 0 {
+                fam += m;
+                class_wins += u32::from(self.root_win_counts[r]);
+            } else if m > max_outside {
+                max_outside = m;
+            }
+        }
+        let class_cons = class_wins as f32 / f32::from(self.accum_hops.max(1));
+
+        let (eff_p_root, eff_margin, eff_cons, neural_ok) = if let Some((ts, tm)) = reassign_stats {
+            (ts, tm, class_cons.max(r1_consistency), true)
+        } else if direct_fusion {
+            (
+                fam,
+                fam - max_outside,
+                class_cons,
+                fused_post >= tau && class_cons >= self.config.min_frame_consistency,
+            )
+        } else {
+            let ok = (fam as f32) >= self.config.min_root_prob
+                && ((fam - max_outside) as f32) >= self.config.min_root_margin
+                && class_cons >= self.config.min_frame_consistency;
+            (fam, fam - max_outside, class_cons, ok)
+        };
+
+        // P1.2 LLR Veto against non-subset, non-superset competitors across all roots
+        let m_cand = cand_cl.pcs_mask;
+        let mut max_comp_ll = f64::NEG_INFINITY;
+        for cl_u in &classes[..n_classes] {
+            let m_u = cl_u.pcs_mask;
+            let is_sub = (m_u & m_cand) == m_u;
+            let is_sup = (m_cand & m_u) == m_cand;
+            if !is_sub && !is_sup && cl_u.ll > max_comp_ll {
+                max_comp_ll = cl_u.ll;
+            }
+        }
+        let llr_margin = if max_comp_ll.is_finite() {
+            cand_cl.ll - max_comp_ll
+        } else {
+            0.0
+        };
+        let llr_thr = if alpha > 1e-6 {
+            -chow_odds / alpha
+        } else {
+            f64::NEG_INFINITY
+        };
+        let llr_ok = llr_margin >= llr_thr;
+
+        let in_chord_energy_ratio: f32 = cand_quality
+            .intervals()
+            .iter()
+            .map(|&iv| chroma_l1[(cand_root + usize::from(iv)) % NUM_ROOTS])
+            .sum::<f32>()
+            .clamp(0.0, 1.0);
+        let ice_ok = in_chord_energy_ratio >= self.config.min_in_chord_energy;
+        let acoustic_ok = llr_ok && ice_ok;
+
+        let cand_sim = cosine_sim_12(
+            &chroma_l1,
+            &build_chord_template_l2(cand_root as u8, cand_quality),
+        );
+        let cand_sym = ChordLabel::from_state(cand_state, cand_bass).to_symbol();
+
+        self.eval_candidate = cand_sym.clone();
+        self.eval_p_root = eff_p_root as f32;
+        self.eval_margin = eff_margin as f32;
+        self.eval_consistency = eff_cons;
+        self.eval_chroma_sim = cand_sim;
+        self.eval_in_chord_energy = in_chord_energy_ratio;
+        self.eval_peak_rms_db = peak_rms_db;
+        self.eval_fused_post = fused_post.clamp(0.0, 1.0) as f32;
+        self.eval_llr_margin = llr_margin as f32;
+
+        self.clear_accumulators();
+        self.cycle_hops = 0;
+        self.cycle_restarts = 0;
+
+        if neural_ok && acoustic_ok {
+            self.latched_state = cand_state;
+            self.latched_bass = cand_bass;
+            self.latched_symbol = cand_sym;
+            self.latched_family = quality_family(cand_quality);
+            self.verified_confidence = if src_label == "actr" {
+                (eff_p_root as f32).clamp(0.0, 1.0)
+            } else {
+                (fused_post as f32).clamp(0.0, 1.0)
+            };
+            self.chroma_agreement = cand_sim;
+            self.in_chord_energy_ratio = in_chord_energy_ratio;
+            self.verified_count = self.verified_count.saturating_add(1);
+            self.reject_code = "none".to_string();
+            self.last_reject_reason = "none".to_string();
+            self.verify_path = "main".to_string();
+            self.quality_path = cand_quality_path.to_string();
+            if gate_open {
+                self.tail_peak_db = peak_rms_db;
+                self.tail_min_db = peak_rms_db;
+                self.tail_rebounded = false;
+                self.phase = VerifierPhase::Locked {
+                    verified_root: cand_root as u8,
+                    diff_root_streak: 0,
+                    diff_root_id: (cand_root as u8) * 3 + self.latched_family,
+                    cooldown_hops: 3,
+                };
+            } else {
+                self.phase = VerifierPhase::Idle;
+            }
+            self.build_decision(TwoStageState::Verified, true, 1.0, gate_open)
+        } else {
+            let code = if peak_rms_db < self.config.quiet_peak_db {
+                "too_quiet"
+            } else if neural_ok && !acoustic_ok {
+                "chroma_mismatch"
+            } else {
+                "neural_uncertain"
+            };
+            self.rejected_count = self.rejected_count.saturating_add(1);
+            self.reject_seq = self.reject_seq.saturating_add(1);
+            self.reject_code = code.to_string();
+            self.verify_path = "none".to_string();
+            self.quality_path = "none".to_string();
+            self.last_reject_reason = format!(
+                "code={code} cand={cand_sym} p_r1={eff_p_root:.3} margin={eff_margin:.3} cons={eff_cons:.2} pn={p_n:.3} n_ok={neural_ok} llr_ok={llr_ok} ice={in_chord_energy_ratio:.3} rms={peak_rms_db:.1} qpath={cand_quality_path} fpost={fused_post:.3} llr={llr_margin:.3} src={src_label}"
+            );
+            self.lock_or_idle(gate_open);
+            self.build_decision(TwoStageState::RejectedUncertain, false, 0.0, gate_open)
+        }
+    }
+
     fn verify_accumulated_window(&mut self, gate_open: bool) -> TwoStageDecision {
         if self.weight_sum <= 1e-12 || self.accum_hops == 0 {
             self.clear_accumulators();
@@ -1023,8 +1735,14 @@ impl TwoStageChordVerifier {
             self.cycle_restarts = 0;
             self.verify_path = "none".to_string();
             self.quality_path = "none".to_string();
+            self.eval_fused_post = 0.0;
+            self.eval_llr_margin = 0.0;
             self.lock_or_idle(gate_open);
             return self.build_decision(TwoStageState::Idle, false, 0.0, gate_open);
+        }
+
+        if self.config.vocab_mode != LiveVocabMode::Simple {
+            return self.verify_fused(gate_open);
         }
 
         let peak_rms_db = self.peak_rms_db;
@@ -1310,6 +2028,8 @@ impl TwoStageChordVerifier {
         self.eval_chroma_sim = cand_sim;
         self.eval_in_chord_energy = in_chord_energy_ratio;
         self.eval_peak_rms_db = peak_rms_db;
+        self.eval_fused_post = 0.0;
+        self.eval_llr_margin = 0.0;
 
         self.clear_accumulators();
         self.cycle_hops = 0;
@@ -1332,16 +2052,19 @@ impl TwoStageChordVerifier {
                 "main".to_string()
             };
             self.quality_path = cand_quality_path.to_string();
-            self.phase = if gate_open {
-                VerifierPhase::Locked {
+            if gate_open {
+                self.tail_peak_db = peak_rms_db;
+                self.tail_min_db = peak_rms_db;
+                self.tail_rebounded = false;
+                self.phase = VerifierPhase::Locked {
                     verified_root: cand_root as u8,
                     diff_root_streak: 0,
                     diff_root_id: (cand_root as u8) * 3 + self.latched_family,
                     cooldown_hops: 3,
-                }
+                };
             } else {
-                VerifierPhase::Idle
-            };
+                self.phase = VerifierPhase::Idle;
+            }
             self.build_decision(TwoStageState::Verified, true, 1.0, gate_open)
         } else {
             let code = if peak_rms_db < self.config.quiet_peak_db {
@@ -1486,6 +2209,8 @@ impl TwoStageChordVerifier {
         harmonicity: f32,
         positive_flux: f32,
     ) -> TwoStageDecision {
+        let prev1_rms = self.prev_rms_db;
+        let prev2_rms = self.prev2_rms_db;
         let (strum_jump, soft_rise) = self.update_onset_history(gate_open, rms_db, positive_flux);
 
         if !gate_open {
@@ -1583,6 +2308,26 @@ impl TwoStageChordVerifier {
                 cooldown_hops,
             } => {
                 let next_cd = cooldown_hops.saturating_sub(1);
+                // Anti-phantom decay-tail guard (`RFC-0013`): applies strictly to the uninterrupted
+                // decay of the chord that was just locked. Any post-lock energy or spectral-flux
+                // rebound (a fresh pluck, even softer than the prior peak) sets `tail_rebounded`
+                // until the next lock, so the new chord's settling from its pick transient into its
+                // sustain body never blocks a legato divergence re-arm.
+                if self.tail_peak_db <= -95.0 {
+                    self.tail_peak_db = rms_db;
+                    self.tail_min_db = rms_db;
+                }
+                let rebound = rms_db > self.tail_min_db + TAIL_REBOUND_DB
+                    || positive_flux >= 0.5 * self.config.onset_flux_threshold;
+                if rebound {
+                    self.tail_rebounded = true;
+                } else {
+                    self.tail_min_db = self.tail_min_db.min(rms_db);
+                }
+                let monotonic_drop = rms_db < prev1_rms - 0.05 && prev1_rms < prev2_rms - 0.05;
+                let decay_tail = !self.tail_rebounded
+                    && (rms_db <= self.tail_peak_db - TAIL_DROP_DB || monotonic_drop);
+
                 let (hop_r, hop_r_mass, hop_family) = dominant_root_and_family(probs133);
                 let trigger_soft_onset = cooldown_hops == 0
                     && !strum_jump
@@ -1615,7 +2360,8 @@ impl TwoStageChordVerifier {
                     && hop_family != self.latched_family
                     && hop_family != 2
                     && self.latched_family != 2;
-                let qualifies = p_n < 0.35
+                let qualifies = !decay_tail
+                    && p_n < 0.35
                     && hop_r_mass >= self.config.rearm_min_root_mass
                     && ((hop_r as u8) != verified_root || same_root_diff_family);
 
@@ -3382,5 +4128,739 @@ mod tests {
             &frames,
         );
         assert_eq!(on_dec.latched_symbol, "D/F#");
+    }
+
+    #[test]
+    fn test_06k_ext_presence_and_chow_log_odds_math() {
+        let ex = ext_presence_threshold(0.05);
+        assert!(
+            (ex - 0.0652336).abs() < 1e-4,
+            "ext_presence_threshold(0.05) must equal 0.06523 (got {ex})"
+        );
+        let co = chow_log_odds(0.72);
+        assert!(
+            (co - 0.9444616).abs() < 1e-4,
+            "chow_log_odds(0.72) must equal 0.94446 (got {co})"
+        );
+    }
+
+    #[test]
+    fn test_06k_aug_triple_split_verifies_via_fusion() {
+        let caug_frames = synth_voicing_cqt_frames(
+            &[(48.0, 1.0), (52.0, 0.95), (56.0, 0.95), (60.0, 0.9)],
+            false,
+        );
+        // Per-hop oscillating winners near the theoretical 1/3 symmetric ceiling (`C / E / G#`)
+        let p_c = make_probs_mix(&[
+            (encode_chord_state(0, ChordQuality::Aug), 0.36),
+            (encode_chord_state(4, ChordQuality::Aug), 0.32),
+            (encode_chord_state(8, ChordQuality::Aug), 0.30),
+        ]);
+        let p_e = make_probs_mix(&[
+            (encode_chord_state(4, ChordQuality::Aug), 0.36),
+            (encode_chord_state(8, ChordQuality::Aug), 0.32),
+            (encode_chord_state(0, ChordQuality::Aug), 0.30),
+        ]);
+        let p_gs = make_probs_mix(&[
+            (encode_chord_state(8, ChordQuality::Aug), 0.36),
+            (encode_chord_state(0, ChordQuality::Aug), 0.32),
+            (encode_chord_state(4, ChordQuality::Aug), 0.30),
+        ]);
+        let cycle = [&p_c, &p_e, &p_gs];
+
+        let mut v_c = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        let bass_c = make_bass_probs(0, 0.85, 0);
+        let mut last_c = None;
+        for (h, fr) in caug_frames.iter().take(9).enumerate() {
+            last_c = Some(v_c.step(cycle[h % 3], &bass_c, fr, true, -20.0, 1.75, 0.1));
+        }
+        let dc = last_c.unwrap();
+        assert_eq!(
+            dc.stage_state,
+            TwoStageState::Verified,
+            "reject={}",
+            dc.last_reject_reason
+        );
+        assert_eq!(dc.latched_symbol, "Caug");
+        assert!(
+            dc.eval_fused_post >= 0.72,
+            "eval_fused_post={}",
+            dc.eval_fused_post
+        );
+
+        // Same pitch-class set with E bass resolves to Eaug
+        let eaug_frames = synth_voicing_cqt_frames(
+            &[(52.0, 1.0), (56.0, 0.95), (60.0, 0.95), (64.0, 0.9)],
+            false,
+        );
+        let mut v_e = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        let bass_e = make_bass_probs(4, 0.85, 4);
+        let mut last_e = None;
+        for (h, fr) in eaug_frames.iter().take(9).enumerate() {
+            last_e = Some(v_e.step(cycle[h % 3], &bass_e, fr, true, -20.0, 1.75, 0.1));
+        }
+        let de = last_e.unwrap();
+        assert_eq!(
+            de.stage_state,
+            TwoStageState::Verified,
+            "reject={}",
+            de.last_reject_reason
+        );
+        assert_eq!(de.latched_symbol, "Eaug");
+    }
+
+    #[test]
+    fn test_06k_sus2_sus4_equivalence_resolves_by_bass() {
+        // {C, D, G}: Csus2 (x30033) vs Gsus4 (355533) under split neural posteriors (< 0.72 each)
+        let csus2_frames = synth_voicing_cqt_frames(
+            &[
+                (48.0, 1.0),
+                (50.0, 0.9),
+                (55.0, 0.95),
+                (62.0, 0.9),
+                (67.0, 0.85),
+            ],
+            false,
+        );
+        let split_probs = make_probs_mix(&[
+            (encode_chord_state(0, ChordQuality::Sus2), 0.48),
+            (encode_chord_state(7, ChordQuality::Sus4), 0.42),
+        ]);
+        let d_csus2 = run_verifier_on_frames(
+            LiveVocabMode::Pro,
+            false,
+            &split_probs,
+            &make_bass_probs(0, 0.88, 0),
+            &csus2_frames,
+        );
+        assert_eq!(
+            d_csus2.latched_symbol, "Csus2",
+            "reject={}",
+            d_csus2.last_reject_reason
+        );
+        assert!(d_csus2.eval_fused_post >= 0.72);
+
+        let gsus4_frames = synth_voicing_cqt_frames(
+            &[
+                (43.0, 1.0),
+                (50.0, 0.95),
+                (55.0, 0.95),
+                (60.0, 0.95),
+                (67.0, 0.85),
+            ],
+            false,
+        );
+        let d_gsus4 = run_verifier_on_frames(
+            LiveVocabMode::Pro,
+            false,
+            &split_probs,
+            &make_bass_probs(7, 0.88, 7),
+            &gsus4_frames,
+        );
+        assert_eq!(
+            d_gsus4.latched_symbol, "Gsus4",
+            "reject={}",
+            d_gsus4.last_reject_reason
+        );
+        assert!(d_gsus4.eval_fused_post >= 0.72);
+    }
+
+    #[test]
+    fn test_06k_five_of_twelve_x5_voicings_pass_fusion() {
+        // The exact 5/12 RFC-0012 calibration voicings where `X5` beat the true chord under cosine
+        type Case<'a> = (&'a str, usize, ChordQuality, &'a [(f64, f64)]);
+        let cases: &[Case<'_>] = &[
+            (
+                "Am7",
+                9,
+                ChordQuality::Min7,
+                &[
+                    (45.0, 1.0),
+                    (52.0, 0.95),
+                    (55.0, 0.95),
+                    (60.0, 0.9),
+                    (64.0, 0.85),
+                ],
+            ),
+            (
+                "Dsus4",
+                2,
+                ChordQuality::Sus4,
+                &[(50.0, 1.0), (57.0, 0.95), (62.0, 0.9), (67.0, 0.95)],
+            ),
+            (
+                "Asus2",
+                9,
+                ChordQuality::Sus2,
+                &[
+                    (45.0, 1.0),
+                    (52.0, 0.95),
+                    (57.0, 0.9),
+                    (59.0, 0.95),
+                    (64.0, 0.85),
+                ],
+            ),
+            (
+                "Am",
+                9,
+                ChordQuality::Min,
+                &[
+                    (45.0, 1.0),
+                    (52.0, 0.95),
+                    (57.0, 0.9),
+                    (60.0, 0.9),
+                    (64.0, 0.85),
+                ],
+            ),
+            (
+                "Dm",
+                2,
+                ChordQuality::Min,
+                &[
+                    (45.0, 0.2),
+                    (50.0, 1.0),
+                    (57.0, 0.95),
+                    (62.0, 0.9),
+                    (65.0, 0.9),
+                ],
+            ),
+        ];
+        for &(sym, root, qual, notes) in cases {
+            let frames = synth_voicing_cqt_frames(notes, false);
+            let mut mean_c = [0.0_f32; NUM_ROOTS];
+            for fr in &frames[2..9] {
+                let c = extract_cqt_chroma_12(fr);
+                for i in 0..NUM_ROOTS {
+                    mean_c[i] += c[i] / 7.0;
+                }
+            }
+            let c1 = normalize_l1_12(&mean_c);
+            let sim_true = cosine_sim_12(&c1, &build_chord_template_l2(root as u8, qual));
+            let sim_x5 = cosine_sim_12(
+                &c1,
+                &build_chord_template_l2(root as u8, ChordQuality::Power5),
+            );
+            assert!(
+                sim_x5 > sim_true,
+                "{sym}: expected X5 cosine ({sim_x5:.3}) > true ({sim_true:.3})"
+            );
+
+            let probs = make_probs_for_chord(root as u8, qual, 0.86, (root as u8 + 5) % 12, 0.04);
+            let bass = make_bass_probs(root as u8, 0.90, root as u8);
+            let dec = run_verifier_on_frames(LiveVocabMode::Pro, false, &probs, &bass, &frames);
+            assert_eq!(
+                dec.stage_state,
+                TwoStageState::Verified,
+                "{sym} rejected: {}",
+                dec.last_reject_reason
+            );
+            assert_eq!(dec.latched_symbol, sym);
+        }
+    }
+
+    #[test]
+    fn test_06k_seventh_and_dim_preserved_when_extension_chroma_weak() {
+        // Previously destroyed by one-directional ACTR triad_fallback (`ACTR_T_ABSENT = 0.030`):
+        // neural predicts true 7th/dim (`0.84`), acoustic 7th/dim5th is weak (`~0.015..0.025`).
+        type WeakExtCase<'a> = (&'a str, usize, ChordQuality, &'a [(u8, usize, f32)]);
+        let cases: &[WeakExtCase<'_>] = &[
+            (
+                "Em7",
+                4,
+                ChordQuality::Min7,
+                &[
+                    (4, 0, 2.0),
+                    (11, 0, 1.8),
+                    (4, 1, 1.9),
+                    (7, 1, 1.5),
+                    (2, 1, 0.35),
+                ],
+            ),
+            (
+                "A7",
+                9,
+                ChordQuality::Dom7,
+                &[
+                    (9, 0, 2.0),
+                    (4, 1, 1.8),
+                    (9, 1, 1.7),
+                    (1, 2, 1.5),
+                    (7, 1, 0.35),
+                ],
+            ),
+            (
+                "Am7",
+                9,
+                ChordQuality::Min7,
+                &[
+                    (9, 0, 2.0),
+                    (4, 1, 1.8),
+                    (9, 1, 1.7),
+                    (0, 2, 1.5),
+                    (7, 1, 0.35),
+                ],
+            ),
+            (
+                "Ddim",
+                2,
+                ChordQuality::Dim,
+                &[(2, 1, 2.0), (5, 1, 1.6), (8, 1, 0.42), (2, 2, 1.6)],
+            ),
+        ];
+
+        for &(sym, root, qual, notes) in cases {
+            let cqt = make_cqt_from_notes(notes);
+            let frames = [cqt; 9];
+            let probs = make_probs_mix(&[
+                (encode_chord_state(root as u8, qual), 0.84),
+                (
+                    encode_chord_state(
+                        root as u8,
+                        if matches!(qual, ChordQuality::Dom7) {
+                            ChordQuality::Maj
+                        } else {
+                            ChordQuality::Min
+                        },
+                    ),
+                    0.06,
+                ),
+            ]);
+            let bass = make_bass_probs(root as u8, 0.90, root as u8);
+            let dec = run_verifier_on_frames(LiveVocabMode::Pro, false, &probs, &bass, &frames);
+            assert_eq!(
+                dec.stage_state,
+                TwoStageState::Verified,
+                "{sym} rejected: {}",
+                dec.last_reject_reason
+            );
+            assert_eq!(
+                dec.latched_symbol, sym,
+                "{sym} collapsed to {}",
+                dec.latched_symbol
+            );
+        }
+    }
+
+    #[test]
+    fn test_06k_triad_bleed_m15_to_m6_db_never_hijacked_up_to_m9_db() {
+        // Pure C triad + open B3 (59) bleed & Am triad + open G3 (55) bleed across -15..-6 dB
+        let bleed_levels = [-15.0_f64, -12.0, -9.0, -6.0];
+        for &db in &bleed_levels {
+            let bleed_amp = 10.0_f64.powf(db / 20.0);
+            let c_frames = synth_voicing_cqt_frames(
+                &[
+                    (48.0, 1.0),
+                    (52.0, 0.95),
+                    (55.0, 0.90),
+                    (60.0, 0.90),
+                    (64.0, 0.85),
+                    (59.0, bleed_amp),
+                ],
+                false,
+            );
+            let c_probs = make_probs_mix(&[
+                (encode_chord_state(0, ChordQuality::Maj), 0.78),
+                (encode_chord_state(0, ChordQuality::Maj7), 0.12),
+            ]);
+            let dc = run_verifier_on_frames(
+                LiveVocabMode::Pro,
+                false,
+                &c_probs,
+                &make_bass_probs(0, 0.90, 0),
+                &c_frames,
+            );
+            if db <= -9.0 {
+                assert_eq!(
+                    dc.latched_symbol, "C",
+                    "C + B3@{db}dB must stay pure C (got {}, reject={})",
+                    dc.latched_symbol, dc.last_reject_reason
+                );
+            } else {
+                assert_ne!(
+                    dc.latched_symbol, "C5",
+                    "C + B3@-6dB must never collapse to C5"
+                );
+            }
+
+            let am_frames = synth_voicing_cqt_frames(
+                &[
+                    (45.0, 1.0),
+                    (52.0, 0.95),
+                    (57.0, 0.90),
+                    (60.0, 0.90),
+                    (64.0, 0.85),
+                    (55.0, bleed_amp),
+                ],
+                false,
+            );
+            let am_probs = make_probs_mix(&[
+                (encode_chord_state(9, ChordQuality::Min), 0.78),
+                (encode_chord_state(9, ChordQuality::Min7), 0.12),
+            ]);
+            let dam = run_verifier_on_frames(
+                LiveVocabMode::Pro,
+                false,
+                &am_probs,
+                &make_bass_probs(9, 0.90, 9),
+                &am_frames,
+            );
+            if db <= -9.0 {
+                assert_eq!(
+                    dam.latched_symbol, "Am",
+                    "Am + G3@{db}dB must stay pure Am (got {}, reject={})",
+                    dam.latched_symbol, dam.last_reject_reason
+                );
+            } else {
+                assert_ne!(
+                    dam.latched_symbol, "A5",
+                    "Am + G3@-6dB must never collapse to A5"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_06k_noise_n_guard_blocks_chroma_hijack_and_setter_works() {
+        let c_frames = synth_voicing_cqt_frames(
+            &[
+                (48.0, 1.0),
+                (52.0, 0.95),
+                (55.0, 0.90),
+                (60.0, 0.90),
+                (64.0, 0.85),
+            ],
+            false,
+        );
+        // Neural says N (0.48), even though CQT chroma is a textbook C major chord
+        let mut noise_probs = [1e-4_f32; NUM_CHORD_STATES];
+        noise_probs[encode_chord_state(0, ChordQuality::Maj)] = 0.22;
+        noise_probs[encode_chord_state(7, ChordQuality::Maj)] = 0.10;
+        noise_probs[NO_CHORD_STATE] = 0.65;
+        let sum: f32 = noise_probs.iter().sum();
+        for v in &mut noise_probs {
+            *v /= sum;
+        }
+        let bass_c = make_bass_probs(0, 0.80, 0);
+
+        for vocab in [LiveVocabMode::Standard, LiveVocabMode::Pro] {
+            let dec = run_verifier_on_frames(vocab, false, &noise_probs, &bass_c, &c_frames);
+            assert_eq!(dec.stage_state, TwoStageState::RejectedUncertain);
+            assert_eq!(dec.reject_code, "neural_uncertain");
+            assert_eq!(dec.latched_symbol, "N");
+            assert_eq!(dec.verified_count, 0);
+            assert!(dec.last_reject_reason.contains("src=n_guard"));
+        }
+
+        // Verify set_fusion_params updates config and Simple keeps eval_fused_post == 0.0
+        let mut v = TwoStageChordVerifier::default();
+        v.set_fusion_params(3.5, 0.06, 1.25);
+        assert!((v.config().fusion_alpha - 3.5).abs() < 1e-6);
+        assert!((v.config().fusion_eps - 0.06).abs() < 1e-6);
+        assert!((v.config().fusion_temperature - 1.25).abs() < 1e-6);
+
+        let c_probs = make_probs_for_chord(0, ChordQuality::Maj, 0.89, 7, 0.03);
+        let mut last = None;
+        for fr in c_frames.iter().take(9) {
+            last = Some(v.step(&c_probs, &bass_c, fr, true, -20.0, 1.75, 0.1));
+        }
+        let d_simple = last.unwrap();
+        assert_eq!(d_simple.latched_symbol, "C");
+        assert_eq!(d_simple.eval_fused_post, 0.0);
+        assert_eq!(d_simple.eval_llr_margin, 0.0);
+    }
+
+    #[test]
+    fn test_06k_csus4_vs_fsus2_resolved_by_lowest_prominent_bass() {
+        let split_probs = make_probs_mix(&[
+            (encode_chord_state(5, ChordQuality::Sus2), 0.50),
+            (encode_chord_state(0, ChordQuality::Sus4), 0.40),
+        ]);
+        let bass_favors_f = make_bass_probs(5, 0.55, 0);
+
+        let csus4_frames = synth_voicing_cqt_frames(
+            &[
+                (48.0, 1.0),
+                (53.0, 0.95),
+                (55.0, 0.90),
+                (60.0, 0.90),
+                (65.0, 0.85),
+            ],
+            false,
+        );
+        let d_csus4 = run_verifier_on_frames(
+            LiveVocabMode::Pro,
+            false,
+            &split_probs,
+            &bass_favors_f,
+            &csus4_frames,
+        );
+        assert_eq!(
+            d_csus4.stage_state,
+            TwoStageState::Verified,
+            "Csus4 failed: {}",
+            d_csus4.last_reject_reason
+        );
+        assert_eq!(
+            d_csus4.latched_symbol, "Csus4",
+            "Csus4 x33011 must resolve to Csus4 via lowest prominent bass C3 (reject={})",
+            d_csus4.last_reject_reason
+        );
+
+        let fsus2_frames = synth_voicing_cqt_frames(
+            &[
+                (41.0, 1.0),
+                (48.0, 0.95),
+                (53.0, 0.90),
+                (55.0, 0.90),
+                (60.0, 0.85),
+            ],
+            false,
+        );
+        let d_fsus2 = run_verifier_on_frames(
+            LiveVocabMode::Pro,
+            false,
+            &split_probs,
+            &bass_favors_f,
+            &fsus2_frames,
+        );
+        assert_eq!(
+            d_fsus2.stage_state,
+            TwoStageState::Verified,
+            "Fsus2 failed: {}",
+            d_fsus2.last_reject_reason
+        );
+        assert_eq!(
+            d_fsus2.latched_symbol, "Fsus2",
+            "Fsus2 with F2 bass must resolve to Fsus2 (reject={})",
+            d_fsus2.last_reject_reason
+        );
+    }
+
+    #[test]
+    fn test_06k_decay_tail_d_with_b3_bleed_never_rearms_to_bm7() {
+        let d_probs = make_probs_for_chord(2, ChordQuality::Maj, 0.89, 7, 0.03);
+        let bass_d = make_bass_probs(2, 0.90, 2);
+        let d_cqt = make_cqt_from_notes(&[
+            (2, 1, 2.0),
+            (9, 1, 1.7),
+            (2, 2, 1.6),
+            (6, 2, 1.4),
+            (11, 1, 0.5),
+        ]);
+
+        let bm7_probs = make_probs_mix(&[
+            (encode_chord_state(11, ChordQuality::Min7), 0.80),
+            (encode_chord_state(2, ChordQuality::Maj), 0.10),
+        ]);
+        let bass_b = make_bass_probs(11, 0.85, 2);
+        let bm7_tail_cqt =
+            make_cqt_from_notes(&[(11, 1, 1.9), (2, 2, 1.2), (6, 2, 1.0), (9, 1, 0.9)]);
+
+        for vocab in [LiveVocabMode::Simple, LiveVocabMode::Pro] {
+            let mut verifier = TwoStageChordVerifier::new(TwoStageConfig {
+                vocab_mode: vocab,
+                ..TwoStageConfig::default()
+            });
+            for _ in 0..9 {
+                verifier.step(&d_probs, &bass_d, &d_cqt, true, -18.0, 1.75, 0.1);
+            }
+            assert_eq!(verifier.latched_symbol, "D", "vocab={vocab:?}");
+            assert_eq!(verifier.verified_count, 1, "vocab={vocab:?}");
+
+            for h in 0..30_usize {
+                let rms = -18.5 - 0.35 * (h as f32);
+                let dec = verifier.step(&bm7_probs, &bass_b, &bm7_tail_cqt, true, rms, 1.6, 0.05);
+                assert_eq!(
+                    dec.latched_symbol, "D",
+                    "Monotonic decay tail must not re-arm into Bm7 (vocab={vocab:?}, hop={h})"
+                );
+                assert_eq!(
+                    dec.verified_count, 1,
+                    "Monotonic decay tail must not emit extra verification (vocab={vocab:?}, hop={h})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_06k_soft_legato_change_after_decay_still_rearms() {
+        let d_probs = make_probs_for_chord(2, ChordQuality::Maj, 0.89, 7, 0.03);
+        let bass_d = make_bass_probs(2, 0.90, 2);
+        let d_cqt = make_cqt_from_notes(&[(2, 1, 2.0), (9, 1, 1.7), (2, 2, 1.6), (6, 2, 1.4)]);
+
+        let mut verifier = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        for _ in 0..9 {
+            verifier.step(&d_probs, &bass_d, &d_cqt, true, -18.0, 1.75, 0.1);
+        }
+        assert_eq!(verifier.latched_symbol, "D");
+
+        // Decay 10 hops (-0.35 dB/hop -> reaches -21.65 dBFS, well below -18 - 3 = -21 dBFS)
+        let mut last_rms = -18.0_f32;
+        for h in 0..10_usize {
+            last_rms = -18.5 - 0.35 * (h as f32);
+            verifier.step(&d_probs, &bass_d, &d_cqt, true, last_rms, 1.65, 0.05);
+        }
+
+        // Now soft legato Am pluck: +1.5 dB rebound (below soft_onset_rms_db=2.5, still softer than -18.0 peak!)
+        let am_strong = make_probs_mix(&[
+            (encode_chord_state(9, ChordQuality::Min), 0.85),
+            (encode_chord_state(2, ChordQuality::Maj), 0.05),
+        ]);
+        let bass_a = make_bass_probs(9, 0.90, 9);
+        let am_cqt = make_a_min_cqt();
+        let am_rms = last_rms + 1.5;
+
+        let mut latched_am = false;
+        for _ in 0..20 {
+            let dec = verifier.step(&am_strong, &bass_a, &am_cqt, true, am_rms, 1.7, 0.1);
+            if dec.latched_symbol == "Am" {
+                latched_am = true;
+            }
+        }
+        assert!(
+            latched_am,
+            "Soft legato Am (+1.5 dB rebound after decay) must still re-arm and latch Am"
+        );
+    }
+
+    #[test]
+    fn test_06k_post_lock_pluck_rebound_then_settle_still_rearms() {
+        // Mirrors Scenario 14 W2 (`G -> C` at -33 dBFS): after locking G at -35 dBFS, a fresh C
+        // pluck peaks at -30.4 dBFS on a transitioning attack hop then settles -3..4 dB into its
+        // sustain body (-33.4..-34.7 dBFS). Sticky `tail_rebounded` must allow divergence re-arm.
+        let mut verifier = TwoStageChordVerifier::default();
+        let g_probs = make_probs_for_chord(7, ChordQuality::Maj, 0.89, 0, 0.03);
+        let bass_g = make_bass_probs(7, 0.90, 7);
+        let g_cqt = make_cqt_from_notes(&[(7, 0, 2.0), (11, 0, 1.7), (2, 1, 1.7), (7, 1, 1.8)]);
+
+        for _ in 0..14 {
+            verifier.step(&g_probs, &bass_g, &g_cqt, true, -35.0, 1.7, 0.1);
+        }
+        assert_eq!(verifier.latched_symbol, "G");
+
+        let c_attack = make_probs_mix(&[
+            (encode_chord_state(0, ChordQuality::Maj), 0.45),
+            (encode_chord_state(7, ChordQuality::Maj), 0.35),
+        ]);
+        let c_probs = make_probs_for_chord(0, ChordQuality::Maj, 0.88, 7, 0.04);
+        let bass_c = make_bass_probs(0, 0.90, 0);
+        let c_cqt = make_c_maj_cqt();
+        let rms_seq = [
+            -30.4_f32, -30.8, -32.2, -33.3, -32.7, -33.4, -33.6, -33.6, -34.3, -33.6, -34.7, -34.0,
+            -34.6, -34.1,
+        ];
+
+        let mut latched_c = false;
+        for (i, &rms) in rms_seq.iter().enumerate() {
+            let p = if i == 0 { &c_attack } else { &c_probs };
+            let dec = verifier.step(p, &bass_c, &c_cqt, true, rms, 1.7, 0.1);
+            if dec.latched_symbol == "C" {
+                latched_c = true;
+            }
+        }
+        assert!(
+            latched_c,
+            "Post-lock pluck rebound (-30.4) followed by sustain settle (-33.4..-34.7) must still latch C"
+        );
+    }
+
+    #[test]
+    fn test_06k_decay_tail_uses_strum_peak_reference_with_comb_ripple() {
+        // Replays the exact D@-9dB RT60=0.40s forensic trace (`RFC-0013` Fix #3 attempt 3):
+        // strum peaks at -16.77 dB during early sustain, verifies D at -18.53 dB, then decays
+        // through reverb comb ripples (+0.04..+0.23 dB) while neural drifts to Bm7 (root 11).
+        // Preserving `peak_rms_db = -16.77` as `tail_peak_db` keeps `decay_tail` active from
+        // -20.05 dB onward so Bm7 never re-arms.
+        let d_probs = make_probs_for_chord(2, ChordQuality::Maj, 0.74, 11, 0.20);
+        let bass_d = make_bass_probs(2, 0.88, 2);
+        let d_b3_m9_cqt = make_cqt_from_notes(&[
+            (2, 1, 2.0),
+            (9, 1, 1.7),
+            (2, 2, 1.6),
+            (6, 2, 1.4),
+            (11, 1, 0.60),
+        ]);
+
+        let mut verifier = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+
+        let attack_and_sustain = [
+            (-17.88_f32, 1.908_f32),
+            (-17.24, 8.843),
+            (-16.77, 0.188),
+            (-17.44, 0.077),
+            (-17.88, 0.072),
+            (-17.59, 0.058),
+            (-17.82, 0.055),
+            (-17.91, 0.047),
+            (-18.53, 0.057),
+        ];
+        let mut last_dec = None;
+        for &(rms, flux) in &attack_and_sustain {
+            last_dec = Some(verifier.step(&d_probs, &bass_d, &d_b3_m9_cqt, true, rms, 1.72, flux));
+        }
+        let d0 = last_dec.unwrap();
+        assert_eq!(d0.stage_state, TwoStageState::Verified);
+        assert!(d0.newly_verified);
+        assert_eq!(d0.latched_symbol, "D");
+
+        let locked_trace = [
+            (-18.25_f32, 0.049_f32, false, 0.0_f32),
+            (-18.08, 0.042, false, 0.0),
+            (-18.75, 0.043, false, 0.0),
+            (-18.81, 0.052, false, 0.0),
+            (-18.79, 0.045, false, 0.0),
+            (-18.91, 0.037, true, 0.60),
+            (-19.13, 0.023, true, 0.60),
+            (-19.37, 0.060, true, 0.66),
+            (-19.65, 0.044, true, 0.65),
+            (-19.42, 0.040, true, 0.69),
+            (-20.05, 0.036, true, 0.74),
+            (-20.01, 0.065, true, 0.79),
+            (-20.25, 0.034, true, 0.81),
+            (-20.63, 0.037, true, 0.81),
+            (-20.48, 0.027, true, 0.80),
+            (-21.20, 0.076, true, 0.82),
+            (-21.25, 0.019, true, 0.84),
+            (-21.12, 0.023, true, 0.89),
+            (-21.84, 0.033, true, 0.90),
+            (-21.72, 0.056, true, 0.90),
+            (-22.48, 0.014, true, 0.90),
+            (-22.07, 0.028, true, 0.87),
+        ];
+        for (i, &(rms, flux, drift_bm7, bm7_mass)) in locked_trace.iter().enumerate() {
+            let probs = if drift_bm7 {
+                make_probs_for_chord(
+                    11,
+                    ChordQuality::Min7,
+                    bm7_mass,
+                    2,
+                    (0.95 - bm7_mass).max(0.03),
+                )
+            } else {
+                d_probs
+            };
+            let dec = verifier.step(&probs, &bass_d, &d_b3_m9_cqt, true, rms, 1.65, flux);
+            assert_eq!(
+                dec.latched_symbol, "D",
+                "Comb-rippled D@-9dB decay tail must stay locked on D at locked hop {i} (got {}, rearm={})",
+                dec.latched_symbol, dec.last_rearm
+            );
+            assert!(
+                !dec.newly_verified,
+                "Comb-rippled D@-9dB decay tail must not verify Bm7 at locked hop {i}"
+            );
+        }
     }
 }

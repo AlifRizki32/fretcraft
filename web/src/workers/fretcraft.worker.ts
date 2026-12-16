@@ -161,6 +161,8 @@ interface WasmTwoStageDecisionJs {
   eval_chroma_sim?: number;
   eval_in_chord_energy?: number;
   eval_peak_rms_db?: number;
+  eval_fused_post?: number;
+  eval_llr_margin?: number;
 }
 
 interface WasmLiveDecisionJs {
@@ -1073,6 +1075,7 @@ async function drainLiveQueue(): Promise<void> {
             evalChromaSim: Number((tsDec.eval_chroma_sim ?? 0).toFixed(4)),
             evalInChordEnergy: Number((tsDec.eval_in_chord_energy ?? 0).toFixed(4)),
             evalPeakRmsDb: Number((tsDec.eval_peak_rms_db ?? -96).toFixed(1)),
+            evalFusedPost: Number((tsDec.eval_fused_post ?? 0).toFixed(4)),
             polyphonyNeff: Number(alignedSide.n_eff.toFixed(2)),
             transientHoldActive: tsDec.stage_state === 'analyzing',
             confirmStreak: 0,

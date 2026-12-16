@@ -1001,6 +1001,10 @@ impl WasmTwoStageVerifier {
         self.inner.set_slash_enabled(slash_enabled);
     }
 
+    pub fn set_fusion_params(&mut self, alpha: f32, eps: f32, temperature: f32) {
+        self.inner.set_fusion_params(alpha, eps, temperature);
+    }
+
     pub fn reset(&mut self) {
         self.inner.reset();
     }

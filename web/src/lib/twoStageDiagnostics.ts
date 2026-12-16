@@ -21,6 +21,7 @@ export interface DiagnosticTraceEvent {
   cycleHops: number;
   verifyPath?: string;
   qualityPath?: string;
+  fusedPost?: number;
 }
 
 export function resolveSlashEnabled(
@@ -85,6 +86,9 @@ export function pushDiagEvent(
     cycleHops: update.cycleHops ?? 0,
     verifyPath: update.verifyPath ?? 'none',
     qualityPath: update.qualityPath ?? 'none',
+    ...(update.evalFusedPost !== undefined
+      ? { fusedPost: Number(update.evalFusedPost.toFixed(4)) }
+      : {}),
   };
   const next = [...ring, ev];
   if (next.length > max) {

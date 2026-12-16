@@ -1,0 +1,1295 @@
+{
+  "schema_version": "1.2.0",
+  "rfc": "RFC-0013",
+  "generated_at": "2026-12-16T18:10:01.966Z",
+  "signal_spec": {
+    "sample_rate_hz": 48000,
+    "session_count": 6,
+    "harness_note": "Split into 6 sessions <= 23.4 s each (matching Scenarios 1-15 <= 27 s precedent) after Chromium --use-file-for-fake-audio-capture probe confirmed onset spacing compressed from 2.80 s to 1.86 s past t=31.161 s (8 shifted onsets vs 5 expected); Node-WASM scored 28/28 on the unsplit WAVs.",
+    "heldout_targets": [
+      "D7 (x57575)",
+      "E7 (x7979x)",
+      "Gmaj7 (3x443x)",
+      "Dmaj7 (x5767x)",
+      "Fm7 (131111)",
+      "Bm7 (x24232)",
+      "Csus4 (x33011)",
+      "Bsus4 (x24452)",
+      "Gsus2 (300033)",
+      "Eaug (x7655x)",
+      "C#dim (x4565x)",
+      "Am7b5 (x01013)"
+    ],
+    "heldout_rt60_conditions": [
+      0.22,
+      0.55
+    ],
+    "bleed_targets": [
+      "B (x24442 +E4)",
+      "Gm (355333 +E4)",
+      "F (xx3211 +G3)",
+      "D (xx0232 +B3)"
+    ],
+    "bleed_levels_db": [
+      -15,
+      -12,
+      -9,
+      -6
+    ],
+    "bleed_rt60": 0.4
+  },
+  "heldout_summary": {
+    "total_windows": 24,
+    "exact_first_strum_count": 24,
+    "rejected_count": 0,
+    "wrong_count": 0,
+    "exact_first_strum_pct": 100,
+    "wrong_pct": 0,
+    "slash_leak_count": 0,
+    "rt60_022_exact": 12,
+    "rt60_055_exact": 12
+  },
+  "bleed_purity_summary": {
+    "le_m9_total": 12,
+    "le_m9_exact_count": 12,
+    "le_m9_recall_pct": 100,
+    "le_m9_hijack_count": 1,
+    "le_m9_purity_pct": 91.67,
+    "m6_total": 4,
+    "m6_exact_count": 4,
+    "m6_hijack_count": 0,
+    "slash_leak_count": 0
+  },
+  "dsp_ms": {
+    "count": 2504,
+    "p50": 0.5,
+    "p95": 1.3,
+    "mean": 0.627,
+    "min": 0.2,
+    "max": 15.7
+  },
+  "infer_ms": {
+    "count": 2504,
+    "p50": 14.4,
+    "p95": 27.3,
+    "mean": 16.049,
+    "min": 8.3,
+    "max": 127.8
+  },
+  "rtf": {
+    "count": 2504,
+    "p50": 0.321,
+    "p95": 0.603,
+    "mean": 0.359,
+    "min": 0.185,
+    "max": 2.763
+  },
+  "heldout_windows": [
+    {
+      "condition": "rt60_0.22",
+      "target": "D7",
+      "voicing": "x57575",
+      "bleed_db": null,
+      "window_sec": [
+        0.8,
+        3.52
+      ],
+      "slice_window_sec": [
+        0.8,
+        3.52
+      ],
+      "first_latched": "D7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "D7"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "D7",
+      "eval_fused_post": 0.9869,
+      "eval_p_root": 0.9832,
+      "eval_in_chord_energy": 0.9818,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "E7",
+      "voicing": "x7979x",
+      "bleed_db": null,
+      "window_sec": [
+        3.6,
+        6.32
+      ],
+      "slice_window_sec": [
+        3.6,
+        6.32
+      ],
+      "first_latched": "E7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "E7"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "E7",
+      "eval_fused_post": 0.9915,
+      "eval_p_root": 0.9823,
+      "eval_in_chord_energy": 0.983,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "Gmaj7",
+      "voicing": "3x443x",
+      "bleed_db": null,
+      "window_sec": [
+        6.4,
+        9.12
+      ],
+      "slice_window_sec": [
+        6.4,
+        9.12
+      ],
+      "first_latched": "Gmaj7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Gmaj7"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Gmaj7",
+      "eval_fused_post": 0.9941,
+      "eval_p_root": 0.7595,
+      "eval_in_chord_energy": 0.9579,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "Dmaj7",
+      "voicing": "x5767x",
+      "bleed_db": null,
+      "window_sec": [
+        9.2,
+        11.92
+      ],
+      "slice_window_sec": [
+        9.2,
+        11.92
+      ],
+      "first_latched": "Dmaj7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Dmaj7"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Dmaj7",
+      "eval_fused_post": 0.9666,
+      "eval_p_root": 0.9931,
+      "eval_in_chord_energy": 1,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "Fm7",
+      "voicing": "131111",
+      "bleed_db": null,
+      "window_sec": [
+        12,
+        14.72
+      ],
+      "slice_window_sec": [
+        12,
+        14.72
+      ],
+      "first_latched": "Fm7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Fm7"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Fm7",
+      "eval_fused_post": 0.8561,
+      "eval_p_root": 0.9791,
+      "eval_in_chord_energy": 0.964,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "Bm7",
+      "voicing": "x24232",
+      "bleed_db": null,
+      "window_sec": [
+        14.8,
+        17.52
+      ],
+      "slice_window_sec": [
+        14.8,
+        17.52
+      ],
+      "first_latched": "Bm7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Bm7"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Bm7",
+      "eval_fused_post": 0.9927,
+      "eval_p_root": 0.9834,
+      "eval_in_chord_energy": 0.9683,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "Csus4",
+      "voicing": "x33011",
+      "bleed_db": null,
+      "window_sec": [
+        17.6,
+        20.32
+      ],
+      "slice_window_sec": [
+        0.8,
+        3.52
+      ],
+      "first_latched": "Csus4",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Csus4"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Csus4",
+      "eval_fused_post": 0.9016,
+      "eval_p_root": 0.9397,
+      "eval_in_chord_energy": 1,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "Bsus4",
+      "voicing": "x24452",
+      "bleed_db": null,
+      "window_sec": [
+        20.4,
+        23.12
+      ],
+      "slice_window_sec": [
+        3.6,
+        6.32
+      ],
+      "first_latched": "Bsus4",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Bsus4"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Bsus4",
+      "eval_fused_post": 0.9423,
+      "eval_p_root": 0.981,
+      "eval_in_chord_energy": 0.9731,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "Gsus2",
+      "voicing": "300033",
+      "bleed_db": null,
+      "window_sec": [
+        23.2,
+        25.92
+      ],
+      "slice_window_sec": [
+        6.4,
+        9.12
+      ],
+      "first_latched": "Gsus2",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Gsus2"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Gsus2",
+      "eval_fused_post": 0.8685,
+      "eval_p_root": 0.9706,
+      "eval_in_chord_energy": 0.9636,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "Eaug",
+      "voicing": "x7655x",
+      "bleed_db": null,
+      "window_sec": [
+        26,
+        28.72
+      ],
+      "slice_window_sec": [
+        9.2,
+        11.92
+      ],
+      "first_latched": "Eaug",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Eaug"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Eaug",
+      "eval_fused_post": 0.9998,
+      "eval_p_root": 0.9742,
+      "eval_in_chord_energy": 1,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "C#dim",
+      "voicing": "x4565x",
+      "bleed_db": null,
+      "window_sec": [
+        28.8,
+        31.52
+      ],
+      "slice_window_sec": [
+        12,
+        14.72
+      ],
+      "first_latched": "C#dim",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "C#dim"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "C#dim",
+      "eval_fused_post": 0.9846,
+      "eval_p_root": 0.9487,
+      "eval_in_chord_energy": 0.9536,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.22",
+      "target": "Am7b5",
+      "voicing": "x01013",
+      "bleed_db": null,
+      "window_sec": [
+        31.6,
+        34.32
+      ],
+      "slice_window_sec": [
+        14.8,
+        17.52
+      ],
+      "first_latched": "Am7b5",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Am7b5"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Am7b5",
+      "eval_fused_post": 0.9973,
+      "eval_p_root": 0.9797,
+      "eval_in_chord_energy": 0.9541,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "D7",
+      "voicing": "x57575",
+      "bleed_db": null,
+      "window_sec": [
+        0.8,
+        3.52
+      ],
+      "slice_window_sec": [
+        0.8,
+        3.52
+      ],
+      "first_latched": "D7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "D7"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "D7",
+      "eval_fused_post": 0.978,
+      "eval_p_root": 0.9871,
+      "eval_in_chord_energy": 0.9791,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "E7",
+      "voicing": "x7979x",
+      "bleed_db": null,
+      "window_sec": [
+        3.6,
+        6.32
+      ],
+      "slice_window_sec": [
+        3.6,
+        6.32
+      ],
+      "first_latched": "E7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "E7"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "E7",
+      "eval_fused_post": 0.9951,
+      "eval_p_root": 0.9823,
+      "eval_in_chord_energy": 0.9873,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "Gmaj7",
+      "voicing": "3x443x",
+      "bleed_db": null,
+      "window_sec": [
+        6.4,
+        9.12
+      ],
+      "slice_window_sec": [
+        6.4,
+        9.12
+      ],
+      "first_latched": "Gmaj7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Gmaj7"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Gmaj7",
+      "eval_fused_post": 0.9959,
+      "eval_p_root": 0.5267,
+      "eval_in_chord_energy": 0.9482,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "Dmaj7",
+      "voicing": "x5767x",
+      "bleed_db": null,
+      "window_sec": [
+        9.2,
+        11.92
+      ],
+      "slice_window_sec": [
+        9.2,
+        11.92
+      ],
+      "first_latched": "Dmaj7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Dmaj7"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Dmaj7",
+      "eval_fused_post": 0.9789,
+      "eval_p_root": 0.993,
+      "eval_in_chord_energy": 1,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "Fm7",
+      "voicing": "131111",
+      "bleed_db": null,
+      "window_sec": [
+        12,
+        14.72
+      ],
+      "slice_window_sec": [
+        12,
+        14.72
+      ],
+      "first_latched": "Fm7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Fm7"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Fm7",
+      "eval_fused_post": 0.7058,
+      "eval_p_root": 0.9477,
+      "eval_in_chord_energy": 0.9659,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "Bm7",
+      "voicing": "x24232",
+      "bleed_db": null,
+      "window_sec": [
+        14.8,
+        17.52
+      ],
+      "slice_window_sec": [
+        14.8,
+        17.52
+      ],
+      "first_latched": "Bm7",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Bm7"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Bm7",
+      "eval_fused_post": 0.9931,
+      "eval_p_root": 0.9824,
+      "eval_in_chord_energy": 0.972,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "Csus4",
+      "voicing": "x33011",
+      "bleed_db": null,
+      "window_sec": [
+        17.6,
+        20.32
+      ],
+      "slice_window_sec": [
+        0.8,
+        3.52
+      ],
+      "first_latched": "Csus4",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Csus4"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Csus4",
+      "eval_fused_post": 0.794,
+      "eval_p_root": 0.8772,
+      "eval_in_chord_energy": 0.9973,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "Bsus4",
+      "voicing": "x24452",
+      "bleed_db": null,
+      "window_sec": [
+        20.4,
+        23.12
+      ],
+      "slice_window_sec": [
+        3.6,
+        6.32
+      ],
+      "first_latched": "Bsus4",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Bsus4"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Bsus4",
+      "eval_fused_post": 0.9736,
+      "eval_p_root": 0.9793,
+      "eval_in_chord_energy": 0.9725,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "Gsus2",
+      "voicing": "300033",
+      "bleed_db": null,
+      "window_sec": [
+        23.2,
+        25.92
+      ],
+      "slice_window_sec": [
+        6.4,
+        9.12
+      ],
+      "first_latched": "Gsus2",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Gsus2"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Gsus2",
+      "eval_fused_post": 0.9673,
+      "eval_p_root": 0.9731,
+      "eval_in_chord_energy": 0.9648,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "Eaug",
+      "voicing": "x7655x",
+      "bleed_db": null,
+      "window_sec": [
+        26,
+        28.72
+      ],
+      "slice_window_sec": [
+        9.2,
+        11.92
+      ],
+      "first_latched": "Eaug",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Eaug"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "Eaug",
+      "eval_fused_post": 0.9999,
+      "eval_p_root": 0.9772,
+      "eval_in_chord_energy": 0.9984,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "C#dim",
+      "voicing": "x4565x",
+      "bleed_db": null,
+      "window_sec": [
+        28.8,
+        31.52
+      ],
+      "slice_window_sec": [
+        12,
+        14.72
+      ],
+      "first_latched": "C#dim",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "C#dim"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "C#dim",
+      "eval_fused_post": 0.9847,
+      "eval_p_root": 0.9384,
+      "eval_in_chord_energy": 0.9755,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "rt60_0.55",
+      "target": "Am7b5",
+      "voicing": "x01013",
+      "bleed_db": null,
+      "window_sec": [
+        31.6,
+        34.32
+      ],
+      "slice_window_sec": [
+        14.8,
+        17.52
+      ],
+      "first_latched": "Am7b5",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Am7b5"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Am7b5",
+      "eval_fused_post": 0.9968,
+      "eval_p_root": 0.978,
+      "eval_in_chord_energy": 0.9578,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    }
+  ],
+  "bleed_windows": [
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "B",
+      "voicing": "x24442+m64@-15dB",
+      "bleed_db": -15,
+      "window_sec": [
+        0.8,
+        3.52
+      ],
+      "slice_window_sec": [
+        0.8,
+        3.52
+      ],
+      "first_latched": "B",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "B"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "B",
+      "eval_fused_post": 0.8294,
+      "eval_p_root": 0.951,
+      "eval_in_chord_energy": 0.9699,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "B",
+      "voicing": "x24442+m64@-12dB",
+      "bleed_db": -12,
+      "window_sec": [
+        3.6,
+        6.32
+      ],
+      "slice_window_sec": [
+        3.6,
+        6.32
+      ],
+      "first_latched": "B",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "B"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "B",
+      "eval_fused_post": 0.9673,
+      "eval_p_root": 0.9595,
+      "eval_in_chord_energy": 0.9723,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "B",
+      "voicing": "x24442+m64@-9dB",
+      "bleed_db": -9,
+      "window_sec": [
+        6.4,
+        9.12
+      ],
+      "slice_window_sec": [
+        6.4,
+        9.12
+      ],
+      "first_latched": "B",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "B"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "B",
+      "eval_fused_post": 0.9216,
+      "eval_p_root": 0.9807,
+      "eval_in_chord_energy": 0.9711,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "B",
+      "voicing": "x24442+m64@-6dB",
+      "bleed_db": -6,
+      "window_sec": [
+        9.2,
+        11.92
+      ],
+      "slice_window_sec": [
+        9.2,
+        11.92
+      ],
+      "first_latched": "B",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "B"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "B",
+      "eval_fused_post": 0.9538,
+      "eval_p_root": 0.9729,
+      "eval_in_chord_energy": 0.9645,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "Gm",
+      "voicing": "355333+m64@-15dB",
+      "bleed_db": -15,
+      "window_sec": [
+        12,
+        14.72
+      ],
+      "slice_window_sec": [
+        12,
+        14.72
+      ],
+      "first_latched": "Gm",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Gm"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Gm",
+      "eval_fused_post": 0.9889,
+      "eval_p_root": 0.976,
+      "eval_in_chord_energy": 0.9466,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "Gm",
+      "voicing": "355333+m64@-12dB",
+      "bleed_db": -12,
+      "window_sec": [
+        14.8,
+        17.52
+      ],
+      "slice_window_sec": [
+        14.8,
+        17.52
+      ],
+      "first_latched": "Gm",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Gm"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Gm",
+      "eval_fused_post": 0.9956,
+      "eval_p_root": 0.9915,
+      "eval_in_chord_energy": 0.959,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "Gm",
+      "voicing": "355333+m64@-9dB",
+      "bleed_db": -9,
+      "window_sec": [
+        17.6,
+        20.32
+      ],
+      "slice_window_sec": [
+        17.6,
+        20.32
+      ],
+      "first_latched": "Gm",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Gm"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Gm",
+      "eval_fused_post": 0.9868,
+      "eval_p_root": 0.9467,
+      "eval_in_chord_energy": 0.9386,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "Gm",
+      "voicing": "355333+m64@-6dB",
+      "bleed_db": -6,
+      "window_sec": [
+        20.4,
+        23.12
+      ],
+      "slice_window_sec": [
+        20.4,
+        23.12
+      ],
+      "first_latched": "Gm",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "Gm"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "Gm",
+      "eval_fused_post": 0.9918,
+      "eval_p_root": 0.9834,
+      "eval_in_chord_energy": 0.9466,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "F",
+      "voicing": "xx3211+m55@-15dB",
+      "bleed_db": -15,
+      "window_sec": [
+        23.2,
+        25.92
+      ],
+      "slice_window_sec": [
+        0.8,
+        3.52
+      ],
+      "first_latched": "F",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "F"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "F",
+      "eval_fused_post": 0.997,
+      "eval_p_root": 0.9727,
+      "eval_in_chord_energy": 0.9969,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "F",
+      "voicing": "xx3211+m55@-12dB",
+      "bleed_db": -12,
+      "window_sec": [
+        26,
+        28.72
+      ],
+      "slice_window_sec": [
+        3.6,
+        6.32
+      ],
+      "first_latched": "F",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "F"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "F",
+      "eval_fused_post": 0.9985,
+      "eval_p_root": 0.9764,
+      "eval_in_chord_energy": 0.9938,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "F",
+      "voicing": "xx3211+m55@-9dB",
+      "bleed_db": -9,
+      "window_sec": [
+        28.8,
+        31.52
+      ],
+      "slice_window_sec": [
+        6.4,
+        9.12
+      ],
+      "first_latched": "F",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "F"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "F",
+      "eval_fused_post": 0.9986,
+      "eval_p_root": 0.9761,
+      "eval_in_chord_energy": 0.9853,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "F",
+      "voicing": "xx3211+m55@-6dB",
+      "bleed_db": -6,
+      "window_sec": [
+        31.6,
+        34.32
+      ],
+      "slice_window_sec": [
+        9.2,
+        11.92
+      ],
+      "first_latched": "F",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "F"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "F",
+      "eval_fused_post": 0.9986,
+      "eval_p_root": 0.9716,
+      "eval_in_chord_energy": 0.9968,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "D",
+      "voicing": "xx0232+m59@-15dB",
+      "bleed_db": -15,
+      "window_sec": [
+        34.4,
+        37.12
+      ],
+      "slice_window_sec": [
+        12,
+        14.72
+      ],
+      "first_latched": "D",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "D"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "D",
+      "eval_fused_post": 0.9942,
+      "eval_p_root": 0.9762,
+      "eval_in_chord_energy": 0.9812,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "D",
+      "voicing": "xx0232+m59@-12dB",
+      "bleed_db": -12,
+      "window_sec": [
+        37.2,
+        39.92
+      ],
+      "slice_window_sec": [
+        14.8,
+        17.52
+      ],
+      "first_latched": "D",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "D"
+      ],
+      "quality_paths": [
+        "neural"
+      ],
+      "eval_candidate": "D",
+      "eval_fused_post": 0.9598,
+      "eval_p_root": 0.9202,
+      "eval_in_chord_energy": 0.9674,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "D",
+      "voicing": "xx0232+m59@-9dB",
+      "bleed_db": -9,
+      "window_sec": [
+        40,
+        42.72
+      ],
+      "slice_window_sec": [
+        17.6,
+        20.32
+      ],
+      "first_latched": "D",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": true,
+      "verified_symbols": [
+        "D",
+        "Bm7"
+      ],
+      "quality_paths": [
+        "acoustic_rescue",
+        "neural"
+      ],
+      "eval_candidate": "D",
+      "eval_fused_post": 0.7395,
+      "eval_p_root": 0.7457,
+      "eval_in_chord_energy": 0.9614,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    },
+    {
+      "condition": "bleed_rt60_0.40",
+      "target": "D",
+      "voicing": "xx0232+m59@-6dB",
+      "bleed_db": -6,
+      "window_sec": [
+        42.8,
+        45.52
+      ],
+      "slice_window_sec": [
+        20.4,
+        23.12
+      ],
+      "first_latched": "D",
+      "exact_first_strum": true,
+      "wrong_first_strum": false,
+      "any_hijack": false,
+      "verified_symbols": [
+        "D"
+      ],
+      "quality_paths": [
+        "acoustic_rescue"
+      ],
+      "eval_candidate": "D",
+      "eval_fused_post": 0.9226,
+      "eval_p_root": 0.8806,
+      "eval_in_chord_energy": 0.9486,
+      "reject_code": "none",
+      "last_reject_reason": "none"
+    }
+  ],
+  "console_errors": 0,
+  "page_errors": 0
+}

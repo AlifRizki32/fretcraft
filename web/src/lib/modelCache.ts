@@ -39,8 +39,13 @@ export interface FetchVerifiedOptions extends CacheFetchDependencies {
   expectedSha256: string;
   expectedSizeBytes?: number;
   forceRefresh?: boolean;
+  /** Backoff delays (ms) for bounded retries on transient network errors or HTTP 408/425/429/5xx. */
+  retryDelaysMs?: number[];
   onProgress?: (loadedBytes: number, totalBytes: number, source: CacheSource) => void;
 }
+
+const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [600, 1500, 3500];
+const RETRYABLE_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 export interface VerifiedAssetResult {
   buffer: ArrayBuffer;
@@ -128,6 +133,7 @@ export async function fetchVerifiedPinnedAsset(
     expectedSha256,
     expectedSizeBytes = 0,
     forceRefresh = false,
+    retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
     onProgress,
     fetchFn = globalThis.fetch.bind(globalThis),
     subtle,
@@ -169,15 +175,40 @@ export async function fetchVerifiedPinnedAsset(
     }
   }
 
-  // 2. Network fetch from immutable HF Public CDN commit-hash URL (anonymous, zero auth header)
-  const response = await fetchFn(url, {
-    method: 'GET',
-    mode: 'cors',
-    credentials: 'omit',
-    cache: 'default',
-  });
-  if (!response.ok) {
-    throw new Error(`CDN fetch failed (${response.status} ${response.statusText}) for ${url}`);
+  // 2. Network fetch from immutable HF Public CDN commit-hash URL (anonymous, zero auth header).
+  // Bounded exponential backoff retries transient CDN 5xx / 429 / network blips without retrying
+  // permanent 4xx errors or SHA-256 IntegrityError failures.
+  let response: Response | null = null;
+  let lastNetworkErr: unknown = null;
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+    try {
+      const resp = await fetchFn(url, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'default',
+      });
+      if (resp.ok) {
+        response = resp;
+        break;
+      }
+      if (!RETRYABLE_HTTP_STATUSES.has(resp.status) || attempt === retryDelaysMs.length) {
+        throw new Error(`CDN fetch failed (${resp.status} ${resp.statusText}) for ${url}`);
+      }
+    } catch (err) {
+      if (err instanceof IntegrityError || (err instanceof Error && err.message.startsWith('CDN fetch failed'))) {
+        throw err;
+      }
+      lastNetworkErr = err;
+      if (attempt === retryDelaysMs.length) {
+        throw err;
+      }
+    }
+    const delay = retryDelaysMs[attempt] ?? 0;
+    await new Promise((r) => setTimeout(r, delay));
+  }
+  if (!response) {
+    throw lastNetworkErr ?? new Error(`CDN fetch failed for ${url}`);
   }
 
   const buffer = await readStreamWithProgress(response, expectedSizeBytes, onProgress);
