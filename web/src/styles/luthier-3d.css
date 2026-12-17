@@ -1,0 +1,442 @@
+/* ==========================================================================
+   FretCraft Studio — Stage 06L "Luthier's Bench" Layer
+   Evolves the obsidian + champagne-brass identity with honest guitar materials:
+   ebony/rosewood grain, nickel-silver fret wire, bone nut, tobacco sunburst
+   lacquer (primary CTA only) and restrained mother-of-pearl inlays.
+   Presentation only: no selectors here change layout semantics used by tests.
+   ========================================================================== */
+
+:root {
+  --nickel-hi: #E4E6EA;
+  --nickel-mid: #B8BDC4;
+  --nickel-lo: #8D939B;
+  --bone: #EFE6D2;
+  --bone-shadow: #B9AD94;
+  --rosewood-hi: #2E1B12;
+  --rosewood-lo: #170D08;
+  --ebony: #110C09;
+  --pearl: radial-gradient(circle at 34% 30%, #FFFDF6 0%, #E9E4DA 38%, #C9D3D6 64%, #A89F92 100%);
+  --sunburst:
+    radial-gradient(ellipse 78% 150% at 50% 38%, #F8DA94 0%, #E6AE52 36%, #B46E25 70%, #5A2D12 100%);
+  --grain-fine:
+    repeating-linear-gradient(91deg, rgba(255, 228, 186, 0.010) 0 1px, transparent 1px 6px),
+    repeating-linear-gradient(88.5deg, rgba(0, 0, 0, 0.055) 0 1px, transparent 1px 11px);
+}
+
+/* --------------------------------------------------------------------------
+   1. Surfaces: ebony grain under the existing obsidian cards
+   -------------------------------------------------------------------------- */
+.console-bay {
+  background:
+    var(--grain-fine),
+    radial-gradient(ellipse 70% 55% at 22% 0%, rgba(224, 191, 120, 0.05) 0%, transparent 70%),
+    linear-gradient(180deg, #1A1512 0%, #120E0B 100%);
+}
+
+.calm-card,
+.calm-card-brass-top {
+  background:
+    var(--grain-fine),
+    linear-gradient(180deg, #1B1612 0%, #13100D 100%);
+}
+
+/* Section labels: pearl dot inlay on a nickel string instead of a plain dash */
+.micro-label::before {
+  width: 16px;
+  height: 7px;
+  background:
+    radial-gradient(circle at 3.5px 50%, #F4F0E6 0 2.4px, rgba(201, 211, 214, 0.55) 2.9px, transparent 3.4px),
+    linear-gradient(90deg, transparent 7px, var(--nickel-lo) 7px, rgba(141, 147, 155, 0.15) 100%) center / 100% 1px no-repeat;
+}
+
+/* Brass top line of the composition card becomes a nickel fret wire */
+.calm-card-brass-top::before {
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, var(--nickel-lo) 18%, var(--nickel-hi) 50%, var(--nickel-lo) 82%, transparent 100%);
+  opacity: 0.75;
+}
+
+/* --------------------------------------------------------------------------
+   2. Header: bone nut divider + pick-shaped brand mark
+   -------------------------------------------------------------------------- */
+.studio-navbar {
+  position: relative;
+  border-bottom-color: transparent;
+}
+
+.studio-navbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 3px;
+  border-radius: 2px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, var(--bone-shadow) 8%, var(--bone) 50%, var(--bone-shadow) 92%, transparent 100%);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+  opacity: 0.38;
+}
+
+.brand-logo {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.55));
+}
+
+/* --------------------------------------------------------------------------
+   3. Hero neck strip (StringField)
+   -------------------------------------------------------------------------- */
+.string-field {
+  position: relative;
+  height: 58px;
+  margin: -4px 0 22px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.sf-neck {
+  position: relative;
+  height: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(222, 190, 125, 0.12);
+  background:
+    repeating-linear-gradient(90.6deg, rgba(255, 214, 160, 0.025) 0 2px, transparent 2px 9px),
+    repeating-linear-gradient(89.2deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 13px),
+    linear-gradient(180deg, var(--rosewood-hi) 0%, var(--rosewood-lo) 100%);
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.65),
+    inset 0 -1px 0 rgba(255, 236, 200, 0.05),
+    0 10px 24px -14px rgba(0, 0, 0, 0.9);
+}
+
+/* Binding edges like a bound fingerboard */
+.sf-neck::before,
+.sf-neck::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(239, 230, 210, 0.05), rgba(239, 230, 210, 0.28) 30%, rgba(239, 230, 210, 0.18));
+  z-index: 2;
+}
+
+.sf-neck::before {
+  top: 0;
+}
+
+.sf-neck::after {
+  bottom: 0;
+}
+
+.sf-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 1;
+  overflow: visible;
+}
+
+.sf-nut {
+  fill: var(--bone);
+}
+
+.sf-fret {
+  stroke: var(--nickel-mid);
+  stroke-width: 1.6;
+  opacity: 0.62;
+}
+
+.sf-fret.is-capo {
+  stroke: #E0BF78;
+  stroke-width: 5;
+  opacity: 0.95;
+}
+
+.sf-string {
+  opacity: 0.8;
+  transition: opacity 320ms ease;
+}
+
+.sf-string-glint {
+  opacity: 0.38;
+  transition: opacity 320ms ease;
+}
+
+.string-field.is-live .sf-string {
+  opacity: 1;
+}
+
+.string-field.is-live .sf-string-glint {
+  opacity: 0.6;
+}
+
+.string-field.is-live .sf-nut {
+  fill: #FFF7E6;
+}
+
+.sf-vibe {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.sf-inlay {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--pearl);
+  box-shadow: inset 0 -1px 1px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.35);
+  opacity: 0.55;
+  z-index: 0;
+}
+
+.sf-finger {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  background: radial-gradient(circle at 35% 30%, #FFF4D2 0%, #E0BF78 48%, #8F6E2E 100%);
+  box-shadow: 0 0 0 1.5px rgba(17, 12, 9, 0.9), 0 0 12px rgba(224, 191, 120, 0.45);
+}
+
+.sf-finger.is-open {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+  box-shadow: 0 0 0 1.6px var(--bone), 0 0 8px rgba(239, 230, 210, 0.35);
+}
+
+/* --------------------------------------------------------------------------
+   4. Vinyl: pointer-driven 3D tilt, specular glint, medallion parallax, strum ripple
+   -------------------------------------------------------------------------- */
+.vinyl-plinth {
+  perspective: 1100px;
+  background:
+    var(--grain-fine),
+    radial-gradient(circle at 50% 25%, rgba(224, 191, 120, 0.08) 0%, transparent 70%),
+    linear-gradient(180deg, #17120F 0%, #0D0A08 100%);
+}
+
+.vinyl-stage {
+  transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  transition: transform 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.vinyl-stage[data-tilting] {
+  transition-duration: 140ms;
+}
+
+.vinyl-specular {
+  position: absolute;
+  inset: 9px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  background: radial-gradient(
+    circle at var(--spec-x, 50%) var(--spec-y, 30%),
+    rgba(255, 244, 214, 0.17) 0%,
+    rgba(255, 244, 214, 0.05) 22%,
+    transparent 46%
+  );
+  transition: opacity 420ms ease;
+}
+
+.vinyl-stage[data-tilting] .vinyl-specular {
+  opacity: 1;
+}
+
+.vinyl-center-label {
+  translate: var(--par-x, 0px) var(--par-y, 0px);
+  transition: translate 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.vinyl-stage[data-tilting] .vinyl-center-label {
+  transition-duration: 140ms;
+}
+
+.strum-ripple {
+  position: absolute;
+  inset: 22%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0;
+  border: 1.5px solid rgba(247, 231, 189, 0.6);
+}
+
+.strum-ripple::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1px solid rgba(239, 230, 210, 0.45);
+  opacity: 0;
+}
+
+/* --------------------------------------------------------------------------
+   5. Recent-chord tiles as tilted fret-inlay blocks
+   -------------------------------------------------------------------------- */
+.prog-tiles-grid {
+  perspective: 720px;
+}
+
+.prog-tile-wrap {
+  position: relative;
+  transform-origin: 50% 100%;
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 150ms ease,
+    background 150ms ease,
+    box-shadow 220ms ease;
+}
+
+.prog-tile-wrap.active::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pearl);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 8px rgba(239, 230, 210, 0.5);
+}
+
+.prog-tile {
+  background:
+    repeating-linear-gradient(90.5deg, rgba(255, 214, 160, 0.03) 0 2px, transparent 2px 8px),
+    linear-gradient(180deg, #2A1C13 0%, #180F0A 100%);
+}
+
+/* --------------------------------------------------------------------------
+   6. Primary CTA: tobacco sunburst lacquer + tactile press
+   -------------------------------------------------------------------------- */
+.brass-cta-btn:not(.danger) {
+  background: var(--sunburst);
+  border-color: rgba(255, 226, 170, 0.55);
+  color: #1A0F06;
+  text-shadow: 0 1px 0 rgba(255, 238, 200, 0.35);
+  box-shadow:
+    0 12px 26px -8px rgba(180, 110, 37, 0.55),
+    inset 0 1px 0 rgba(255, 246, 220, 0.7),
+    inset 0 -2px 6px rgba(70, 32, 10, 0.35);
+}
+
+.brass-cta-btn:active:not(:disabled),
+.outline-brass-btn:active:not(:disabled),
+.dark-btn:active:not(:disabled),
+.seg-btn:active:not(:disabled) {
+  translate: 0 1px;
+}
+
+/* --------------------------------------------------------------------------
+   7. Fretboard diagram well: rosewood bench lighting
+   -------------------------------------------------------------------------- */
+.fretboard-svg-wrap {
+  background:
+    radial-gradient(ellipse 80% 60% at 50% 0%, rgba(224, 191, 120, 0.06) 0%, transparent 70%),
+    linear-gradient(180deg, #130E0B 0%, #0B0807 100%);
+}
+
+/* --------------------------------------------------------------------------
+   8. Motion (only when the user allows it) & pointer-aware hover depth
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: no-preference) {
+  .sf-vibe {
+    animation: sfPluck 1.35s cubic-bezier(0.22, 0.7, 0.25, 1) calc(var(--sf-i, 0) * 24ms) both;
+  }
+
+  .sf-finger {
+    animation: sfFingerIn 260ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+    transition: left 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .strum-ripple {
+    animation: strumRipple 1000ms cubic-bezier(0.15, 0.7, 0.3, 1) both;
+  }
+
+  .strum-ripple::after {
+    animation: strumRipple 1150ms cubic-bezier(0.15, 0.7, 0.3, 1) 150ms both;
+  }
+}
+
+@keyframes sfPluck {
+  0% { opacity: 0; transform: scaleY(0.15); }
+  6% { opacity: 0.55; transform: scaleY(1); }
+  16% { opacity: 0.5; transform: scaleY(0.62); }
+  27% { opacity: 0.45; transform: scaleY(0.82); }
+  40% { opacity: 0.36; transform: scaleY(0.46); }
+  56% { opacity: 0.26; transform: scaleY(0.55); }
+  74% { opacity: 0.14; transform: scaleY(0.24); }
+  100% { opacity: 0; transform: scaleY(0); }
+}
+
+@keyframes sfFingerIn {
+  from { opacity: 0; scale: 0.4; }
+  to { opacity: 1; scale: 1; }
+}
+
+@keyframes strumRipple {
+  0% { opacity: 0.75; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.72); }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .prog-tile-wrap:hover:not(:disabled),
+  .prog-tile-wrap:focus-visible {
+    transform: rotateX(8deg) translateY(-2px);
+    box-shadow: 0 14px 22px -14px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(224, 191, 120, 0.18);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vinyl-stage,
+  .vinyl-center-label {
+    transform: none;
+    translate: none;
+    transition: none;
+  }
+
+  .vinyl-specular,
+  .strum-ripple,
+  .sf-vibe {
+    display: none;
+  }
+
+  .prog-tile-wrap,
+  .sf-string,
+  .sf-finger {
+    transition: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   9. Responsive
+   -------------------------------------------------------------------------- */
+@media (max-width: 720px) {
+  .string-field {
+    height: 46px;
+    margin: -2px 0 16px;
+  }
+
+  .sf-inlay {
+    width: 7px;
+    height: 7px;
+  }
+
+  .sf-finger {
+    width: 11px;
+    height: 11px;
+  }
+}

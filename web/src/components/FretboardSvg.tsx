@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { TUNING_META } from '../lib/chordMath';
 import { analyzeChordComposition, mapVoicingToStringNotes } from '../lib/chordTheory';
@@ -26,6 +26,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
   capo,
 }) => {
   const { t } = useI18n();
+  const gradId = useId().replace(/:/g, '');
   const [labelMode, setLabelMode] = useState<FretLabelMode>('notes');
   const tuningInfo = TUNING_META[tuning];
   const activeCapo = voicing ? voicing.capo : (capo ?? 0);
@@ -124,16 +125,45 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
             aria-label={`${chordSymbol} fretboard diagram`}
           >
             {/* Rosewood Fingerboard Backdrop */}
+            <defs>
+              <linearGradient id={`fbRose-${gradId}`} x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stopColor="#1C120C" />
+                <stop offset="50%" stopColor="#2C1C13" />
+                <stop offset="100%" stopColor="#1C120C" />
+              </linearGradient>
+              <radialGradient id={`fbPearl-${gradId}`} cx="0.35" cy="0.3" r="0.75">
+                <stop offset="0%" stopColor="#FFFDF6" />
+                <stop offset="45%" stopColor="#E3E0D6" />
+                <stop offset="100%" stopColor="#A9A194" />
+              </radialGradient>
+            </defs>
             <rect
               x={leftPad - 8}
               y={topPad}
               width={gridWidth + 16}
               height={gridHeight}
               rx={5}
-              fill="#221711"
+              fill={`url(#fbRose-${gradId})`}
               stroke="#3E2D20"
               strokeWidth={1.2}
             />
+
+            {/* Decorative mother-of-pearl position inlays (frets 3/5/7/9/12) */}
+            {Array.from({ length: numVisibleFrets }, (_, i) => {
+              const absFret = startFret + i + activeCapo;
+              if (![3, 5, 7, 9, 12, 15].includes(absFret)) return null;
+              return (
+                <circle
+                  key={`inlay-${i}`}
+                  cx={leftPad + gridWidth / 2}
+                  cy={topPad + (i + 0.5) * fretGap}
+                  r={5}
+                  fill={`url(#fbPearl-${gradId})`}
+                  opacity={0.32}
+                  aria-hidden="true"
+                />
+              );
+            })}
 
             {/* Ivory Bone Nut or Satin Brass Capo Bar */}
             {startFret === 1 ? (
@@ -166,8 +196,8 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                 y1={fretLineY(i)}
                 x2={leftPad + gridWidth + 2}
                 y2={fretLineY(i)}
-                stroke={i === 0 ? '#DDBB74' : '#7E6130'}
-                strokeWidth={i === 0 ? 2 : 1.4}
+                stroke={i === 0 ? '#DDBB74' : '#AEB3BA'}
+                strokeWidth={i === 0 ? 2 : 1.6}
               />
             ))}
 

@@ -48,6 +48,7 @@ import { ChordCompositionPanel } from './ChordCompositionPanel';
 import { ChordDial } from './ChordDial';
 import { FretboardSvg } from './FretboardSvg';
 import { LiveTunerBadge } from './LiveTunerBadge';
+import { StringField } from './StringField';
 import { VuMeter } from './VuMeter';
 
 interface LiveMicViewProps {
@@ -706,6 +707,7 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
 
       {/* Main Musical Stage: Balanced 2-Column Hero */}
       <div className="console-bay">
+        <StringField active={micActive} pluckKey={displayedSymbol} voicing={displayedVoicing} />
         <div className="studio-hero-grid">
           {/* Left Column: Minimalist Vinyl Dial + Clear Action Buttons + Live Gauges */}
           <div className="dial-column">

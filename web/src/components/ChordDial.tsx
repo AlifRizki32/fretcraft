@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { chordFontScale } from '../lib/dialFit';
+import { useTilt3D } from '../lib/tilt3d';
 
 interface ChordDialProps {
   chordSymbol: string;
@@ -41,6 +42,8 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
 }) => {
   const labelRef = useRef<HTMLDivElement | null>(null);
   const symbolRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useTilt3D<HTMLDivElement>(6);
+  const showStrumRipple = active && chordSymbol !== 'N' && chordSymbol !== '—';
 
   const fitSymbol = useCallback(() => {
     const el = symbolRef.current;
@@ -86,6 +89,7 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
   return (
     <div className="vinyl-plinth">
       <div
+        ref={stageRef}
         className={`vinyl-stage ${active ? 'active' : ''} ${spinning ? 'spinning' : ''} ${analyzing ? 'analyzing' : ''}`}
         data-testid={cardTestId}
       >
@@ -94,6 +98,8 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
           <div className="vinyl-disc" />
         </div>
         <div className="vinyl-sheen" aria-hidden="true" />
+        <div className="vinyl-specular" aria-hidden="true" />
+        {showStrumRipple && <span key={chordSymbol} className="strum-ripple" aria-hidden="true" />}
 
         {/* Subtle Satin Champagne Pivot Tonearm Accent */}
         <svg className="vinyl-tonearm" viewBox="0 0 80 170" aria-hidden="true">
