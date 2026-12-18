@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDiagTraceJson,
+  DEFAULT_DIAG_MAX_EVENTS,
   pushDiagEvent,
   rejectHintKey,
   resolveSlashEnabled,
   shouldAcceptLiveUpdate,
   shouldPushVerifiedTile,
   type DiagnosticTraceEvent,
+  type LiveDiagEvent,
 } from '../lib/twoStageDiagnostics';
 import type { LiveChordUpdate } from '../types/fretcraft';
 
@@ -173,5 +175,164 @@ describe('Stage 06I Self-Healing Worker/UI Sync & Diagnostics Helpers', () => {
     // Independent per-mode overrides work cleanly
     expect(resolveSlashEnabled('two_stage', 'pro', { twoStage: true, streaming: false })).toBe(true);
     expect(resolveSlashEnabled('streaming', 'pro', { twoStage: true, streaming: false })).toBe(false);
+  });
+
+  it('retains latchedSymbol, evalCandidate, evalLlrMargin, evalPeakRmsDb, and agcGainDb on verified and rejected events', () => {
+    let ring: LiveDiagEvent[] = [];
+
+    // Verified event (e.g. triad_fallback where lastRejectReason is reset to 'none')
+    ring = pushDiagEvent(
+      ring,
+      makeMockLiveUpdate({
+        timestampSec: 355.219,
+        stageState: 'verified',
+        newlyVerified: true,
+        isLatched: true,
+        committed: {
+          frameIndex: 42,
+          state: 9 * 11 + 1,
+          bass: null,
+          symbol: 'Am',
+          harte: 'A:min',
+        },
+        evalCandidate: 'Am',
+        evalLlrMargin: 0.5312,
+        evalPeakRmsDb: -24.6,
+        evalFusedPost: 0.9971,
+        agcGainDb: 6.25,
+        rmsDb: -38.4,
+        rejectCode: 'none',
+        lastRejectReason: 'none',
+        qualityPath: 'triad_fallback',
+      })
+    );
+
+    // Rejected event (e.g. chroma_mismatch with negative LLR margin and active Pre-AGC boost)
+    ring = pushDiagEvent(
+      ring,
+      makeMockLiveUpdate({
+        timestampSec: 349.414,
+        stageState: 'rejected_uncertain',
+        newlyVerified: false,
+        isLatched: false,
+        committed: {
+          frameIndex: 43,
+          state: 132,
+          bass: null,
+          symbol: 'N',
+          harte: 'N',
+        },
+        evalCandidate: 'F7',
+        evalLlrMargin: -0.403,
+        evalPeakRmsDb: -42.3,
+        evalFusedPost: 0.874,
+        agcGainDb: 14.5,
+        rmsDb: -55.6,
+        rejectCode: 'chroma_mismatch',
+        lastRejectReason: 'cand=F7 llr=-0.403',
+        qualityPath: 'acoustic_rescue',
+      })
+    );
+
+    // Missing optional inputs default cleanly without throwing or producing NaN
+    ring = pushDiagEvent(
+      ring,
+      makeMockLiveUpdate({
+        committed: null,
+        evalCandidate: undefined,
+        evalLlrMargin: undefined,
+        evalPeakRmsDb: undefined,
+        agcGainDb: 0,
+      })
+    );
+
+    expect(ring).toHaveLength(3);
+
+    expect(ring[0]).toMatchObject({
+      stageState: 'verified',
+      latchedSymbol: 'Am',
+      evalCandidate: 'Am',
+      evalLlrMargin: 0.5312,
+      evalPeakRmsDb: -24.6,
+      agcGainDb: 6.25,
+      fusedPost: 0.9971,
+      qualityPath: 'triad_fallback',
+    });
+
+    expect(ring[1]).toMatchObject({
+      stageState: 'rejected_uncertain',
+      latchedSymbol: 'N',
+      evalCandidate: 'F7',
+      evalLlrMargin: -0.403,
+      evalPeakRmsDb: -42.3,
+      agcGainDb: 14.5,
+      lastRejectReason: 'chroma_mismatch',
+    });
+
+    expect(ring[2]).toMatchObject({
+      latchedSymbol: 'N',
+      evalCandidate: 'N',
+      evalLlrMargin: 0,
+      evalPeakRmsDb: -96,
+      agcGainDb: 0,
+    });
+
+    const parsed = JSON.parse(
+      buildDiagTraceJson({
+        detectionMode: 'two_stage',
+        vocabMode: 'pro',
+        events: ring,
+      })
+    ) as { schema: string; eventCount: number; events: LiveDiagEvent[] };
+    expect(parsed.schema).toBe('fretcraft.live_diag.v1');
+    expect(parsed.eventCount).toBe(3);
+    expect(parsed.events[0].latchedSymbol).toBe('Am');
+    expect(parsed.events[1].evalLlrMargin).toBe(-0.403);
+  });
+
+  it('retains up to 200 events by default and truncates oldest beyond 200', () => {
+    expect(DEFAULT_DIAG_MAX_EVENTS).toBe(200);
+
+    let ring: DiagnosticTraceEvent[] = [];
+    for (let i = 0; i < 200; i++) {
+      ring = pushDiagEvent(
+        ring,
+        makeMockLiveUpdate({
+          timestampSec: i * 0.25,
+          verifySeq: i + 1,
+          evalLlrMargin: 0.25,
+          evalPeakRmsDb: -20.5,
+          agcGainDb: 3.5,
+        })
+      );
+    }
+    expect(ring).toHaveLength(200);
+    expect(ring[0].verifySeq).toBe(1);
+    expect(ring[199].verifySeq).toBe(200);
+
+    for (let i = 200; i < 225; i++) {
+      ring = pushDiagEvent(
+        ring,
+        makeMockLiveUpdate({
+          timestampSec: i * 0.25,
+          verifySeq: i + 1,
+        })
+      );
+    }
+    expect(ring).toHaveLength(200);
+    expect(ring[0].verifySeq).toBe(26);
+    expect(ring[199].verifySeq).toBe(225);
+
+    const parsed = JSON.parse(
+      buildDiagTraceJson({
+        detectionMode: 'two_stage',
+        vocabMode: 'pro',
+        events: ring,
+      })
+    ) as { schema: string; eventCount: number; events: DiagnosticTraceEvent[] };
+    expect(parsed.schema).toBe('fretcraft.live_diag.v1');
+    expect(parsed.eventCount).toBe(200);
+    expect(parsed.events[0].verifySeq).toBe(26);
+    expect(parsed.events[199].verifySeq).toBe(225);
   });
 });

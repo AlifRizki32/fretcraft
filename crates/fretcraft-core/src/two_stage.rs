@@ -1411,9 +1411,10 @@ impl TwoStageChordVerifier {
             let (chosen_idx, chosen_post, is_direct, src_lbl) = if best_sf_p >= tau {
                 (best_sf_idx, best_sf_p, true, "fusion")
             } else {
-                // Hierarchical Back-off: largest-cardinality S' subset of S_f (|S'| >= 3) with M(S') >= tau
+                // Hierarchical Back-off: largest-cardinality S' subset of S_f (|S'| >= 3) with M(S') >= tau,
+                // preferring same-root subsets (`mr == raw_r`) over cross-root relative triads (`G#`/`C`).
                 let m_sf = classes[best_sf_idx].pcs_mask;
-                let mut best_bo: Option<(usize, usize, f64)> = None;
+                let mut best_bo: Option<(usize, usize, bool, f64)> = None;
                 for (j, cl_j) in classes[..n_classes].iter().enumerate() {
                     if cl_j.card < 3 || (cl_j.pcs_mask & m_sf) != cl_j.pcs_mask {
                         continue;
@@ -1428,16 +1429,21 @@ impl TwoStageChordVerifier {
                         }
                     }
                     if mass >= tau {
-                        let better = best_bo.is_none_or(|(_, bc, bm)| {
-                            cl_j.card > bc || (cl_j.card == bc && mass > bm + 1e-12)
+                        let same_root = cl_j.members[..cl_j.member_len]
+                            .iter()
+                            .any(|&(mr, _)| mr == raw_r);
+                        let better = best_bo.is_none_or(|(_, bc, bsr, bm)| {
+                            cl_j.card > bc
+                                || (cl_j.card == bc && same_root && !bsr)
+                                || (cl_j.card == bc && same_root == bsr && mass > bm + 1e-12)
                         });
                         if better {
-                            best_bo = Some((j, cl_j.card, mass));
+                            best_bo = Some((j, cl_j.card, same_root, mass));
                         }
                     }
                 }
 
-                if let Some((bo_idx, _, bo_mass)) = best_bo {
+                if let Some((bo_idx, _, _, bo_mass)) = best_bo {
                     (bo_idx, bo_mass, false, "backoff")
                 } else {
                     // Reject immediately: fused posterior and hierarchical back-off both < tau
@@ -1631,8 +1637,36 @@ impl TwoStageChordVerifier {
             let m_u = cl_u.pcs_mask;
             let is_sub = (m_u & m_cand) == m_u;
             let is_sup = (m_cand & m_u) == m_cand;
-            if !is_sub && !is_sup && cl_u.ll > max_comp_ll {
-                max_comp_ll = cl_u.ll;
+            if is_sub || is_sup {
+                continue;
+            }
+            // Exclude Power5 (`card == 2`) from vetoing `card >= 3` candidates (`P1.4a` already guards `X5`).
+            if cl_u.card == 2 && cand_cl.card >= 3 {
+                continue;
+            }
+            // Exclude lower-cardinality non-subset ghost competitors (`c.card < cand_cl.card`) whose
+            // non-shared pitch classes (`m_u & !m_cand`) lack real acoustic chroma presence (`>= ext_thr`).
+            if cl_u.card < cand_cl.card {
+                let non_shared = m_u & !m_cand;
+                let mut non_shared_energy = 0.0_f32;
+                for (pc, &c_val) in chroma_l1.iter().enumerate() {
+                    if (non_shared & (1_u16 << pc)) != 0 {
+                        non_shared_energy += c_val;
+                    }
+                }
+                if non_shared_energy < ext_thr {
+                    continue;
+                }
+            }
+            let mut comp_ll = cl_u.ll;
+            if alpha > 1e-6 && cl_u.member_len == 1 {
+                let (mr, mq) = cl_u.members[0];
+                if mq == ChordQuality::Maj7 && maj7_overtone[mr] {
+                    comp_ll += ot_pen_val / alpha;
+                }
+            }
+            if comp_ll > max_comp_ll {
+                max_comp_ll = comp_ll;
             }
         }
         let llr_margin = if max_comp_ll.is_finite() {
@@ -1654,7 +1688,27 @@ impl TwoStageChordVerifier {
             .sum::<f32>()
             .clamp(0.0, 1.0);
         let ice_ok = in_chord_energy_ratio >= self.config.min_in_chord_energy;
-        let acoustic_ok = llr_ok && ice_ok;
+
+        // Safe OOV `dim7` Guard (`Pro` mode only): reject 4-note symmetric diminished-7th chords
+        // (`{r, r+3, r+6, r+9}`) so they never falsely latch as a truncated/wrong-root `dim` triad,
+        // while keeping true 3-note `dim` (`e9 ~= 0`) and `m7b5` (`Hdim7`, `e10 >> e9`) 100% intact.
+        let is_oov_dim7 =
+            self.config.vocab_mode == LiveVocabMode::Pro && cand_quality == ChordQuality::Dim && {
+                let e0 = chroma_l1[cand_root];
+                let e3 = chroma_l1[(cand_root + 3) % NUM_ROOTS];
+                let e6 = chroma_l1[(cand_root + 6) % NUM_ROOTS];
+                let e9 = chroma_l1[(cand_root + 9) % NUM_ROOTS];
+                let e10 = chroma_l1[(cand_root + 10) % NUM_ROOTS];
+                let dim7_sum = e0 + e3 + e6 + e9;
+                let dim7_min = e0.min(e3).min(e6).min(e9);
+                e9 >= ACTR_T_ABSENT && dim7_min >= ACTR_T_ABSENT && dim7_sum >= 0.75 && e9 > e10
+            };
+        let acoustic_ok = llr_ok && ice_ok && !is_oov_dim7;
+        let effective_src = if is_oov_dim7 {
+            "dim7_oov_guard"
+        } else {
+            src_label
+        };
 
         let cand_sim = cosine_sim_12(
             &chroma_l1,
@@ -1721,7 +1775,7 @@ impl TwoStageChordVerifier {
             self.verify_path = "none".to_string();
             self.quality_path = "none".to_string();
             self.last_reject_reason = format!(
-                "code={code} cand={cand_sym} p_r1={eff_p_root:.3} margin={eff_margin:.3} cons={eff_cons:.2} pn={p_n:.3} n_ok={neural_ok} llr_ok={llr_ok} ice={in_chord_energy_ratio:.3} rms={peak_rms_db:.1} qpath={cand_quality_path} fpost={fused_post:.3} llr={llr_margin:.3} src={src_label}"
+                "code={code} cand={cand_sym} p_r1={eff_p_root:.3} margin={eff_margin:.3} cons={eff_cons:.2} pn={p_n:.3} n_ok={neural_ok} llr_ok={llr_ok} ice={in_chord_energy_ratio:.3} rms={peak_rms_db:.1} qpath={cand_quality_path} fpost={fused_post:.3} llr={llr_margin:.3} src={effective_src}"
             );
             self.lock_or_idle(gate_open);
             self.build_decision(TwoStageState::RejectedUncertain, false, 0.0, gate_open)
@@ -4862,5 +4916,243 @@ mod tests {
                 "Comb-rippled D@-9dB decay tail must not verify Bm7 at locked hop {i}"
             );
         }
+    }
+
+    #[test]
+    fn test_06m_fix1_llr_veto_excludes_power5_and_ghost_triads_while_keeping_real_mismatch() {
+        // 1. Ghost lower-cardinality triad veto regression (`F7` with dominant C+A, weak F/Eb,
+        //    0.000 energy on F#/E): `F#dim`/`Am` (card=3) must NOT veto `F7` (card=4).
+        let f7_skewed_cqt = make_cqt_from_notes(&[
+            (0, 1, 2.0), // C3 strong
+            (9, 1, 2.2), // A3 strong
+            (5, 0, 0.45),
+            (3, 1, 0.45),
+        ]);
+        let f7_frames = [f7_skewed_cqt; 9];
+        let f7_probs = make_probs_mix(&[
+            (encode_chord_state(5, ChordQuality::Dom7), 0.78),
+            (encode_chord_state(5, ChordQuality::Maj), 0.12),
+        ]);
+        let bass_f = make_bass_probs(5, 0.90, 5);
+        let d_f7 =
+            run_verifier_on_frames(LiveVocabMode::Pro, false, &f7_probs, &bass_f, &f7_frames);
+        assert_eq!(
+            d_f7.stage_state,
+            TwoStageState::Verified,
+            "Skewed F7 must not be vetoed by ghost F#dim/Am triad: {}",
+            d_f7.last_reject_reason
+        );
+        assert_eq!(d_f7.latched_symbol, "F7");
+
+        // 2. Non-subset Power5 (`C5 = {C, G}`) must NOT veto `F7` (`card=4`) via card=2 bonus.
+        let f7_g_bleed_cqt = make_cqt_from_notes(&[
+            (0, 1, 2.2), // C3 strong
+            (7, 1, 1.5), // G3 bleed (~25% chroma)
+            (5, 1, 1.2), // F3
+            (9, 1, 1.0), // A3
+            (3, 1, 1.0), // Eb3
+        ]);
+        let f7_g_frames = [f7_g_bleed_cqt; 9];
+        let d_f7_p5 =
+            run_verifier_on_frames(LiveVocabMode::Pro, false, &f7_probs, &bass_f, &f7_g_frames);
+        assert_eq!(
+            d_f7_p5.stage_state,
+            TwoStageState::Verified,
+            "Non-subset Power5 C5 must not veto F7: {}",
+            d_f7_p5.last_reject_reason
+        );
+        assert_eq!(d_f7_p5.latched_symbol, "F7");
+
+        // 3. Genuine acoustic mismatch (neural says F7, acoustic plays C major {C, E, G})
+        //    must STILL be rejected cleanly because `{E, G}` carries real chroma energy >> 0.0652.
+        let c_maj_frames = [make_c_maj_cqt(); 9];
+        let d_mismatch =
+            run_verifier_on_frames(LiveVocabMode::Pro, false, &f7_probs, &bass_f, &c_maj_frames);
+        assert_eq!(d_mismatch.stage_state, TwoStageState::RejectedUncertain);
+        assert_eq!(d_mismatch.latched_symbol, "N");
+        assert!(
+            d_mismatch.reject_code == "chroma_mismatch"
+                || d_mismatch.reject_code == "neural_uncertain",
+            "Expected mismatch rejection, got {}",
+            d_mismatch.last_reject_reason
+        );
+
+        // 4. Maj7 overtone penalty applies consistently to a Maj7 competitor challenging F7:
+        //    F3 + A3 + C4 + Eb4 + strong 3rd harmonic of A3 at E5 (no E3/E4 fundamental).
+        let f7_ot_e_cqt = make_cqt_from_notes(&[
+            (5, 1, 1.6), // F3
+            (9, 1, 2.2), // A3 (maj3 of F)
+            (0, 2, 1.5), // C4
+            (3, 1, 0.7), // Eb3
+            (4, 3, 2.0), // E5 (3rd harmonic of A3 -> triggers maj7_overtone[F])
+        ]);
+        let f7_ot_frames = [f7_ot_e_cqt; 9];
+        let d_ot =
+            run_verifier_on_frames(LiveVocabMode::Pro, false, &f7_probs, &bass_f, &f7_ot_frames);
+        assert_eq!(
+            d_ot.stage_state,
+            TwoStageState::Verified,
+            "Overtone-flagged Fmaj7 competitor must be penalized in LLR veto: {}",
+            d_ot.last_reject_reason
+        );
+        assert_eq!(d_ot.latched_symbol, "F7");
+    }
+
+    #[test]
+    fn test_06m_fix2_backoff_prefers_same_root_over_cross_root_relative_triad() {
+        // Fm7 ({F, G#, C, D#}) where G#+C dominate and D# slightly exceeds F (`e(D#)~0.094 > e(F)~0.077`),
+        // while neural favors root F (`Fm7=0.50, Fm=0.24 -> root_masses[F]=0.74 >= 0.72`) over `G#=0.22`.
+        // Here `best_sf_p = p_f(Fm7) ~ 0.60 < 0.72`, and `M(G#) > M(Fm) >= 0.72`.
+        // Without same-root priority, Hierarchical Back-off picks cross-root `G#` (`root_reassign`)
+        // and crashes into Step 8 rejection (`root_masses[G#]=0.22 < 0.72`).
+        // With Fix #2, Back-off prefers same-root `Fm` (`triad_fallback`) and verifies cleanly.
+        let fm7_cqt = make_cqt_from_notes(&[
+            (5, 1, 0.62), // F3 (~3.6% power chroma, < ext_thr=0.0652)
+            (8, 1, 2.2),  // G#3 (~46%)
+            (0, 1, 2.2),  // C4 (~46%)
+            (3, 2, 0.68), // D#4 (~4.4%, slightly louder than F so M(G#) > M(Fm) >= 0.72)
+        ]);
+        let frames = [fm7_cqt; 9];
+        let probs = make_probs_mix(&[
+            (encode_chord_state(5, ChordQuality::Min7), 0.56),
+            (encode_chord_state(5, ChordQuality::Min), 0.20),
+            (encode_chord_state(8, ChordQuality::Maj), 0.22),
+        ]);
+        let bass_f = make_bass_probs(5, 0.85, 5);
+        let dec = run_verifier_on_frames(LiveVocabMode::Pro, false, &probs, &bass_f, &frames);
+        assert_eq!(
+            dec.stage_state,
+            TwoStageState::Verified,
+            "Same-root backoff should rescue Fm instead of dead-ending on G#: {}",
+            dec.last_reject_reason
+        );
+        assert_eq!(dec.latched_symbol, "Fm");
+        assert_eq!(dec.quality_path, "triad_fallback");
+
+        // When no same-root subset reaches 0.72, cross-root fallback still executes and is safely
+        // rejected by Step 8 when neural root mass on G# is tiny.
+        let fm7_missing_f_cqt = make_cqt_from_notes(&[
+            (5, 1, 0.55), // very weak F -> M(Fm) < 0.72, M(G#) > 0.90
+            (8, 1, 2.1),
+            (0, 2, 2.0),
+            (3, 2, 2.0),
+        ]);
+        let frames_low = [fm7_missing_f_cqt; 9];
+        let probs_low_fm = make_probs_mix(&[
+            (encode_chord_state(5, ChordQuality::Min7), 0.54),
+            (encode_chord_state(5, ChordQuality::Min), 0.24),
+            (encode_chord_state(8, ChordQuality::Maj), 0.16),
+        ]);
+        let dec_low = run_verifier_on_frames(
+            LiveVocabMode::Pro,
+            false,
+            &probs_low_fm,
+            &bass_f,
+            &frames_low,
+        );
+        assert_eq!(dec_low.stage_state, TwoStageState::RejectedUncertain);
+        assert_eq!(dec_low.latched_symbol, "N");
+        assert!(dec_low.last_reject_reason.contains("cand=G#"));
+        assert!(dec_low.last_reject_reason.contains("src=backoff"));
+    }
+
+    #[test]
+    fn test_06m_fix3_oov_dim7_guard_blocks_dim7_while_preserving_true_dim_and_hdim7() {
+        // 1. OOV Ddim7 (xx0101 -> D3=50, G#3=56, B3=59, F4=65): all 4 symmetric dim7 pitch classes
+        //    present -> Pro mode must reject cleanly with `src=dim7_oov_guard` instead of latching
+        //    a wrong-root `G#dim` or truncated `Ddim`.
+        let ddim7_frames = synth_voicing_cqt_frames(
+            &[(50.0, 1.0), (56.0, 0.95), (59.0, 0.95), (65.0, 0.90)],
+            false,
+        );
+        for &target_root in &[8_u8, 2_u8] {
+            let probs = make_probs_mix(&[
+                (encode_chord_state(target_root, ChordQuality::Dim), 0.80),
+                (encode_chord_state(5, ChordQuality::Dim), 0.12),
+            ]);
+            let bass = make_bass_probs(2, 0.85, 2);
+            let dec =
+                run_verifier_on_frames(LiveVocabMode::Pro, false, &probs, &bass, &ddim7_frames);
+            assert_eq!(
+                dec.stage_state,
+                TwoStageState::RejectedUncertain,
+                "OOV Ddim7 must be rejected (root={target_root}, latched={})",
+                dec.latched_symbol
+            );
+            assert_eq!(dec.latched_symbol, "N");
+            assert!(
+                dec.last_reject_reason.contains("src=dim7_oov_guard"),
+                "Expected src=dim7_oov_guard, got {}",
+                dec.last_reject_reason
+            );
+            assert!(
+                dec.reject_code == "chroma_mismatch" || dec.reject_code == "neural_uncertain",
+                "reject_code must stay contract-safe, got {}",
+                dec.reject_code
+            );
+        }
+
+        // 2. True 3-note Ddim (xx0131 -> D3=50, G#3=56, D4=62, F4=65) must still verify as Ddim!
+        let ddim_frames = synth_voicing_cqt_frames(
+            &[(50.0, 1.0), (56.0, 0.95), (62.0, 0.90), (65.0, 0.90)],
+            false,
+        );
+        let ddim_probs = make_probs_for_chord(2, ChordQuality::Dim, 0.90, 5, 0.04);
+        let d_ddim = run_verifier_on_frames(
+            LiveVocabMode::Pro,
+            false,
+            &ddim_probs,
+            &make_bass_probs(2, 0.90, 2),
+            &ddim_frames,
+        );
+        assert_eq!(
+            d_ddim.stage_state,
+            TwoStageState::Verified,
+            "True Ddim must pass: {}",
+            d_ddim.last_reject_reason
+        );
+        assert_eq!(d_ddim.latched_symbol, "Ddim");
+
+        // 3. True Bdim (x2343x -> B2=47, F3=53, B3=59, D4=62) must still verify as Bdim!
+        let bdim_frames = synth_voicing_cqt_frames(
+            &[(47.0, 1.0), (53.0, 0.95), (59.0, 0.90), (62.0, 0.95)],
+            false,
+        );
+        let bdim_probs = make_probs_for_chord(11, ChordQuality::Dim, 0.90, 2, 0.04);
+        let d_bdim = run_verifier_on_frames(
+            LiveVocabMode::Pro,
+            false,
+            &bdim_probs,
+            &make_bass_probs(11, 0.90, 11),
+            &bdim_frames,
+        );
+        assert_eq!(
+            d_bdim.stage_state,
+            TwoStageState::Verified,
+            "True Bdim must pass: {}",
+            d_bdim.last_reject_reason
+        );
+        assert_eq!(d_bdim.latched_symbol, "Bdim");
+
+        // 4. True Bm7b5 (x2323x -> B2=47, F3=53, A3=57, D4=62) must still verify as Bm7b5!
+        let bm7b5_frames = synth_voicing_cqt_frames(
+            &[(47.0, 1.0), (53.0, 0.95), (57.0, 0.95), (62.0, 0.95)],
+            false,
+        );
+        let bm7b5_probs = make_probs_for_chord(11, ChordQuality::Hdim7, 0.90, 2, 0.04);
+        let d_bm7b5 = run_verifier_on_frames(
+            LiveVocabMode::Pro,
+            false,
+            &bm7b5_probs,
+            &make_bass_probs(11, 0.90, 11),
+            &bm7b5_frames,
+        );
+        assert_eq!(
+            d_bm7b5.stage_state,
+            TwoStageState::Verified,
+            "True Bm7b5 must pass: {}",
+            d_bm7b5.last_reject_reason
+        );
+        assert_eq!(d_bm7b5.latched_symbol, "Bm7b5");
     }
 }

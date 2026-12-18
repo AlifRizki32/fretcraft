@@ -5,15 +5,22 @@ import type {
   LiveVocabModeId,
 } from '../types/fretcraft';
 
+export const DEFAULT_DIAG_MAX_EVENTS = 200;
+
 export interface DiagnosticTraceEvent {
   t: number;
   stageState: string;
+  latchedSymbol: string;
+  evalCandidate: string;
   lastRejectReason: string;
   rejectDetail: string;
   pRoot: number;
   margin: number;
   chromaSim: number;
   inChordEnergy: number;
+  evalLlrMargin: number;
+  evalPeakRmsDb: number;
+  agcGainDb: number;
   gateOpen: boolean;
   rmsDb: number;
   resetGen: number;
@@ -22,6 +29,16 @@ export interface DiagnosticTraceEvent {
   verifyPath?: string;
   qualityPath?: string;
   fusedPost?: number;
+}
+
+export type LiveDiagEvent = DiagnosticTraceEvent;
+
+export interface LiveDiagEventOverrides {
+  latchedSymbol?: string;
+  evalCandidate?: string;
+  evalLlrMargin?: number;
+  evalPeakRmsDb?: number;
+  agcGainDb?: number;
 }
 
 export function resolveSlashEnabled(
@@ -64,30 +81,42 @@ export function rejectHintKey(code: string | undefined): TranslationKey | null {
   }
 }
 
+function roundFinite(value: number | undefined, fallback: number, digits: number): number {
+  const num = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const rounded = Number(num.toFixed(digits));
+  return rounded === 0 ? 0 : rounded;
+}
+
 export function pushDiagEvent(
   ring: DiagnosticTraceEvent[],
   update: LiveChordUpdate,
-  max = 20
+  max = DEFAULT_DIAG_MAX_EVENTS,
+  overrides?: LiveDiagEventOverrides
 ): DiagnosticTraceEvent[] {
   const detail = String(update.lastRejectReason ?? 'none').slice(0, 200);
   const ev: DiagnosticTraceEvent = {
-    t: Number((update.timestampSec ?? 0).toFixed(3)),
+    t: roundFinite(update.timestampSec, 0, 3),
     stageState: update.stageState ?? 'idle',
+    latchedSymbol: overrides?.latchedSymbol ?? update.committed?.symbol ?? 'N',
+    evalCandidate: overrides?.evalCandidate ?? update.evalCandidate ?? 'N',
     lastRejectReason: update.rejectCode ?? 'none',
     rejectDetail: detail,
-    pRoot: Number((update.evalPRoot ?? update.verifiedConfidence ?? 0).toFixed(3)),
-    margin: Number((update.evalMargin ?? 0).toFixed(3)),
-    chromaSim: Number((update.evalChromaSim ?? update.chromaAgreement ?? 0).toFixed(3)),
-    inChordEnergy: Number((update.evalInChordEnergy ?? update.inChordEnergyRatio ?? 0).toFixed(3)),
+    pRoot: roundFinite(update.evalPRoot ?? update.verifiedConfidence, 0, 3),
+    margin: roundFinite(update.evalMargin, 0, 3),
+    chromaSim: roundFinite(update.evalChromaSim ?? update.chromaAgreement, 0, 3),
+    inChordEnergy: roundFinite(update.evalInChordEnergy ?? update.inChordEnergyRatio, 0, 3),
+    evalLlrMargin: roundFinite(overrides?.evalLlrMargin ?? update.evalLlrMargin, 0, 4),
+    evalPeakRmsDb: roundFinite(overrides?.evalPeakRmsDb ?? update.evalPeakRmsDb, -96, 1),
+    agcGainDb: roundFinite(overrides?.agcGainDb ?? update.agcGainDb, 0, 2),
     gateOpen: Boolean(update.gateOpen),
-    rmsDb: Number((update.rmsDb ?? -120).toFixed(1)),
+    rmsDb: roundFinite(update.rmsDb, -120, 1),
     resetGen: update.resetGen ?? 0,
     verifySeq: update.verifySeq ?? 0,
     cycleHops: update.cycleHops ?? 0,
     verifyPath: update.verifyPath ?? 'none',
     qualityPath: update.qualityPath ?? 'none',
     ...(update.evalFusedPost !== undefined
-      ? { fusedPost: Number(update.evalFusedPost.toFixed(4)) }
+      ? { fusedPost: roundFinite(update.evalFusedPost, 0, 4) }
       : {}),
   };
   const next = [...ring, ev];

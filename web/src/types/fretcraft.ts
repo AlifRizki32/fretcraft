@@ -272,6 +272,7 @@ export interface LiveChordUpdate {
   evalInChordEnergy?: number;
   evalPeakRmsDb?: number;
   evalFusedPost?: number;
+  evalLlrMargin?: number;
   polyphonyNeff: number;
   transientHoldActive: boolean;
   confirmStreak: number;

@@ -746,6 +746,7 @@ function handleLiveResetLatch(req: Extract<WorkerRequest, { type: 'live_reset_la
     evalChromaSim: 0,
     evalInChordEnergy: 0,
     evalPeakRmsDb: -96,
+    evalLlrMargin: 0,
     polyphonyNeff: 1,
     transientHoldActive: false,
     confirmStreak: 0,
@@ -1076,6 +1077,12 @@ async function drainLiveQueue(): Promise<void> {
             evalInChordEnergy: Number((tsDec.eval_in_chord_energy ?? 0).toFixed(4)),
             evalPeakRmsDb: Number((tsDec.eval_peak_rms_db ?? -96).toFixed(1)),
             evalFusedPost: Number((tsDec.eval_fused_post ?? 0).toFixed(4)),
+            evalLlrMargin: Number(
+              (typeof tsDec.eval_llr_margin === 'number' && Number.isFinite(tsDec.eval_llr_margin)
+                ? tsDec.eval_llr_margin
+                : 0
+              ).toFixed(4)
+            ) + 0,
             polyphonyNeff: Number(alignedSide.n_eff.toFixed(2)),
             transientHoldActive: tsDec.stage_state === 'analyzing',
             confirmStreak: 0,

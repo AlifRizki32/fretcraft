@@ -14,6 +14,7 @@ import {
 } from '../lib/liveHistory';
 import {
   buildDiagTraceJson,
+  DEFAULT_DIAG_MAX_EVENTS,
   pushDiagEvent,
   rejectHintKey,
   resolveSlashEnabled,
@@ -439,7 +440,18 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
     if (shouldLog) {
       lastDiagStageRef.current = st;
       lastDiagRejSeqRef.current = rSeq;
-      diagEventsRef.current = pushDiagEvent(diagEventsRef.current, latestUpdate, 20);
+      diagEventsRef.current = pushDiagEvent(
+        diagEventsRef.current,
+        latestUpdate,
+        DEFAULT_DIAG_MAX_EVENTS,
+        {
+          latchedSymbol: latestUpdate.committed?.symbol ?? 'N',
+          evalCandidate: latestUpdate.evalCandidate ?? 'N',
+          evalLlrMargin: latestUpdate.evalLlrMargin ?? 0,
+          evalPeakRmsDb: latestUpdate.evalPeakRmsDb ?? -96,
+          agcGainDb: latestUpdate.agcGainDb ?? 0,
+        }
+      );
     }
   }, [latestUpdate, micActive, detectionMode]);
 
