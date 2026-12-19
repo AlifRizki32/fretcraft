@@ -17,11 +17,13 @@ pub mod live_smoother;
 pub mod noise_gate;
 pub mod resample;
 pub mod stream;
+pub mod studio_decoder;
 pub mod tuning;
 pub mod two_stage;
 pub mod viterbi;
 pub mod voicing;
 
+pub use studio_decoder::{decode_studio_song, StudioVocabMode};
 pub use two_stage::{
     extract_cqt_chroma_12, TwoStageChordVerifier, TwoStageConfig, TwoStageDecision, TwoStageState,
 };

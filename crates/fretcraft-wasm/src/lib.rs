@@ -8,13 +8,17 @@ use fretcraft_core::live_smoother::{
     LiveChordSmoother as CoreLiveChordSmoother, LiveSmootherConfig, LiveStabilityPreset,
 };
 use fretcraft_core::noise_gate::{
-    evaluate_live_side_channel as core_eval_side_channel, LiveAgcConfig,
-    LiveNoiseGate as CoreLiveNoiseGate, NoiseGateConfig, NoiseGatePreset,
+    compute_whitened_cqt_1x, evaluate_live_side_channel as core_eval_side_channel,
+    verify_octave_order_slash_bass, LiveAgcConfig, LiveNoiseGate as CoreLiveNoiseGate,
+    NoiseGateConfig, NoiseGatePreset,
 };
 use fretcraft_core::resample::{
     resample_batch as core_resample_batch, AudioResampler as CoreResampler,
 };
 use fretcraft_core::stream::{Frame, StreamConfig, StreamProcessor as CoreStreamProcessor};
+use fretcraft_core::studio_decoder::{
+    decode_studio_song as core_decode_studio_song, StudioVocabMode,
+};
 use fretcraft_core::tuning::TuningConfig;
 use fretcraft_core::two_stage::{TwoStageChordVerifier as CoreTwoStageVerifier, TwoStageConfig};
 use fretcraft_core::viterbi::{
@@ -968,6 +972,55 @@ pub fn evaluate_live_side_channel(
     serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
+/// Offline File Studio Song Decoder (`Stage 06O`, 0-GPU) combining boundary-coupled
+/// margin-adaptive HSMM + segment-interior tail-free cardinality-neutral acoustic rescore +
+/// `P1.4a` Power5 protection + verified bass-root coherence. Returns the exact same JSON shape as
+/// `WasmFactoredHsmm::decode` (`{ total_score, frame_states, segments }`).
+#[wasm_bindgen]
+pub fn decode_studio_song_wasm(
+    raw_log_probs_flat: &[f32],
+    bass_log_probs_flat: &[f32],
+    boundary_probs: &[f32],
+    raw_log_cqt_flat: &[f32],
+    hop_sec: f32,
+    vocab_mode: Option<String>,
+) -> Result<JsValue, JsValue> {
+    let mode = vocab_mode
+        .as_deref()
+        .map(StudioVocabMode::from_name)
+        .unwrap_or(StudioVocabMode::Pro);
+    let res = core_decode_studio_song(
+        raw_log_probs_flat,
+        bass_log_probs_flat,
+        boundary_probs,
+        raw_log_cqt_flat,
+        hop_sec,
+        mode,
+    )
+    .map_err(to_js_err)?;
+    let out = JsHsmmResult {
+        total_score: res.total_score,
+        frame_states: res.frame_states,
+        segments: res.segments,
+    };
+    serde_wasm_bindgen::to_value(&out).map_err(|e| JsValue::from_str(&e.to_string()))
+}
+
+/// Octave-Order low-CQT fundamental guard (`bins 0..66`, `D2..G#4`) exported for File Studio
+/// slash-bass post-filtering without touching `FactoredHsmm` (`Stage 06N`).
+#[wasm_bindgen]
+pub fn is_slash_bass_octave_verified_wasm(
+    raw_log_cqt_1x: &[f32],
+    root_pc: u8,
+    bass_pc: u8,
+) -> bool {
+    let Ok(arr): Result<[f32; NUM_CQT_BINS], _> = raw_log_cqt_1x.try_into() else {
+        return false;
+    };
+    let whitened = compute_whitened_cqt_1x(&arr);
+    verify_octave_order_slash_bass(&whitened, root_pc, bass_pc)
+}
+
 /// Two-Stage "Verify-Before-Display" Beginner Precision Verifier (`RFC-0010`).
 #[wasm_bindgen]
 pub struct WasmTwoStageVerifier {
@@ -1033,6 +1086,30 @@ impl WasmTwoStageVerifier {
         harmonicity: f32,
         positive_flux: f32,
     ) -> Result<JsValue, JsValue> {
+        self.step_with_boundary(
+            probs133,
+            bass_probs,
+            raw_log_cqt_1x,
+            gate_open,
+            rms_db,
+            harmonicity,
+            positive_flux,
+            0.0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_boundary(
+        &mut self,
+        probs133: &[f32],
+        bass_probs: &[f32],
+        raw_log_cqt_1x: &[f32],
+        gate_open: bool,
+        rms_db: f32,
+        harmonicity: f32,
+        positive_flux: f32,
+        boundary_prob: f32,
+    ) -> Result<JsValue, JsValue> {
         let p_arr: [f32; NUM_CHORD_STATES] = probs133
             .try_into()
             .map_err(|_| JsValue::from_str("probs133 length mismatch (expected 133)"))?;
@@ -1042,7 +1119,7 @@ impl WasmTwoStageVerifier {
         let cqt_arr: [f32; NUM_CQT_BINS] = raw_log_cqt_1x
             .try_into()
             .map_err(|_| JsValue::from_str("raw_log_cqt_1x length mismatch (expected 144)"))?;
-        let dec = self.inner.step(
+        let dec = self.inner.step_with_boundary(
             &p_arr,
             &b_arr,
             &cqt_arr,
@@ -1050,6 +1127,7 @@ impl WasmTwoStageVerifier {
             rms_db,
             harmonicity,
             positive_flux,
+            boundary_prob,
         );
         serde_wasm_bindgen::to_value(&dec).map_err(|e| JsValue::from_str(&e.to_string()))
     }

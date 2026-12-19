@@ -16,6 +16,7 @@
 import * as ort from 'onnxruntime-web/wasm';
 import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import initWasm, {
+  decode_studio_song_wasm,
   evaluate_live_side_channel,
   WasmFactoredHsmm,
   WasmLiveDecoder,
@@ -27,6 +28,15 @@ import initWasm, {
   WasmVoicingSolver,
 } from '@wasm/fretcraft_wasm.js';
 import { DSP_CONTRACT, getPinnedModelSpec } from '../lib/cdnPins';
+import { normalizeStudioAudioPcm } from '../lib/studioAudioNorm';
+import {
+  buildStudioAnalysisResult,
+  DEFAULT_STUDIO_VOCAB_MODE,
+  flattenRawLogCqtFrames,
+  redecodeCachedStudioSong,
+  type RawStudioDecodeResult,
+  type StudioPass1Cache,
+} from '../lib/studioDecodeState';
 import {
   buildNormalizedCausalWindow,
   combineFactoredLogProbs133,
@@ -62,8 +72,7 @@ import type {
   ModelManifestJson,
   ModelPrecision,
   OptimizationProfileId,
-  StudioAnalysisResult,
-  StudioSegment,
+  StudioVocabModeId,
   TrackId,
   TuningId,
   TwoStageStateId,
@@ -165,6 +174,19 @@ interface WasmTwoStageDecisionJs {
   eval_llr_margin?: number;
 }
 
+type WasmTwoStageVerifierInstance = Omit<WasmTwoStageVerifier, 'step_with_boundary'> & {
+  step_with_boundary?: (
+    probs133: Float32Array | number[],
+    bassProbs: Float32Array | number[],
+    rawLogCqt1x: Float32Array | number[],
+    gateOpen: boolean,
+    rmsDb: number,
+    harmonicity: number,
+    positiveFlux: number,
+    boundaryProb: number
+  ) => WasmTwoStageDecisionJs;
+};
+
 interface WasmLiveDecisionJs {
   frame_index: number;
   tentative_state: number;
@@ -223,6 +245,7 @@ let normMean = new Float32Array(NUM_CQT_BINS);
 let normStd = new Float32Array(NUM_CQT_BINS).fill(1.0);
 let hsmmDecoder: WasmFactoredHsmm | null = null;
 let voicingSolver: WasmVoicingSolver | null = null;
+let studioPass1Cache: StudioPass1Cache | null = null;
 
 // Live streaming runtime state
 let liveActive = false;
@@ -231,7 +254,7 @@ let streamProc: WasmStreamProcessor | null = null;
 let liveDecoder: WasmLiveDecoder | null = null;
 let liveNoiseGate: WasmLiveNoiseGate | null = null;
 let liveSmoother: WasmLiveSmoother | null = null;
-let twoStageVerifier: WasmTwoStageVerifier | null = null;
+let twoStageVerifier: WasmTwoStageVerifierInstance | null = null;
 let liveVoicingTracker: WasmLiveVoicingTracker | null = null;
 let liveRingBuffer: Float32Array[] = [];
 let liveMetaRing: Array<{
@@ -418,6 +441,7 @@ async function handleInitModel(
   activeManifest = manifest;
   normMean = Float32Array.from(manifest.norm_stats.mean);
   normStd = Float32Array.from(manifest.norm_stats.std);
+  studioPass1Cache = null;
   rebuildHsmmFromManifest(manifest);
 
   const combinedSource: CacheSource =
@@ -954,14 +978,27 @@ async function drainLiveQueue(): Promise<void> {
             bassProbsBuf[b] = Math.exp(bassLp[b]);
           }
 
-          const tsDec = twoStageVerifier.step(
-            probs133Buf,
-            bassProbsBuf,
-            alignedFr.raw_log_cqt,
-            alignedGate.gate_open,
-            alignedGate.rms_db,
-            alignedGate.harmonicity_score,
-            positiveFlux
+          const tsDec = (
+            typeof twoStageVerifier.step_with_boundary === 'function'
+              ? twoStageVerifier.step_with_boundary(
+                  probs133Buf,
+                  bassProbsBuf,
+                  alignedFr.raw_log_cqt,
+                  alignedGate.gate_open,
+                  alignedGate.rms_db,
+                  alignedGate.harmonicity_score,
+                  positiveFlux,
+                  bndProb
+                )
+              : twoStageVerifier.step(
+                  probs133Buf,
+                  bassProbsBuf,
+                  alignedFr.raw_log_cqt,
+                  alignedGate.gate_open,
+                  alignedGate.rms_db,
+                  alignedGate.harmonicity_score,
+                  positiveFlux
+                )
           ) as WasmTwoStageDecisionJs;
           if (tsDec.newly_verified) {
             liveVerifySeq += 1;
@@ -1389,6 +1426,11 @@ async function handleStudioAnalyze(
 
   const tStart = performance.now();
   const dsp = getDspParams();
+  studioPass1Cache = null;
+
+  // Stage 06N: Clamped active-frame loudness normalization for offline File Studio only
+  // (pass-through deadband [-26, -14] dBFS; Live Mic untouched).
+  const { pcm: studioSamples } = normalizeStudioAudioPcm(req.samples, req.sampleRate);
 
   // Stage 1: Streaming-parity WASM DSP (live_hpf_enabled=false to preserve exact P1/P2/P3 parity)
   post({ type: 'studio_progress', requestId: req.requestId, stage: 'dsp', percent: 2 });
@@ -1406,21 +1448,23 @@ async function handleStudioAnalyze(
   );
 
   const rawFrames: Float32Array[] = [];
+  const rawLogCqtFrames: Float32Array[] = [];
   let centsWeightedSum = 0;
   let centsWeightTotal = 0;
 
   try {
     const chunkLen = Math.max(4096, req.sampleRate); // ~1 second per progress update
-    for (let off = 0; off < req.samples.length; off += chunkLen) {
-      const slice = req.samples.subarray(off, Math.min(req.samples.length, off + chunkLen));
+    for (let off = 0; off < studioSamples.length; off += chunkLen) {
+      const slice = studioSamples.subarray(off, Math.min(studioSamples.length, off + chunkLen));
       const chunkFrames = proc.push(slice) as WasmStreamFrameJs[];
       for (const fr of chunkFrames) {
         rawFrames.push(Float32Array.from(fr.tuned_log_cqt));
+        rawLogCqtFrames.push(Float32Array.from(fr.raw_log_cqt));
         const w = Math.max(0.05, fr.tuning_confidence);
         centsWeightedSum += fr.tuning_cents * w;
         centsWeightTotal += w;
       }
-      const frac = Math.min(1, (off + slice.length) / Math.max(1, req.samples.length));
+      const frac = Math.min(1, (off + slice.length) / Math.max(1, studioSamples.length));
       post({
         type: 'studio_progress',
         requestId: req.requestId,
@@ -1431,6 +1475,7 @@ async function handleStudioAnalyze(
     const tailFrames = proc.flush() as WasmStreamFrameJs[];
     for (const fr of tailFrames) {
       rawFrames.push(Float32Array.from(fr.tuned_log_cqt));
+      rawLogCqtFrames.push(Float32Array.from(fr.raw_log_cqt));
     }
   } finally {
     proc.free();
@@ -1438,13 +1483,14 @@ async function handleStudioAnalyze(
   const tDsp1 = performance.now();
 
   const numFrames = rawFrames.length;
-  const durationSec = req.samples.length / req.sampleRate;
+  const durationSec = studioSamples.length / req.sampleRate;
   const meanTuningCents = centsWeightTotal > 0 ? centsWeightedSum / centsWeightTotal : 0;
 
   // Stage 2: Batched ONNX Runtime Web WASM Inference
   const tInf0 = performance.now();
   const chordLpFlat = new Float32Array(numFrames * NUM_CHORD_STATES);
   const bassLpFlat = new Float32Array(numFrames * NUM_BASS_CLASSES);
+  const boundaryProbs = new Float32Array(numFrames);
   const batchSize = 32;
   const inputName = session.inputNames[0] ?? 'cqt_window';
 
@@ -1469,6 +1515,7 @@ async function handleStudioAnalyze(
     const rData = outputs.root_logits.data as Float32Array;
     const qData = outputs.quality_logits.data as Float32Array;
     const bData = outputs.bass_logits.data as Float32Array;
+    const bndData = outputs.boundary_prob.data as Float32Array;
 
     for (let i = 0; i < bLen; i++) {
       const frameIdx = s0 + i;
@@ -1481,6 +1528,7 @@ async function handleStudioAnalyze(
         frameIdx * NUM_CHORD_STATES
       );
       logSoftmaxInto(bData, i * NUM_BASS_CLASSES, NUM_BASS_CLASSES, bassLpFlat, frameIdx * NUM_BASS_CLASSES);
+      boundaryProbs[frameIdx] = Math.min(1, Math.max(0, Number(bndData[i] ?? 0)));
     }
 
     inputTensor.dispose();
@@ -1499,67 +1547,51 @@ async function handleStudioAnalyze(
   }
   const tInf1 = performance.now();
 
-  // Stage 3: Factored HSMM Offline Decoding
-  post({ type: 'studio_progress', requestId: req.requestId, stage: 'hsmm', percent: 85 });
-  const tHsmm0 = performance.now();
-  const hsmmOut =
-    numFrames > 0
-      ? (hsmmDecoder.decode(chordLpFlat, numFrames, bassLpFlat) as WasmHsmmResultJs)
-      : { total_score: 0, frame_states: [], segments: [] };
-  const tHsmm1 = performance.now();
-
-  // Stage 4: Ergonomic DP Voicing + Smart Auto-Capo (0..7)
-  post({ type: 'studio_progress', requestId: req.requestId, stage: 'voicing', percent: 93 });
-  const tVoic0 = performance.now();
   const hopSec = dsp.hopSize / dsp.sampleRate;
-  const segSpecs = hsmmOut.segments.map((seg) => ({
-    state: seg.state,
-    bass: seg.bass ?? null,
-  }));
-  const solved = solveStudioVoicings(segSpecs, req.tuning, req.profile, req.capo);
-  const tVoic1 = performance.now();
+  const vocabMode: StudioVocabModeId = req.vocabMode ?? DEFAULT_STUDIO_VOCAB_MODE;
+  const rawLogCqtFlat = flattenRawLogCqtFrames(rawLogCqtFrames, NUM_CQT_BINS);
 
-  const segments: StudioSegment[] = hsmmOut.segments.map((seg, idx) => {
-    const startSec = seg.start_frame * hopSec;
-    const endSec = Math.min(durationSec, (seg.start_frame + seg.duration) * hopSec);
-    return {
-      index: idx,
-      startFrame: seg.start_frame,
-      durationFrames: seg.duration,
-      startSec,
-      endSec: Math.max(startSec, endSec),
-      state: seg.state,
-      bass: seg.bass ?? null,
-      symbol: stateBassToSymbol(seg.state, seg.bass),
-      harte: stateBassToHarte(seg.state, seg.bass),
-      voicing: solved.voicings[idx],
-    };
-  });
-
-  const totalMs = performance.now() - tStart;
-  const rtf = durationSec > 0 ? totalMs / 1000 / durationSec : 0;
-
-  const result: StudioAnalysisResult = {
+  const cache: StudioPass1Cache = {
     fileName: req.fileName,
     durationSec,
     sampleRateHz: req.sampleRate,
     numFrames,
     meanTuningCents,
+    hopSec,
+    chordLpFlat,
+    bassLpFlat,
+    boundaryProbs,
+    rawLogCqtFlat,
+    dspMs: tDsp1 - tDsp0,
+    inferMs: tInf1 - tInf0,
     tuning: req.tuning,
     profile: req.profile,
-    activeCapo: solved.activeCapo,
-    totalVoicingCost: solved.totalCost,
-    segments,
-    autoCapo: solved.autoCapo,
-    timings: {
-      dspMs: Number((tDsp1 - tDsp0).toFixed(1)),
-      inferMs: Number((tInf1 - tInf0).toFixed(1)),
-      hsmmMs: Number((tHsmm1 - tHsmm0).toFixed(1)),
-      voicingMs: Number((tVoic1 - tVoic0).toFixed(1)),
-      totalMs: Number(totalMs.toFixed(1)),
-      rtf: Number(rtf.toFixed(4)),
-    },
+    capo: req.capo,
+    vocabMode,
   };
+  studioPass1Cache = cache;
+
+  // Stage 3 & 4: Stage 06O Boundary-Coupled Song HSMM + Interior Rescore + Ergonomic DP Voicing
+  const result = buildStudioAnalysisResult({
+    cache,
+    vocabMode,
+    tuning: req.tuning,
+    profile: req.profile,
+    capo: req.capo,
+    decodeSong: (lp, bp, bnd, cqt, hs, vm) =>
+      decode_studio_song_wasm(lp, bp, bnd, cqt, hs, vm) as RawStudioDecodeResult,
+    solveVoicings: solveStudioVoicings,
+    includePass1Timings: true,
+    wallStartMs: tStart,
+    onStage: (stage) => {
+      post({
+        type: 'studio_progress',
+        requestId: req.requestId,
+        stage,
+        percent: stage === 'hsmm' ? 85 : 93,
+      });
+    },
+  });
 
   post({ type: 'studio_result', requestId: req.requestId, result });
 }
@@ -2026,6 +2058,41 @@ async function handleLiveDiagnosePcm(
 
   post({ type: 'live_diagnostic_report', requestId: req.requestId, report });
 }
+function handleStudioRedecode(
+  req: Extract<WorkerRequest, { type: 'studio_redecode' | 'studio-redecode' }>
+): void {
+  if (!wasmInitialized || !voicingSolver) {
+    post({
+      type: 'error',
+      requestId: req.requestId,
+      code: 'WASM_NOT_READY',
+      message: 'WASM song decoder is not ready.',
+    });
+    return;
+  }
+  if (!studioPass1Cache) {
+    post({
+      type: 'error',
+      requestId: req.requestId,
+      code: 'NO_STUDIO_CACHE',
+      message: 'No cached File Studio analysis available for re-decode.',
+    });
+    return;
+  }
+  const { result, nextCache } = redecodeCachedStudioSong({
+    cache: studioPass1Cache,
+    vocabMode: req.vocabMode,
+    tuning: req.tuning,
+    profile: req.profile,
+    capo: req.capo,
+    decodeSong: (lp, bp, bnd, cqt, hs, vm) =>
+      decode_studio_song_wasm(lp, bp, bnd, cqt, hs, vm) as RawStudioDecodeResult,
+    solveVoicings: solveStudioVoicings,
+  });
+  studioPass1Cache = nextCache;
+  post({ type: 'studio_result', requestId: req.requestId, result });
+}
+
 function handleStudioRevoice(req: Extract<WorkerRequest, { type: 'studio_revoice' }>): void {
   if (!wasmInitialized || !voicingSolver) {
     post({
@@ -2035,6 +2102,14 @@ function handleStudioRevoice(req: Extract<WorkerRequest, { type: 'studio_revoice
       message: 'WASM voicing solver is not ready.',
     });
     return;
+  }
+  if (studioPass1Cache) {
+    studioPass1Cache = {
+      ...studioPass1Cache,
+      tuning: req.tuning,
+      profile: req.profile,
+      capo: req.capo,
+    };
   }
   const solved = solveStudioVoicings(req.segments, req.tuning, req.profile, req.capo);
   const nonNullVoicings = solved.voicings.map(
@@ -2120,6 +2195,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       case 'studio_analyze':
         await handleStudioAnalyze(req);
+        break;
+      case 'studio_redecode':
+      case 'studio-redecode':
+        handleStudioRedecode(req);
         break;
       case 'studio_revoice':
         handleStudioRevoice(req);

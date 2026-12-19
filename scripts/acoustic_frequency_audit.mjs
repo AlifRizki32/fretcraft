@@ -456,6 +456,62 @@ export function synthGuitarChord(opts) {
   return out;
 }
 
+/** Synthesizes a continuous multi-chord progression with realistic physical ring-over tails (Stage 06N). */
+export function synthContinuousProgression(chords, chordDurSec, opts = {}) {
+  const gprof = GUITAR_PROFILES[opts.guitar ?? 'steel_acoustic'] ?? GUITAR_PROFILES.steel_acoustic;
+  const preRoll = 0.70;
+  const totalSec = preRoll + chords.length * chordDurSec + 0.65;
+  const nSamp = Math.round(totalSec * SR);
+  const dry = new Float32Array(nSamp);
+  const rng = mulberry32(opts.seed ?? 77_010);
+  const groundTruth = [];
+
+  for (let cIdx = 0; cIdx < chords.length; cIdx++) {
+    const ch = chords[cIdx];
+    const t0 = preRoll + cIdx * chordDurSec;
+    const tEnd = t0 + chordDurSec;
+    groundTruth.push({ index: cIdx, target: ch.target, start: t0, end: tEnd });
+    const strings = shapeToStrings(ch.shape);
+    const per = 0.72 / Math.sqrt(Math.max(1, strings.length));
+    const strums = chordDurSec >= 1.8 ? [[t0, 1.0], [t0 + chordDurSec * 0.5, 0.78]] : [[t0, 1.0]];
+    for (let sIdx = 0; sIdx < strums.length; sIdx++) {
+      const [onset, mul] = strums[sIdx];
+      const isLast = sIdx === strums.length - 1;
+      const nextT = isLast ? tEnd : strums[sIdx + 1][0];
+      strings.forEach((st, idx) => {
+        const frac = strings.length > 1 ? idx / (strings.length - 1) : 0;
+        const stag = Math.max(0, frac * gprof.strumSpreadSec + (rng() - 0.5) * 0.003);
+        const tailExtra = st.stringIdx <= 2 || st.fret === 0 ? 0.68 : 0.40;
+        const noteEnd = isLast ? Math.min(totalSec - 0.05, tEnd + tailExtra) : nextT + 0.12;
+        const vel = Math.pow(10, ((rng() * 2 - 1) * 1.4) / 20);
+        renderStiffString(dry, st, onset + stag, noteEnd, per * mul * vel, rng, gprof, (rng() - 0.5) * 4, 0, st.stringIdx <= 1 ? 1.35 : 0.85);
+      });
+    }
+  }
+
+  for (const pk of gprof.bodyPeaks) biquadPeak(dry, pk.fc, pk.q, pk.gDb);
+  schroederDamped(dry, opts.rt60 ?? 0.50, opts.wet ?? 0.38);
+
+  const a0 = Math.round(preRoll * SR);
+  const a1 = Math.round((preRoll + chords.length * chordDurSec) * SR);
+  let sq = 0;
+  for (let i = a0; i < a1; i++) sq += dry[i] * dry[i];
+  const scale = Math.pow(10, (opts.rmsDb ?? -20) / 20) / Math.max(1e-9, Math.sqrt(sq / Math.max(1, a1 - a0)));
+
+  const nr = mulberry32((opts.seed ?? 77_010) ^ 0x517cc1b7);
+  const out = new Float32Array(nSamp);
+  let b0 = 0, b1 = 0, b2 = 0;
+  const nAmp = Math.pow(10, -62 / 20) * 0.18;
+  for (let i = 0; i < nSamp; i++) {
+    const wv = nr() * 2 - 1;
+    b0 = 0.99765 * b0 + wv * 0.099046;
+    b1 = 0.963 * b1 + wv * 0.2965164;
+    b2 = 0.57 * b2 + wv * 1.0526913;
+    out[i] = Math.max(-0.98, Math.min(0.98, dry[i] * scale + (b0 + b1 + b2 + wv * 0.1848) * nAmp));
+  }
+  return { pcm: out, groundTruth };
+}
+
 // ============================================================================
 // Exact Production WASM + ONNX Track B INT8 Pipeline Runner
 // ============================================================================
@@ -543,6 +599,7 @@ async function runPipeline(pcm, ctx, pipeOpts = {}) {
         const o = await ctx.session.run({ [ctx.inputName]: tensor });
         const p = probs133(o.root_logits.data, o.quality_logits.data);
         const bp = Float32Array.from(logSoftmax(o.bass_logits.data, 0, 13), Math.exp);
+        const bndProb = Math.min(1, Math.max(0, Number(o.boundary_prob.data[0] ?? 0)));
         tensor.dispose();
         o.root_logits.dispose();
         o.quality_logits.dispose();
@@ -566,7 +623,10 @@ async function runPipeline(pcm, ctx, pipeOpts = {}) {
           flux = pd / (pe + 0.05);
         }
 
-        const d = ver.step(p, bp, raw, al.g.gate_open, al.g.rms_db, al.g.harmonicity_score, flux);
+        const d =
+          typeof ver.step_with_boundary === 'function'
+            ? ver.step_with_boundary(p, bp, raw, al.g.gate_open, al.g.rms_db, al.g.harmonicity_score, flux, bndProb)
+            : ver.step(p, bp, raw, al.g.gate_open, al.g.rms_db, al.g.harmonicity_score, flux);
         if (d.newly_verified) {
           events.push({
             ts: Number(al.fr.timestamp_sec.toFixed(3)),
@@ -578,6 +638,7 @@ async function runPipeline(pcm, ctx, pipeOpts = {}) {
             ice: Number((d.eval_in_chord_energy ?? 0).toFixed(3)),
             llr: Number((d.eval_llr_margin ?? 0).toFixed(3)),
             qpath: d.quality_path,
+            rearm: d.last_rearm ?? 'none',
             code: 'none',
             src: 'verified',
           });
@@ -683,6 +744,69 @@ async function main() {
       else if (sp.expectGateClosed) pass = ev === null;
       else pass = ev?.kind === 'verified' && ev.sym === sp.target;
       coreResults.push({ id: sp.id, group: sp.group, target: sp.target, pass, event: ev });
+    }
+
+    // 1b. Stage 06N Continuous Ring-Over & Same-Root Legato Regression Checks
+    const continuousSpecs = [
+      {
+        id: 'ring_over_CGAmF_110bpm',
+        group: 'stage06n_continuous',
+        chordDurSec: 2.18,
+        chords: [
+          { target: 'C', shape: 'x32010' },
+          { target: 'G', shape: '320003' },
+          { target: 'Am', shape: 'x02210' },
+          { target: 'F', shape: '133211' },
+        ],
+        maxTransitionLagMs: 950,
+      },
+      {
+        id: 'same_root_legato_C_Cmaj7_C7_C',
+        group: 'stage06n_same_root_legato',
+        chordDurSec: 2.0,
+        chords: [
+          { target: 'C', shape: 'x32010' },
+          { target: 'Cmaj7', shape: 'x32000' },
+          { target: 'C7', shape: 'x32310' },
+          { target: 'C', shape: 'x32010' },
+        ],
+        maxTransitionLagMs: 650,
+      },
+      {
+        id: 'same_root_legato_G_Gsus4_G7_G',
+        group: 'stage06n_same_root_legato',
+        chordDurSec: 2.0,
+        chords: [
+          { target: 'G', shape: '320003' },
+          { target: 'Gsus4', shape: '355533' },
+          { target: 'G7', shape: '320001' },
+          { target: 'G', shape: '320003' },
+        ],
+        maxTransitionLagMs: 650,
+      },
+    ];
+    for (const cs of continuousSpecs) {
+      const { pcm, groundTruth } = synthContinuousProgression(cs.chords, cs.chordDurSec, { seed: 77_010 });
+      const res = await runPipeline(pcm, ctx, { onsetRef: 0.70 });
+      const vers = res.events.filter((e) => e.kind === 'verified');
+      let hit = 0;
+      const lags = [];
+      for (const gt of groundTruth) {
+        const match = vers.find((e) => e.ts >= gt.start && e.ts < gt.end && e.sym === gt.target);
+        if (match) {
+          hit += 1;
+          if (gt.index > 0) lags.push(Math.round((match.ts - gt.start) * 1000));
+        }
+      }
+      const meanLagMs = lags.length ? Math.round(lags.reduce((a, b) => a + b, 0) / lags.length) : null;
+      const pass = hit === groundTruth.length && (meanLagMs === null || meanLagMs <= cs.maxTransitionLagMs);
+      coreResults.push({
+        id: cs.id,
+        group: cs.group,
+        target: cs.chords.map((c) => c.target).join('->'),
+        pass,
+        event: { hit, total: groundTruth.length, mean_lag_ms: meanLagMs, verified: vers.map((e) => `${e.sym}@${e.ts}(${e.rearm})`) },
+      });
     }
 
     // 2. Multi-guitar x multi-mic chord matrix (compact in default mode, full 288-trial in --full)

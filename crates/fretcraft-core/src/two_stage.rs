@@ -49,6 +49,16 @@ const ACTR_MIN_ALT_SIM_ADV: f32 = 0.025;
 /// monotonic decay tail (`1.0 dB` sits below `soft_onset_rms_db = 2.5 dB` so soft legato plucks
 /// still rebound, while staying above per-hop RMS jitter on a decaying ring, `RFC-0013` §4.1).
 const TAIL_REBOUND_DB: f32 = 1.0;
+/// Deep-tail depth below `tail_peak_db` (dB) beyond which comb-reverb ripples require a stronger
+/// rebound (`TAIL_DEEP_REBOUND_DB = 2.0 dB`) before clearing `decay_tail` (Stage 06N).
+const TAIL_DEEP_DEPTH_DB: f32 = 4.5;
+const TAIL_DEEP_REBOUND_DB: f32 = 2.0;
+/// Shallow decay drop (dB below `tail_peak_db`) beyond which non-boundary, non-rebound same-root
+/// quality divergence is blocked so a single decaying strum never double-emits (`["Am", "Am7"]`).
+const SAME_ROOT_QUAL_DECAY_DB: f32 = 1.5;
+/// Minimum acoustic chroma delta vs `latched_chroma12` required for non-rebound same-root quality
+/// shifts (proves an added/removed pitch class actually changed since lock, not border jitter).
+const SAME_ROOT_QUAL_CHROMA_DELTA: f32 = 0.045;
 /// Half-power drop (`3.0 dB`) below post-lock RMS reference indicating monotonic decay (`RFC-0013` §4.1).
 const TAIL_DROP_DB: f32 = 3.0;
 
@@ -438,6 +448,32 @@ fn dominant_root_and_family(probs133: &[f32; NUM_CHORD_STATES]) -> (usize, f32, 
     (best_r, best_mass.max(0.0), family)
 }
 
+fn dominant_allowed_quality_for_root(
+    probs133: &[f32; NUM_CHORD_STATES],
+    root: usize,
+    vocab: LiveVocabMode,
+) -> (ChordQuality, f32, f32) {
+    let sum_p: f32 = probs133.iter().map(|&v| v.max(0.0)).sum();
+    let inv_p = if sum_p > 1e-12 { 1.0 / sum_p } else { 0.0 };
+    let base = root * NUM_QUALITIES;
+    let mut best_q = ChordQuality::Maj;
+    let mut best_p = -1.0_f32;
+    for q_idx in 0..NUM_QUALITIES {
+        let Some(q) = ChordQuality::from_index(q_idx) else {
+            continue;
+        };
+        if !quality_allowed_in_vocab(q, vocab) {
+            continue;
+        }
+        let p = probs133[base + q_idx].max(0.0) * inv_p;
+        if p > best_p {
+            best_p = p;
+            best_q = q;
+        }
+    }
+    (best_q, best_p.max(0.0), inv_p)
+}
+
 struct ActrRescueResult {
     root: usize,
     quality: ChordQuality,
@@ -492,6 +528,9 @@ pub struct TwoStageChordVerifier {
     tail_peak_db: f32,
     tail_min_db: f32,
     tail_rebounded: bool,
+    boundary_streak: u8,
+    boundary_peak: f32,
+    latched_chroma12: [f32; NUM_ROOTS],
 }
 
 impl Default for TwoStageChordVerifier {
@@ -556,6 +595,9 @@ impl TwoStageChordVerifier {
             tail_peak_db: -96.0,
             tail_min_db: 96.0,
             tail_rebounded: false,
+            boundary_streak: 0,
+            boundary_peak: 0.0,
+            latched_chroma12: [0.0; NUM_ROOTS],
         }
     }
 
@@ -606,6 +648,7 @@ impl TwoStageChordVerifier {
         self.latched_bass = None;
         self.latched_symbol = "N".to_string();
         self.latched_family = 0;
+        self.latched_chroma12 = [0.0; NUM_ROOTS];
         self.verified_confidence = 0.0;
         self.chroma_agreement = 0.0;
         self.in_chord_energy_ratio = 0.0;
@@ -654,6 +697,8 @@ impl TwoStageChordVerifier {
         self.tail_peak_db = -96.0;
         self.tail_min_db = 96.0;
         self.tail_rebounded = false;
+        self.boundary_streak = 0;
+        self.boundary_peak = 0.0;
     }
 
     fn build_decision(
@@ -715,6 +760,8 @@ impl TwoStageChordVerifier {
     }
 
     fn lock_or_idle(&mut self, gate_open: bool) {
+        self.boundary_streak = 0;
+        self.boundary_peak = 0.0;
         if self.latched_state < NO_CHORD_STATE && gate_open {
             let prev_r = decode_chord_state(self.latched_state)
                 .map(|(r, _)| r)
@@ -756,7 +803,12 @@ impl TwoStageChordVerifier {
         harmonicity: f32,
     ) {
         let rms_weight = ((rms_db + 55.0) / 35.0).clamp(0.15, 1.0);
-        let w = f64::from(harmonicity.clamp(0.20, 1.0) * rms_weight);
+        // Late-sustain ramp weighting (`0.45 -> 1.00`): down-weights early post-attack hops
+        // contaminated by `D2` VQT `181 ms` past memory & ringing prior-chord tails without adding latency.
+        let hop_pos = f64::from(self.accum_hops.saturating_add(1))
+            / f64::from(self.config.window_hops.max(1));
+        let hop_ramp = (0.45 + 0.55 * hop_pos).clamp(0.45, 1.0);
+        let w = f64::from(harmonicity.clamp(0.20, 1.0) * rms_weight) * hop_ramp;
         self.weight_sum += w;
         self.accum_hops = self.accum_hops.saturating_add(1);
         self.peak_rms_db = self.peak_rms_db.max(rms_db);
@@ -1735,6 +1787,7 @@ impl TwoStageChordVerifier {
             self.latched_bass = cand_bass;
             self.latched_symbol = cand_sym;
             self.latched_family = quality_family(cand_quality);
+            self.latched_chroma12 = chroma_l1;
             self.verified_confidence = if src_label == "actr" {
                 (eff_p_root as f32).clamp(0.0, 1.0)
             } else {
@@ -2094,6 +2147,7 @@ impl TwoStageChordVerifier {
             self.latched_bass = cand_bass;
             self.latched_symbol = cand_sym;
             self.latched_family = quality_family(cand_quality);
+            self.latched_chroma12 = chroma_l1;
             self.verified_confidence = (eff_p_root as f32).clamp(0.0, 1.0);
             self.chroma_agreement = cand_sim;
             self.in_chord_energy_ratio = in_chord_energy_ratio;
@@ -2221,6 +2275,8 @@ impl TwoStageChordVerifier {
     /// Advances cycle bookkeeping & watchdog on coalesced intermediate hops where ONNX inference was skipped.
     pub fn observe_skipped_hop(&mut self, gate_open: bool, rms_db: f32) -> TwoStageDecision {
         let _ = self.update_onset_history(gate_open, rms_db, 0.0);
+        self.boundary_streak = 0;
+        self.boundary_peak = 0.0;
         if !gate_open {
             return self.handle_gate_closed();
         }
@@ -2263,6 +2319,36 @@ impl TwoStageChordVerifier {
         harmonicity: f32,
         positive_flux: f32,
     ) -> TwoStageDecision {
+        self.step_with_boundary(
+            probs133,
+            bass_probs,
+            raw_log_cqt_1x,
+            gate_open,
+            rms_db,
+            harmonicity,
+            positive_flux,
+            0.0,
+        )
+    }
+
+    /// Processes one causal hop (`46.44 ms`) with calibrated ONNX `boundary_prob` awareness (Stage 06N).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_boundary(
+        &mut self,
+        probs133: &[f32; NUM_CHORD_STATES],
+        bass_probs: &[f32; NUM_BASS_CLASSES],
+        raw_log_cqt_1x: &[f32; NUM_CQT_BINS],
+        gate_open: bool,
+        rms_db: f32,
+        harmonicity: f32,
+        positive_flux: f32,
+        boundary_prob: f32,
+    ) -> TwoStageDecision {
+        let bnd = if boundary_prob.is_finite() {
+            boundary_prob.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let prev1_rms = self.prev_rms_db;
         let prev2_rms = self.prev2_rms_db;
         let (strum_jump, soft_rise) = self.update_onset_history(gate_open, rms_db, positive_flux);
@@ -2302,13 +2388,27 @@ impl TwoStageChordVerifier {
                 self.check_analyzing_watchdog(dec)
             }
             VerifierPhase::Accumulating => {
-                if strum_jump || soft_rise {
-                    if soft_rise {
+                let sum_p_acc: f32 = probs133.iter().map(|&v| v.max(0.0)).sum();
+                let p_n_acc = if sum_p_acc > 1e-12 {
+                    probs133[NO_CHORD_STATE].max(0.0) / sum_p_acc
+                } else {
+                    1.0
+                };
+                let boundary_flush = bnd >= 0.50
+                    && self.accum_hops >= 1
+                    && self.accum_hops < self.config.min_window_hops
+                    && self.hops_since_onset >= self.config.onset_refractory_hops.max(3)
+                    && p_n_acc < 0.35
+                    && harmonicity >= 0.65;
+                if strum_jump || soft_rise || boundary_flush {
+                    if soft_rise || boundary_flush {
                         self.hops_since_onset = 0;
                     }
                     let (hop_root, _, _) = dominant_root_and_family(probs133);
                     let lead_root = self.leading_accumulated_root();
-                    if lead_root == Some(hop_root) {
+                    // Only preserve accumulated frames for a same-chord re-strum when NOT
+                    // contradicted by a strong neural chord-boundary probability (`bnd < 0.50`).
+                    if !boundary_flush && bnd < 0.50 && lead_root == Some(hop_root) {
                         // Same chord re-strummed: preserve valid sustain frames & skip pick attack
                         self.cycle_hops = self.cycle_hops.saturating_add(1);
                         self.peak_rms_db = self.peak_rms_db.max(rms_db);
@@ -2323,17 +2423,29 @@ impl TwoStageChordVerifier {
                     }
                     if self.accum_hops >= self.config.min_window_hops {
                         let dec = self.verify_accumulated_window(true);
-                        self.start_attack_cycle(rms_db, "onset");
+                        self.start_attack_cycle(
+                            rms_db,
+                            if strum_jump || soft_rise {
+                                "onset"
+                            } else {
+                                "boundary"
+                            },
+                        );
                         return dec;
                     }
-                    // Messy mid-transition onset before minimum window: flush buffers while preserving `cycle_hops`
+                    // Messy mid-transition onset or chord boundary before minimum window: flush
+                    // polluted prior-chord buffers while preserving `cycle_hops` for watchdog safety.
                     let next_chops = self.cycle_hops.saturating_add(1);
                     let next_restarts = self.cycle_restarts.saturating_add(1);
                     self.clear_accumulators();
                     self.peak_rms_db = rms_db;
                     self.cycle_hops = next_chops;
                     self.cycle_restarts = next_restarts;
-                    self.last_rearm = "onset".to_string();
+                    self.last_rearm = if strum_jump || soft_rise {
+                        "onset".to_string()
+                    } else {
+                        "boundary".to_string()
+                    };
                     self.phase = match self.config.skip_attack_hops {
                         0 | 1 => VerifierPhase::Accumulating,
                         k => VerifierPhase::SkippingAttack { remaining: k - 1 },
@@ -2362,16 +2474,22 @@ impl TwoStageChordVerifier {
                 cooldown_hops,
             } => {
                 let next_cd = cooldown_hops.saturating_sub(1);
-                // Anti-phantom decay-tail guard (`RFC-0013`): applies strictly to the uninterrupted
-                // decay of the chord that was just locked. Any post-lock energy or spectral-flux
-                // rebound (a fresh pluck, even softer than the prior peak) sets `tail_rebounded`
-                // until the next lock, so the new chord's settling from its pick transient into its
-                // sustain body never blocks a legato divergence re-arm.
+                // Anti-phantom decay-tail guard (`RFC-0013` + Stage 06N deep-tail ripple guard):
+                // applies strictly to the uninterrupted decay of the chord that was just locked.
+                // Within `4.5 dB` of `tail_peak_db`, a `+1.0 dB` rebound still clears `decay_tail`
+                // so soft legato plucks re-arm cleanly; deeper than `4.5 dB` below peak, require a
+                // `+2.0 dB` rebound so comb-reverb decay ripples (`+1.08 dB`) never unlock `decay_tail`.
                 if self.tail_peak_db <= -95.0 {
                     self.tail_peak_db = rms_db;
                     self.tail_min_db = rms_db;
                 }
-                let rebound = rms_db > self.tail_min_db + TAIL_REBOUND_DB
+                let rebound_thresh_db = if self.tail_min_db < self.tail_peak_db - TAIL_DEEP_DEPTH_DB
+                {
+                    TAIL_DEEP_REBOUND_DB
+                } else {
+                    TAIL_REBOUND_DB
+                };
+                let rebound = rms_db > self.tail_min_db + rebound_thresh_db
                     || positive_flux >= 0.5 * self.config.onset_flux_threshold;
                 if rebound {
                     self.tail_rebounded = true;
@@ -2383,6 +2501,105 @@ impl TwoStageChordVerifier {
                     && (rms_db <= self.tail_peak_db - TAIL_DROP_DB || monotonic_drop);
 
                 let (hop_r, hop_r_mass, hop_family) = dominant_root_and_family(probs133);
+                let sum_p_lock: f32 = probs133.iter().map(|&v| v.max(0.0)).sum();
+                let p_n = if sum_p_lock > 1e-12 {
+                    probs133[NO_CHORD_STATE].max(0.0) / sum_p_lock
+                } else {
+                    1.0
+                };
+                let same_root_diff_family = (hop_r as u8) == verified_root
+                    && hop_family != self.latched_family
+                    && hop_family != 2
+                    && self.latched_family != 2;
+
+                // Same-root quality shift (`C -> Cmaj7`, `G -> Gsus4`, `D -> Dsus4 -> Dsus2`) in
+                // `Standard`/`Pro` only: requires strong neural quality margin AND direct acoustic
+                // chroma corroboration aligned with `ext_presence_threshold(eps)` + Maj7 overtone
+                // guard so steady triads / `D@-9 dB` tails never flicker.
+                let mut same_root_diff_quality = false;
+                let mut hop_best_q = ChordQuality::Maj;
+                if self.config.vocab_mode != LiveVocabMode::Simple
+                    && (hop_r as u8) == verified_root
+                    && !same_root_diff_family
+                    && p_n < 0.35
+                    && hop_r_mass >= self.config.rearm_min_root_mass
+                {
+                    if let Some((latched_r, latched_q)) = decode_chord_state(self.latched_state) {
+                        if latched_r == verified_root && latched_q != ChordQuality::Power5 {
+                            let (best_q, best_q_p, inv_p) = dominant_allowed_quality_for_root(
+                                probs133,
+                                hop_r,
+                                self.config.vocab_mode,
+                            );
+                            let latched_q_p =
+                                probs133[hop_r * NUM_QUALITIES + (latched_q as usize)].max(0.0)
+                                    * inv_p;
+                            if best_q != latched_q
+                                && best_q != ChordQuality::Power5
+                                && best_q_p >= 0.40
+                                && best_q_p >= latched_q_p + 0.15
+                            {
+                                let chroma_hop = extract_cqt_chroma_12(raw_log_cqt_1x);
+                                let ext_thr = ext_presence_threshold(self.config.fusion_eps);
+                                let m_new = pcs_mask_for(hop_r, best_q);
+                                let m_old = pcs_mask_for(hop_r, latched_q);
+                                let added = m_new & !m_old;
+                                let removed = m_old & !m_new;
+                                let acoustic_confirms = if added != 0 {
+                                    let mut all_added_present = true;
+                                    let mut added_sum = 0.0_f32;
+                                    for (pc, &c_val) in chroma_hop.iter().enumerate() {
+                                        if (added & (1_u16 << pc)) != 0 {
+                                            let jumped_since_lock = self.tail_rebounded
+                                                || c_val
+                                                    >= self.latched_chroma12[pc]
+                                                        + SAME_ROOT_QUAL_CHROMA_DELTA;
+                                            if c_val < ext_thr || !jumped_since_lock {
+                                                all_added_present = false;
+                                                break;
+                                            }
+                                            added_sum += c_val;
+                                        }
+                                    }
+                                    let mut removed_sum = 0.0_f32;
+                                    for (pc, &c_val) in chroma_hop.iter().enumerate() {
+                                        if (removed & (1_u16 << pc)) != 0 {
+                                            removed_sum += c_val;
+                                        }
+                                    }
+                                    all_added_present && added_sum > removed_sum
+                                } else if removed != 0 {
+                                    let mut all_removed_absent = true;
+                                    for (pc, &c_val) in chroma_hop.iter().enumerate() {
+                                        if (removed & (1_u16 << pc)) != 0 {
+                                            let dropped_since_lock = self.tail_rebounded
+                                                || self.latched_chroma12[pc]
+                                                    >= c_val + SAME_ROOT_QUAL_CHROMA_DELTA;
+                                            if c_val >= ext_thr || !dropped_since_lock {
+                                                all_removed_absent = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    all_removed_absent
+                                } else {
+                                    false
+                                };
+                                let maj7_ot_block = best_q == ChordQuality::Maj7
+                                    && latched_q == ChordQuality::Maj
+                                    && is_maj7_likely_third_overtone(
+                                        &compute_whitened_cqt_1x(raw_log_cqt_1x),
+                                        verified_root,
+                                    );
+                                if acoustic_confirms && !maj7_ot_block {
+                                    same_root_diff_quality = true;
+                                    hop_best_q = best_q;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 let trigger_soft_onset = cooldown_hops == 0
                     && !strum_jump
                     && soft_rise
@@ -2408,19 +2625,80 @@ impl TwoStageChordVerifier {
                     return self.check_analyzing_watchdog(dec);
                 }
 
-                // Divergence re-arm (legato root or non-power polarity change without onset spike)
-                let p_n = probs133[NO_CHORD_STATE];
-                let same_root_diff_family = (hop_r as u8) == verified_root
-                    && hop_family != self.latched_family
-                    && hop_family != 2
-                    && self.latched_family != 2;
+                // Calibrated ONNX `boundary_prob` re-arm (Stage 06N): catches loud-tail chord
+                // changes & same-root legato extensions where ringing tails compress `d1` & flux,
+                // while guarding against single-frame spikes, percussive knocks, & deep decay tails.
+                if cooldown_hops == 0
+                    && bnd >= 0.35
+                    && p_n < 0.35
+                    && rms_db > -44.0
+                    && harmonicity >= 0.75
+                {
+                    self.boundary_streak = self.boundary_streak.saturating_add(1);
+                    self.boundary_peak = self.boundary_peak.max(bnd);
+                } else {
+                    self.boundary_streak = 0;
+                    self.boundary_peak = 0.0;
+                }
+                let d1_lock = rms_db - prev1_rms;
+                let boundary_tail_ok = !decay_tail
+                    || (rms_db >= self.tail_peak_db - 4.0
+                        && (bnd >= 0.55 || positive_flux >= 0.12 || d1_lock >= 0.3));
+                let boundary_active = cooldown_hops == 0
+                    && p_n < 0.35
+                    && rms_db > -44.0
+                    && harmonicity >= 0.75
+                    && boundary_tail_ok;
+                let chord_diverged = ((hop_r as u8) != verified_root
+                    && hop_r_mass >= self.config.rearm_min_root_mass)
+                    || same_root_diff_family
+                    || same_root_diff_quality;
+                let trigger_boundary = boundary_active
+                    && (bnd >= 0.55
+                        || (self.boundary_streak >= 2 && self.boundary_peak >= 0.38)
+                        || (bnd >= 0.38 && chord_diverged));
+                if trigger_boundary {
+                    self.hops_since_onset = 0;
+                    self.start_attack_cycle(rms_db, "boundary");
+                    if self.config.skip_attack_hops == 0 {
+                        self.accumulate_hop(
+                            probs133,
+                            bass_probs,
+                            raw_log_cqt_1x,
+                            rms_db,
+                            harmonicity,
+                        );
+                    }
+                    let prog =
+                        f32::from(self.accum_hops) / f32::from(self.config.window_hops.max(1));
+                    let dec = self.build_decision(TwoStageState::Analyzing, false, prog, true);
+                    return self.check_analyzing_watchdog(dec);
+                }
+
+                // Divergence re-arm (legato root, non-power polarity, or corroborated same-root quality change).
+                // For non-boundary, non-rebound same-root quality divergence, also require a non-decaying
+                // shallow envelope (`> tail_peak_db - 1.5 dB`) so a single decaying strum (`Am -> Am7`)
+                // never double-emits after `triad_fallback`.
+                let same_root_qual_div_ok = same_root_diff_quality
+                    && (self.tail_rebounded
+                        || (!monotonic_drop
+                            && rms_db > self.tail_peak_db - SAME_ROOT_QUAL_DECAY_DB));
                 let qualifies = !decay_tail
                     && p_n < 0.35
                     && hop_r_mass >= self.config.rearm_min_root_mass
-                    && ((hop_r as u8) != verified_root || same_root_diff_family);
+                    && ((hop_r as u8) != verified_root
+                        || same_root_diff_family
+                        || same_root_qual_div_ok);
 
                 if next_cd == 0 && qualifies {
-                    let key = (hop_r as u8) * 3 + hop_family;
+                    let key = if (hop_r as u8) == verified_root
+                        && !same_root_diff_family
+                        && same_root_diff_quality
+                    {
+                        128_u8 + (hop_best_q as u8)
+                    } else {
+                        (hop_r as u8) * 3 + hop_family
+                    };
                     let new_streak = if diff_root_streak == 0 || key != diff_root_id {
                         1
                     } else {
@@ -5154,5 +5432,440 @@ mod tests {
             d_bm7b5.last_reject_reason
         );
         assert_eq!(d_bm7b5.latched_symbol, "Bm7b5");
+    }
+
+    #[test]
+    fn test_06n_fix_a_boundary_rearm_loud_tail_same_root_legato_and_false_guard() {
+        let c_probs = make_probs_for_chord(0, ChordQuality::Maj, 0.88, 7, 0.04);
+        let bass_c = make_bass_probs(0, 0.90, 0);
+        let c_cqt = make_c_maj_cqt();
+
+        let g_probs = make_probs_for_chord(7, ChordQuality::Maj, 0.88, 0, 0.04);
+        let bass_g = make_bass_probs(7, 0.90, 7);
+        let g_cqt = make_cqt_from_notes(&[(7, 0, 2.0), (11, 0, 1.7), (2, 1, 1.7), (7, 1, 1.8)]);
+
+        // 1. Loud-tail soft transition (`C -> G`): `d1 = +0.7 dB < 5.5`, suppressed `flux = 0.20 < 0.90`,
+        //    yet `boundary_prob = 0.62` immediately re-arms with `last_rearm = "boundary"` and latches G.
+        let mut v_tail = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        for _ in 0..9 {
+            v_tail.step_with_boundary(&c_probs, &bass_c, &c_cqt, true, -18.0, 1.75, 0.10, 0.02);
+        }
+        assert_eq!(v_tail.latched_symbol, "C");
+        // Clear 3-hop lock cooldown while C rings gently (`-18.5 .. -20.5 dB`, within 4 dB of peak)
+        for &rms in &[-18.6_f32, -19.2, -19.8, -20.5] {
+            let dec =
+                v_tail.step_with_boundary(&c_probs, &bass_c, &c_cqt, true, rms, 1.65, 0.04, 0.04);
+            assert_eq!(dec.stage_state, TwoStageState::Verified);
+        }
+        // Soft G strum over ringing C tail: small d1 (+0.7 dB), suppressed flux, strong boundary_prob
+        let rearm =
+            v_tail.step_with_boundary(&c_probs, &bass_g, &g_cqt, true, -19.8, 1.60, 0.20, 0.62);
+        assert_eq!(rearm.stage_state, TwoStageState::Analyzing);
+        assert_eq!(rearm.last_rearm, "boundary");
+        let mut latched_g = false;
+        for _ in 0..9 {
+            let dec =
+                v_tail.step_with_boundary(&g_probs, &bass_g, &g_cqt, true, -19.5, 1.70, 0.06, 0.05);
+            if dec.latched_symbol == "G" && dec.newly_verified {
+                latched_g = true;
+            }
+        }
+        assert!(
+            latched_g,
+            "Boundary-triggered loud-tail re-arm must latch G"
+        );
+
+        // 2. Same-root legato (`C -> Cmaj7`) in Pro mode:
+        //    (a) With moderate `boundary_prob = 0.42` + corroborated `Cmaj7` -> immediate `"boundary"` re-arm.
+        //    (b) With `boundary_prob = 0.0` (pure legato divergence) -> `"divergence"` re-arm latches `Cmaj7`.
+        //    (c) Steady pure `C` triad where neural wrongly predicts `Cmaj7` -> ZERO flicker!
+        let cmaj7_probs = make_probs_mix(&[
+            (encode_chord_state(0, ChordQuality::Maj7), 0.78),
+            (encode_chord_state(0, ChordQuality::Maj), 0.12),
+        ]);
+        let cmaj7_cqt = make_cqt_from_notes(&[(0, 1, 2.0), (4, 1, 1.7), (7, 1, 1.6), (11, 1, 1.4)]);
+
+        let mut v_leg_bnd = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        for _ in 0..13 {
+            v_leg_bnd.step_with_boundary(&c_probs, &bass_c, &c_cqt, true, -18.0, 1.75, 0.05, 0.02);
+        }
+        assert_eq!(v_leg_bnd.latched_symbol, "C");
+        let bnd_rearm = v_leg_bnd.step_with_boundary(
+            &cmaj7_probs,
+            &bass_c,
+            &cmaj7_cqt,
+            true,
+            -18.2,
+            1.70,
+            0.08,
+            0.42,
+        );
+        assert_eq!(bnd_rearm.stage_state, TwoStageState::Analyzing);
+        assert_eq!(bnd_rearm.last_rearm, "boundary");
+        let mut latched_cmaj7_bnd = false;
+        for _ in 0..9 {
+            let dec = v_leg_bnd.step_with_boundary(
+                &cmaj7_probs,
+                &bass_c,
+                &cmaj7_cqt,
+                true,
+                -18.3,
+                1.72,
+                0.04,
+                0.03,
+            );
+            if dec.latched_symbol == "Cmaj7" && dec.newly_verified {
+                latched_cmaj7_bnd = true;
+            }
+        }
+        assert!(
+            latched_cmaj7_bnd,
+            "C -> Cmaj7 with boundary_prob=0.42 must latch Cmaj7"
+        );
+
+        let mut v_leg_div = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        for _ in 0..13 {
+            v_leg_div.step(&c_probs, &bass_c, &c_cqt, true, -18.0, 1.75, 0.05);
+        }
+        assert_eq!(v_leg_div.latched_symbol, "C");
+        let mut latched_cmaj7_div = false;
+        for _ in 0..16 {
+            let dec = v_leg_div.step(&cmaj7_probs, &bass_c, &cmaj7_cqt, true, -18.2, 1.70, 0.05);
+            if dec.latched_symbol == "Cmaj7" && dec.newly_verified {
+                latched_cmaj7_div = true;
+            }
+        }
+        assert!(
+            latched_cmaj7_div,
+            "Same-root legato C -> Cmaj7 must re-arm via corroborated quality divergence"
+        );
+
+        // Steady pure C triad with neural bias toward Cmaj7 (acoustic e(B) == 0) must NOT flicker
+        let mut v_steady = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        for _ in 0..9 {
+            v_steady.step(&c_probs, &bass_c, &c_cqt, true, -18.0, 1.75, 0.05);
+        }
+        assert_eq!(v_steady.latched_symbol, "C");
+        assert_eq!(v_steady.verified_count, 1);
+        for _ in 0..20 {
+            let dec = v_steady.step(&cmaj7_probs, &bass_c, &c_cqt, true, -18.1, 1.72, 0.04);
+            assert_eq!(dec.latched_symbol, "C");
+            assert_eq!(
+                dec.verified_count, 1,
+                "Pure C triad with neural Cmaj7 bias must never flicker/re-arm"
+            );
+        }
+
+        // 3. Safety guards: single-frame boundary spike, low-harmonicity knock, and deep decay tail
+        //    must all be ignored without re-arming.
+        let mut v_guard = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        for _ in 0..13 {
+            v_guard.step_with_boundary(&c_probs, &bass_c, &c_cqt, true, -18.0, 1.75, 0.05, 0.02);
+        }
+        assert_eq!(v_guard.verified_count, 1);
+        // (a) Single-frame 0.48 boundary glitch on same chord -> ignored
+        let d_glitch =
+            v_guard.step_with_boundary(&c_probs, &bass_c, &c_cqt, true, -18.1, 1.72, 0.05, 0.48);
+        assert_eq!(d_glitch.stage_state, TwoStageState::Verified);
+        // Reset streak with a normal frame
+        v_guard.step_with_boundary(&c_probs, &bass_c, &c_cqt, true, -18.2, 1.72, 0.04, 0.03);
+        // (b) Percussive knock (low harmonicity = 0.45, high bnd = 0.85) -> ignored
+        let d_knock =
+            v_guard.step_with_boundary(&g_probs, &bass_g, &g_cqt, true, -18.0, 0.45, 0.25, 0.85);
+        assert_eq!(d_knock.stage_state, TwoStageState::Verified);
+        // (c) Deep decay tail (-24.0 dB = 6 dB below -18 peak, drifting to G with bnd = 0.80) -> ignored
+        for h in 0..8_usize {
+            let rms = -19.5 - 0.8 * (h as f32);
+            let bnd = if rms < -22.5 { 0.80 } else { 0.05 };
+            let dec =
+                v_guard.step_with_boundary(&g_probs, &bass_g, &g_cqt, true, rms, 1.60, 0.04, bnd);
+            assert_eq!(
+                dec.stage_state,
+                TwoStageState::Verified,
+                "Deep decay tail at {rms} dB must ignore boundary_prob={bnd}"
+            );
+            assert_eq!(dec.latched_symbol, "C");
+            assert_eq!(dec.verified_count, 1);
+        }
+    }
+
+    #[test]
+    fn test_06n_fix_b_late_sustain_ramp_and_accumulating_boundary_flush() {
+        // 1. Late-sustain ramp beats early Chord A (`G`) tail contamination during `G -> Am`:
+        //    First 2 accumulated hops have ringing `G` (`Am7` acoustic+neural bleed), next 5 hops
+        //    are clean `Am` sustain. Late-sustain ramp (`0.45 -> 1.00`) down-weights the tail hops
+        //    so `verify_fused` cleanly latches `Am` instead of hybrid `Am7`.
+        let am7_tail_cqt = make_cqt_from_notes(&[
+            (9, 0, 1.7), // A2
+            (4, 1, 1.5), // E3
+            (0, 1, 1.5), // C4
+            (7, 1, 1.1), // ringing G3 tail from prior G chord
+        ]);
+        let am_clean_cqt = make_a_min_cqt();
+        let am7_tail_probs = make_probs_mix(&[
+            (encode_chord_state(9, ChordQuality::Min7), 0.55),
+            (encode_chord_state(9, ChordQuality::Min), 0.35),
+        ]);
+        let am_clean_probs = make_probs_mix(&[
+            (encode_chord_state(9, ChordQuality::Min), 0.82),
+            (encode_chord_state(9, ChordQuality::Min7), 0.10),
+        ]);
+        let bass_a = make_bass_probs(9, 0.90, 9);
+
+        let mut v_ramp = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        // 2 skipped attack hops
+        for _ in 0..2 {
+            v_ramp.step_with_boundary(
+                &am7_tail_probs,
+                &bass_a,
+                &am7_tail_cqt,
+                true,
+                -17.5,
+                1.7,
+                0.2,
+                0.05,
+            );
+        }
+        // 2 early tail-contaminated hops (louder RMS = -17.5 dB, where pure rms_weight would overweight them!)
+        for _ in 0..2 {
+            v_ramp.step_with_boundary(
+                &am7_tail_probs,
+                &bass_a,
+                &am7_tail_cqt,
+                true,
+                -17.5,
+                1.7,
+                0.06,
+                0.04,
+            );
+        }
+        // 5 clean Am sustain hops (slightly softer RMS = -21.0 dB)
+        let mut last = None;
+        for _ in 0..5 {
+            last = Some(v_ramp.step_with_boundary(
+                &am_clean_probs,
+                &bass_a,
+                &am_clean_cqt,
+                true,
+                -21.0,
+                1.7,
+                0.04,
+                0.02,
+            ));
+        }
+        let d_ramp = last.unwrap();
+        assert_eq!(d_ramp.stage_state, TwoStageState::Verified);
+        assert_eq!(
+            d_ramp.latched_symbol, "Am",
+            "Late-sustain ramp should reject early G-tail Am7 hybrid and verify Am"
+        );
+
+        // 2. Accumulating boundary flush guard: while Accumulating C (`accum_hops = 2 < min_window_hops=4`),
+        //    a new G chord arrives with smeared `hop_root == C` (`lead_root == Some(0)`) AND
+        //    `boundary_prob = 0.62`. Buffer MUST flush instead of retaining polluted C frames!
+        let c_probs = make_probs_for_chord(0, ChordQuality::Maj, 0.88, 7, 0.04);
+        let bass_c = make_bass_probs(0, 0.90, 0);
+        let c_cqt = make_c_maj_cqt();
+        let g_probs = make_probs_for_chord(7, ChordQuality::Maj, 0.88, 0, 0.04);
+        let bass_g = make_bass_probs(7, 0.90, 7);
+        let g_cqt = make_cqt_from_notes(&[(7, 0, 2.0), (11, 0, 1.7), (2, 1, 1.7), (7, 1, 1.8)]);
+
+        let mut v_flush = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        // 2 skip hops + 2 accumulated C hops (`accum_hops = 2`, `hops_since_onset = 3`)
+        for _ in 0..4 {
+            v_flush.step_with_boundary(&c_probs, &bass_c, &c_cqt, true, -20.0, 1.70, 0.05, 0.02);
+        }
+        // New G chord onset with smeared neural still saying C, plus strong boundary_prob = 0.62
+        let flushed =
+            v_flush.step_with_boundary(&c_probs, &bass_g, &g_cqt, true, -13.5, 1.70, 0.80, 0.62);
+        assert_eq!(flushed.stage_state, TwoStageState::Analyzing);
+        assert_eq!(
+            flushed.window_progress, 0.0,
+            "Polluted C accumulator must be flushed when boundary_prob >= 0.50"
+        );
+        assert!(flushed.cycle_restarts >= 1);
+
+        // Subsequent clean G frames verify cleanly as G
+        let mut latched_g = false;
+        for _ in 0..9 {
+            let dec = v_flush
+                .step_with_boundary(&g_probs, &bass_g, &g_cqt, true, -15.0, 1.72, 0.05, 0.03);
+            if dec.latched_symbol == "G" && dec.newly_verified {
+                latched_g = true;
+            }
+        }
+        assert!(
+            latched_g,
+            "Clean G frames after boundary flush must latch G cleanly"
+        );
+    }
+
+    #[test]
+    fn test_06n_fix_c_deep_tail_comb_ripple_blocked_while_fresh_strum_rearms() {
+        // Replays deep comb-reverb ripple on `D@-9 dB`: peak `-16.77 dB`, decays past `-21.27 dB`
+        // (`> 4.5 dB` below peak) to `-23.95 dB`, then ripples `+1.08 dB` (`-22.87 dB`) while neural
+        // drifts to `Bm7`. Deep-tail rebound threshold (`2.0 dB`) MUST keep `decay_tail` active so
+        // `Bm7` never re-arms; a genuine `+2.5 dB` fresh strum (`-21.45 dB`) MUST still re-arm `Am`.
+        let d_probs = make_probs_for_chord(2, ChordQuality::Maj, 0.86, 11, 0.08);
+        let bass_d = make_bass_probs(2, 0.88, 2);
+        let d_cqt = make_cqt_from_notes(&[(2, 1, 2.0), (9, 1, 1.7), (2, 2, 1.6), (6, 2, 1.4)]);
+        let bm7_probs = make_probs_for_chord(11, ChordQuality::Min7, 0.88, 2, 0.06);
+        let bass_b = make_bass_probs(11, 0.85, 2);
+        let bm7_cqt = make_cqt_from_notes(&[(11, 1, 1.9), (2, 2, 1.2), (6, 2, 1.0), (9, 1, 0.9)]);
+
+        let mut verifier = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        for &rms in &[
+            -17.8_f32, -17.2, -16.77, -17.4, -17.8, -17.9, -18.0, -18.2, -18.5,
+        ] {
+            verifier.step(&d_probs, &bass_d, &d_cqt, true, rms, 1.72, 0.06);
+        }
+        assert_eq!(verifier.latched_symbol, "D");
+        assert_eq!(verifier.verified_count, 1);
+
+        // Decay monotonically down to -23.95 dB (> 4.5 dB below -16.77 dB peak), then +1.08 dB comb ripple
+        let deep_tail_rms = [
+            -19.2_f32, -20.1, -21.0, -22.0, -23.0, -23.95, -22.87, -23.20, -22.90, -23.40, -23.10,
+            -23.50, -23.30, -23.60, -23.80,
+        ];
+        for (i, &rms) in deep_tail_rms.iter().enumerate() {
+            let dec = verifier.step(&bm7_probs, &bass_b, &bm7_cqt, true, rms, 1.60, 0.04);
+            assert_eq!(
+                dec.latched_symbol, "D",
+                "Deep-tail +1.08 dB comb ripple must not unlock Bm7 at hop {i} (rms={rms})"
+            );
+            assert_eq!(dec.verified_count, 1);
+        }
+
+        // Now a genuine fresh Am strum (`+2.5 dB` above `-23.95` -> `-21.45 dB`) unlocks and latches Am
+        let am_probs = make_probs_for_chord(9, ChordQuality::Min, 0.88, 2, 0.04);
+        let bass_a = make_bass_probs(9, 0.90, 9);
+        let am_cqt = make_a_min_cqt();
+        let mut latched_am = false;
+        for _ in 0..16 {
+            let dec = verifier.step(&am_probs, &bass_a, &am_cqt, true, -21.45, 1.70, 0.12);
+            if dec.latched_symbol == "Am" && dec.newly_verified {
+                latched_am = true;
+            }
+        }
+        assert!(
+            latched_am,
+            "Genuine +2.5 dB strum after deep decay must still unlock decay_tail and latch Am"
+        );
+    }
+
+    #[test]
+    fn test_06n_single_strum_am7_triad_fallback_never_double_emits() {
+        // Reproduces Playwright Scenario 15 Window 3 (`Am7 x02010`, single strum, NO re-strum):
+        // Window 1 has borderline `e(G) ~ 0.058 < ext_thr = 0.0652`, so `triad_fallback` latches
+        // `"Am"`. 3..15 hops later during the same single strum's decaying sustain (with `bnd < 0.25`
+        // and NO rebound), open G3 decays slower so `e(G)` rises slightly (`0.058 -> 0.082`) while
+        // neural strongly predicts `Am7` (`0.78`). Must NEVER double-emit `["Am", "Am7"]`!
+        let am7_probs = make_probs_mix(&[
+            (encode_chord_state(9, ChordQuality::Min7), 0.78),
+            (encode_chord_state(9, ChordQuality::Min), 0.14),
+        ]);
+        let bass_a = make_bass_probs(9, 0.90, 9);
+        // Borderline G3 (~5.4% chroma -> triad_fallback latches Am)
+        let am7_initial_cqt = make_cqt_from_notes(&[
+            (9, 0, 2.0),  // A2
+            (4, 1, 1.8),  // E3
+            (9, 1, 1.7),  // A3
+            (0, 2, 1.7),  // C4
+            (7, 1, 0.62), // G3 borderline (< 0.0652)
+        ]);
+        // Settling sustain of the SAME strum: G3 slightly stronger (~8.2% chroma, delta ~ +0.028 < 0.045)
+        let am7_sustain_cqt = make_cqt_from_notes(&[
+            (9, 0, 1.9),
+            (4, 1, 1.7),
+            (9, 1, 1.6),
+            (0, 2, 1.6),
+            (7, 1, 0.78),
+        ]);
+
+        let mut verifier = TwoStageChordVerifier::new(TwoStageConfig {
+            vocab_mode: LiveVocabMode::Pro,
+            ..TwoStageConfig::default()
+        });
+        let mut verified_syms: Vec<String> = Vec::new();
+
+        // Single strum attack + sustain window (9 hops, peak -17.8 dB)
+        for &rms in &[
+            -18.2_f32, -17.8, -18.0, -18.3, -18.6, -18.8, -19.0, -19.2, -19.4,
+        ] {
+            let dec = verifier.step_with_boundary(
+                &am7_probs,
+                &bass_a,
+                &am7_initial_cqt,
+                true,
+                rms,
+                1.72,
+                0.08,
+                0.05,
+            );
+            if dec.newly_verified {
+                verified_syms.push(dec.latched_symbol.clone());
+            }
+        }
+        assert_eq!(
+            verified_syms,
+            vec!["Am"],
+            "Setup: borderline Am7 window should latch Am via triad_fallback"
+        );
+
+        // Next 25 hops of the SAME single decaying strum (including shallow comb ripples & bnd=0.18)
+        let sustain_rms = [
+            -19.5_f32, -19.4, -19.7, -19.6, -19.9, -19.8, -20.1, -20.0, -20.3, -20.4, -20.6, -20.5,
+            -20.9, -21.2, -21.5, -21.8, -22.1, -22.5, -22.9, -23.3, -23.7, -24.1, -24.5, -24.9,
+            -25.3,
+        ];
+        for (i, &rms) in sustain_rms.iter().enumerate() {
+            let dec = verifier.step_with_boundary(
+                &am7_probs,
+                &bass_a,
+                &am7_sustain_cqt,
+                true,
+                rms,
+                1.68,
+                0.04,
+                0.18,
+            );
+            if dec.newly_verified {
+                verified_syms.push(dec.latched_symbol.clone());
+            }
+            assert_eq!(
+                dec.latched_symbol, "Am",
+                "Single-strum Am7 sustain must NEVER double-emit Am7 at hop {i} (rms={rms}, rearm={})",
+                dec.last_rearm
+            );
+        }
+        assert_eq!(
+            verified_syms.len(),
+            1,
+            "Must emit exactly 1 verification, got {verified_syms:?}"
+        );
     }
 }

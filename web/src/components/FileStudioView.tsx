@@ -10,10 +10,12 @@ import {
   downloadTextBlob,
   sanitizeBaseFilename,
 } from '../lib/exporters';
+import { DEFAULT_STUDIO_VOCAB_MODE, STUDIO_VOCAB_MODES } from '../lib/studioDecodeState';
 import type {
   LoadedModelStatus,
   OptimizationProfileId,
   StudioAnalysisResult,
+  StudioVocabModeId,
   TuningId,
 } from '../types/fretcraft';
 import { ChordCompositionPanel } from './ChordCompositionPanel';
@@ -30,6 +32,13 @@ interface FileStudioViewProps {
     fileName: string;
     samples: Float32Array;
     sampleRate: number;
+    tuning: TuningId;
+    profile: OptimizationProfileId;
+    capo: number | 'auto';
+    vocabMode: StudioVocabModeId;
+  }) => void;
+  onRedecode: (params: {
+    vocabMode: StudioVocabModeId;
     tuning: TuningId;
     profile: OptimizationProfileId;
     capo: number | 'auto';
@@ -58,6 +67,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
   studioProgress,
   studioError,
   onAnalyzeAudio,
+  onRedecode,
   onRevoice,
   onDismissError,
 }) => {
@@ -80,6 +90,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
   const [tuning, setTuning] = useState<TuningId>('eadgbe');
   const [profile, setProfile] = useState<OptimizationProfileId>('beginner');
   const [capoChoice, setCapoChoice] = useState<number | 'auto'>('auto');
+  const [vocabMode, setVocabMode] = useState<StudioVocabModeId>(DEFAULT_STUDIO_VOCAB_MODE);
 
   useEffect(() => {
     return () => {
@@ -173,9 +184,24 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
         tuning,
         profile,
         capo: capoChoice,
+        vocabMode,
       });
     } catch (err) {
       setDecodeErr(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSelectVocabMode = (nextVocab: StudioVocabModeId) => {
+    if (nextVocab === vocabMode) return;
+    setVocabMode(nextVocab);
+    setSelectedSegIdx(null);
+    if (studioResult) {
+      onRedecode({
+        vocabMode: nextVocab,
+        tuning,
+        profile,
+        capo: capoChoice,
+      });
     }
   };
 
@@ -545,6 +571,41 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
 
                 {/* Calm Dark Tuning & Smart Capo Card */}
                 <div className="calm-card">
+                  <div className="mode-switch-stack">
+                    <div className="mode-switch-row">
+                      <span className="control-label">{t('studio.vocabLabel')}</span>
+                      <div
+                        className="seg-group vocab-seg-group"
+                        role="group"
+                        aria-label={t('studio.vocabLabel')}
+                        data-testid="studio-vocab-selector"
+                      >
+                        {STUDIO_VOCAB_MODES.map((vm) => (
+                          <button
+                            key={vm}
+                            type="button"
+                            className={`seg-btn ${vocabMode === vm ? 'selected' : ''}`}
+                            onClick={() => handleSelectVocabMode(vm)}
+                            data-testid={`studio-vocab-${vm}`}
+                          >
+                            {vm === 'simple'
+                              ? t('studio.vocabSimple')
+                              : vm === 'standard'
+                                ? t('studio.vocabStandard')
+                                : t('studio.vocabPro')}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <p className="vocab-mode-hint" data-testid="studio-vocab-hint">
+                      {vocabMode === 'simple'
+                        ? t('studio.vocabSimpleHint')
+                        : vocabMode === 'standard'
+                          ? t('studio.vocabStandardHint')
+                          : t('studio.vocabProHint')}
+                    </p>
+                  </div>
+
                   <div className="controls-grid-2">
                     <div className="control-field">
                       <label className="control-label" htmlFor="studio-tuning-select">

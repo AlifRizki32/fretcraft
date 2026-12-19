@@ -31,6 +31,7 @@ import type {
   OptimizationProfileId,
   RoomCalibrationSummary,
   StudioAnalysisResult,
+  StudioVocabModeId,
   TrackId,
   TuningId,
   ViterbiLag,
@@ -408,8 +409,9 @@ const FretCraftShell: React.FC = () => {
       tuning: TuningId;
       profile: OptimizationProfileId;
       capo: number | 'auto';
+      vocabMode?: StudioVocabModeId;
     }) => {
-      const reqId = `studio-${Date.now()}`;
+      const reqId = `studio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       activeReqIdRef.current = reqId;
       setStudioError(null);
       setStudioProgress({ stage: 'dsp', percent: 1 });
@@ -424,9 +426,32 @@ const FretCraftShell: React.FC = () => {
           tuning: params.tuning,
           profile: params.profile,
           capo: params.capo,
+          vocabMode: params.vocabMode ?? 'pro',
         },
         [copy.buffer]
       );
+    },
+    [postToWorker]
+  );
+
+  const handleRedecodeStudio = useCallback(
+    (params: {
+      vocabMode: StudioVocabModeId;
+      tuning: TuningId;
+      profile: OptimizationProfileId;
+      capo: number | 'auto';
+    }) => {
+      const reqId = `redecode-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      activeReqIdRef.current = reqId;
+      setStudioError(null);
+      postToWorker({
+        type: 'studio_redecode',
+        requestId: reqId,
+        vocabMode: params.vocabMode,
+        tuning: params.tuning,
+        profile: params.profile,
+        capo: params.capo,
+      });
     },
     [postToWorker]
   );
@@ -438,7 +463,7 @@ const FretCraftShell: React.FC = () => {
       profile: OptimizationProfileId;
       capo: number | 'auto';
     }) => {
-      const reqId = `revoice-${Date.now()}`;
+      const reqId = `revoice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       activeReqIdRef.current = reqId;
       postToWorker({
         type: 'studio_revoice',
@@ -506,6 +531,7 @@ const FretCraftShell: React.FC = () => {
             studioProgress={studioProgress}
             studioError={studioError}
             onAnalyzeAudio={handleAnalyzeAudio}
+            onRedecode={handleRedecodeStudio}
             onRevoice={handleRevoice}
             onDismissError={() => setStudioError(null)}
           />

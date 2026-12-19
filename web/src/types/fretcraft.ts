@@ -120,6 +120,7 @@ export type NoiseGatePresetId = 'quiet' | 'normal' | 'noisy';
 export type LiveStabilityPresetId = 'responsive' | 'balanced' | 'ultra_stable';
 
 export type LiveVocabModeId = 'simple' | 'standard' | 'pro';
+export type StudioVocabModeId = LiveVocabModeId;
 
 export type LiveDetectionModeId = 'two_stage' | 'streaming';
 
@@ -318,6 +319,7 @@ export interface StudioAnalysisResult {
   totalVoicingCost: number;
   segments: StudioSegment[];
   autoCapo: AutoCapoSummary;
+  vocabMode?: StudioVocabModeId;
   timings: {
     dspMs: number;
     inferMs: number;
@@ -432,6 +434,15 @@ export type WorkerRequest =
       tuning: TuningId;
       profile: OptimizationProfileId;
       capo: number | 'auto';
+      vocabMode?: StudioVocabModeId;
+    }
+  | {
+      type: 'studio_redecode' | 'studio-redecode';
+      requestId: string;
+      vocabMode: StudioVocabModeId;
+      tuning?: TuningId;
+      profile?: OptimizationProfileId;
+      capo?: number | 'auto';
     }
   | {
       type: 'studio_revoice';

@@ -936,6 +936,11 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                     </button>
                   </div>
                 </div>
+                <p className="vocab-mode-hint" data-testid="detection-mode-hint">
+                  {detectionMode === 'two_stage'
+                    ? t('live.modeTwoStageHint')
+                    : t('live.modeStreamingHint')}
+                </p>
 
                 <div className="mode-switch-row">
                   <span className="control-label">{t('live.vocabModeLabel')}</span>
