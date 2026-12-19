@@ -186,12 +186,14 @@ class FretCraftNetTiny(nn.Module):
         dropout: float = 0.1,
         lookahead: int = 2,
         max_window_len: int = 64,
+        use_aux_chroma: bool = False,
     ) -> None:
         super().__init__()
         if num_cqt_bins != 144:
             raise ValueError(f"Expected 144 CQT bins, got {num_cqt_bins}")
         self.d_model = d_model
         self.lookahead = int(lookahead)
+        self.use_aux_chroma = bool(use_aux_chroma)
 
         # 2D Depthwise-Separable Conv Frontend: 144 -> 72 -> 36 -> 18 bins x 64 channels
         self.stem = nn.Sequential(
@@ -227,6 +229,8 @@ class FretCraftNetTiny(nn.Module):
         self.quality_head = nn.Linear(d_model, 12)
         self.bass_head = nn.Linear(d_model, 13)
         self.boundary_head = nn.Linear(d_model, 1)
+        # Optional training-only 12-dim clean-chord chroma regularizer (dropped before ONNX export)
+        self.aux_chroma_head: nn.Linear | None = nn.Linear(d_model, 12) if self.use_aux_chroma else None
 
         # Post-hoc scalar Temperature Scaling parameters (1 per head; zero inference overhead when exported)
         self.temp_root = nn.Parameter(torch.ones(1), requires_grad=False)
@@ -252,8 +256,9 @@ class FretCraftNetTiny(nn.Module):
         x: torch.Tensor,
         lookahead: int | None = None,
         apply_temperature: bool = False,
+        include_aux: bool = True,
     ) -> dict[str, torch.Tensor]:
-        """Runs causal target prediction at index `W - 1 - L_a`."""
+        """Runs target prediction at index `W - 1 - L_a` (causal `L_a=2` or symmetric `L_a=15`)."""
         seq_len = x.shape[1]
         la = self.lookahead if lookahead is None else int(lookahead)
         target_pos = seq_len - 1 - la
@@ -274,16 +279,19 @@ class FretCraftNetTiny(nn.Module):
             bass_logits = bass_logits / self.temp_bass.clamp(min=0.05)
             bnd_logits = bnd_logits / self.temp_boundary.clamp(min=0.05)
 
-        return {
+        out: dict[str, torch.Tensor] = {
             "root_logits": root_logits,
             "quality_logits": qual_logits,
             "bass_logits": bass_logits,
             "boundary_logits": bnd_logits,
         }
+        if include_aux and self.aux_chroma_head is not None:
+            out["chroma_logits"] = self.aux_chroma_head(h_target)
+        return out
 
     def forward_export(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Static ONNX opset 17 export entry returning `(root_logits, qual_logits, bass_logits, boundary_prob)`."""
-        out = self.forward(x, lookahead=self.lookahead, apply_temperature=True)
+        out = self.forward(x, lookahead=self.lookahead, apply_temperature=True, include_aux=False)
         return (
             out["root_logits"],
             out["quality_logits"],

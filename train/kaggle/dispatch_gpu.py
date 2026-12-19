@@ -254,7 +254,12 @@ def require_hf_token_write_guard(repo_id: str = HF_CHECKPOINT_REPO, out_dir: Pat
             try:
                 from huggingface_hub import HfApi  # type: ignore
 
-                HfApi(token=tok).create_repo(repo_id=repo_id, repo_type="model", private=True, exist_ok=True)
+                HfApi(token=tok).create_repo(
+                    repo_id=repo_id,
+                    repo_type="model",
+                    private=(repo_id == HF_CHECKPOINT_REPO),
+                    exist_ok=True,
+                )
             except ImportError:
                 pass
             except Exception as exc:
@@ -2859,15 +2864,36 @@ def build_configs_for_mode(mode: str) -> list[TrainConfig]:
     raise ValueError(f"Unsupported GPU stage mode: {mode!r}")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="FretCraft Kaggle T4x2 GPU Dispatcher")
     parser.add_argument("--mode", type=str, required=True)
     parser.add_argument("--bundle-dir", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, default=Path("/kaggle/working"))
-    args = parser.parse_args()
+    args, extra = parser.parse_known_args(argv)
 
     sys.path.insert(0, str(args.bundle_dir))
     mode_u = args.mode.strip().upper()
+    if mode_u in (
+        "07A_PILAR2_ACOUSTICPRO_6FOLD",
+        "07B_PILAR2_STUDIOSYM_6FOLD",
+        "07C_EXPORT_PILAR2_ONNX_AND_GATES",
+    ):
+        if mode_u == "07C_EXPORT_PILAR2_ONNX_AND_GATES":
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        from train.kaggle.dispatch_pilar2 import main as pilar2_main
+
+        pilar2_main(
+            [
+                "--mode",
+                args.mode,
+                "--bundle-dir",
+                str(args.bundle_dir),
+                "--out-dir",
+                str(args.out_dir),
+                *extra,
+            ]
+        )
+        return
     if mode_u == "CHECK_ENV_AND_SECRET":
         run_check_env_and_secret(bundle_dir=args.bundle_dir, out_dir=args.out_dir)
         return

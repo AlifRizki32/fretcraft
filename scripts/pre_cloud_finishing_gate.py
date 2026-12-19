@@ -5,10 +5,12 @@ Blocks any Kaggle Cloud upload unless ALL 6 checks pass locally:
 2. Stage-2 SHA-256 contract lock integrity (`scripts/verify_locks.py`).
 3. Zero-Local-Dataset, Zero-Local-Weights, & Zero-Secret-Leak audit.
 4. Cloud multi-GPU & Linux container static safety audit (`importlib.invalidate_caches`,
-   `num_workers == 0` under `gpu_augment`, HF Hub `412` retry/backoff, and no automated
-   `kaggle kernels push` against `gpu_trainer`).
-5. Real 2-subprocess parallel `T4x2` end-to-end simulation of `run_04a_calibrate_fold0`
-   on a temporary synthetic mini-shard (verifying JSON + 2 CSVs + 0 `.safetensors` in `out_dir`).
+   `num_workers == 0` under `gpu_augment`, HF Hub `412` retry/backoff, frozen Kaggle cell
+   delegation for `07A/07B/07C`, public repo visibility guard, canonical `train.*` imports,
+   and no automated `kaggle kernels push` against `gpu_trainer`).
+5. Staged Rust `cargo check` on BOTH `crates/fretcraft-core` & `crates/fretcraft-py` inside
+   the exact staged code bundle + isolated clean-`PYTHONPATH` E2E simulations covering
+   `04A..04B5`, `05`, AND Pilar 2 `07A`, `07B`, & CPU-only `07C` (0 weights/ONNX leaked).
 6. Bundle size `< 2048 KB` & `SECURITY_CHECK=PASS` (unless `--skip-bundle-dry-run` when called inside `build_code_bundle.py`).
 """
 
@@ -16,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import inspect
 import json
 import os
@@ -96,12 +99,60 @@ def check_3_zero_local_and_security() -> None:
 
 
 def check_4_cloud_container_hazards() -> None:
-    from train.kaggle import dispatch_gpu
+    from train.kaggle import dispatch_gpu, dispatch_pilar2
     from train import trainer
 
     disp_src = inspect.getsource(dispatch_gpu.ensure_gpu_runtime_deps)
     if "invalidate_caches()" not in disp_src:
         raise RuntimeError("dispatch_gpu.ensure_gpu_runtime_deps missing importlib.invalidate_caches()!")
+
+    # Verify frozen Kaggle Web UI cell delegation (`dispatch_gpu.main` -> `dispatch_pilar2.main`)
+    main_src = inspect.getsource(dispatch_gpu.main)
+    for p2_mode in (
+        "07A_PILAR2_ACOUSTICPRO_6FOLD",
+        "07B_PILAR2_STUDIOSYM_6FOLD",
+        "07C_EXPORT_PILAR2_ONNX_AND_GATES",
+    ):
+        if p2_mode not in main_src:
+            raise RuntimeError(f"dispatch_gpu.main missing frozen-cell delegation for {p2_mode}!")
+    if "CUDA_VISIBLE_DEVICES" not in main_src:
+        raise RuntimeError("dispatch_gpu.main missing CPU-only CUDA_VISIBLE_DEVICES='' guard for 07C!")
+
+    # Verify public ONNX repo visibility safety in both HF write guards
+    for guard_label, guard_txt in (
+        ("dispatch_gpu.require_hf_token_write_guard", inspect.getsource(dispatch_gpu.require_hf_token_write_guard)),
+        ("runner_entry.py", (ROOT / "train" / "kaggle" / "gpu_trainer" / "runner_entry.py").read_text(encoding="utf-8")),
+    ):
+        if "private=True" in guard_txt:
+            raise RuntimeError(f"{guard_label} hardcodes private=True in create_repo (must use private=(repo_id == HF_CHECKPOINT_REPO))!")
+        if "private=(repo_id == HF_CHECKPOINT_REPO)" not in guard_txt:
+            raise RuntimeError(f"{guard_label} missing explicit private=(repo_id == HF_CHECKPOINT_REPO) guard!")
+
+    # Verify Pilar 2 ensure_fretcraft_core has rustup fallback + importlib.invalidate_caches()
+    p2_deps_src = inspect.getsource(dispatch_pilar2.ensure_fretcraft_core)
+    if "invalidate_caches()" not in p2_deps_src or "rustup" not in p2_deps_src:
+        raise RuntimeError("dispatch_pilar2.ensure_fretcraft_core missing rustup fallback or importlib.invalidate_caches()!")
+
+    for p2_mode, exp_la in (
+        ("07A_PILAR2_ACOUSTICPRO_6FOLD", 2),
+        ("07B_PILAR2_STUDIOSYM_6FOLD", 15),
+    ):
+        p2_cfgs = dispatch_pilar2.build_pilar2_configs(p2_mode, extra_train_shard_dirs=["/tmp/p2_check"])
+        if len(p2_cfgs) != 7:
+            raise RuntimeError(f"Expected 7 configs for {p2_mode}, got {len(p2_cfgs)}")
+        for c in p2_cfgs:
+            if c.num_workers != 0:
+                raise RuntimeError(f"Pilar 2 config {c.run_id} has num_workers={c.num_workers} (must be 0)!")
+            if not c.gpu_augment or not c.preload_ram:
+                raise RuntimeError(f"Pilar 2 config {c.run_id} must set gpu_augment=True and preload_ram=True!")
+            if c.keep_local_weights:
+                raise RuntimeError(f"Pilar 2 config {c.run_id} must set keep_local_weights=False!")
+            if c.lookahead != exp_la or c.window_name != "hybrid_asym_vqt":
+                raise RuntimeError(f"Pilar 2 config {c.run_id} invalid lookahead/window: L_a={c.lookahead}, win={c.window_name}")
+            if not (c.use_aux_chroma and c.use_pilar2_loss and c.mask_guitarset_aug_quality):
+                raise RuntimeError(f"Pilar 2 config {c.run_id} missing required Pilar 2 loss/chroma/mask flags!")
+            if abs(c.synth_loss_weight - 0.5) > 1e-6 or abs(c.pilar2_loss_weight - 0.65) > 1e-6:
+                raise RuntimeError(f"Pilar 2 config {c.run_id} unexpected loss weights: synth={c.synth_loss_weight}, p2={c.pilar2_loss_weight}")
 
     for mode_chk, exp_n in (
         ("04A_CALIBRATE_FOLD0", 2),
@@ -154,11 +205,13 @@ def check_4_cloud_container_hazards() -> None:
     # (prevents ModuleNotFoundError when runner_entry.py runs with PYTHONPATH=<bundle_dir> only)
     bare_stems = {
         "audit_gate", "decoder_priors", "shard_dataset", "fretcraft_net",
-        "kd_loss", "trainer", "dispatch_gpu", "pcp_baseline",
+        "kd_loss", "pilar2_loss", "pilar2_cleanroom_engine", "trainer",
+        "dispatch_gpu", "dispatch_pilar2", "pcp_baseline",
         "synth_cleanroom", "btc_teacher", "generate_paper_figures", "export_onnx",
     }
     runtime_files = [
         ROOT / "train" / "kaggle" / "dispatch_gpu.py",
+        ROOT / "train" / "kaggle" / "dispatch_pilar2.py",
         ROOT / "train" / "trainer.py",
     ]
     for sub in ("data", "models", "distill", "eval", "export"):
@@ -187,12 +240,201 @@ def check_4_cloud_container_hazards() -> None:
     print("[GATE 4/6 PASS] Multi-GPU, canonical-import, & Linux container hazard checks passed (0 workers, cache invalidation, HF retry, no CLI kernel push).")
 
 
+def _stage_bundle_into_temp(dst_dir: Path) -> tuple[Path, int]:
+    """Stages an exact Kaggle `fretcraft-code-bundle` copy into `dst_dir` without touching `.tools/`."""
+    spec = importlib.util.spec_from_file_location(
+        "_gate_build_code_bundle", ROOT / "train" / "kaggle" / "build_code_bundle.py"
+    )
+    assert spec is not None and spec.loader is not None
+    bcb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bcb)
+    bcb.STAGE_DIR = dst_dir
+    staged_path, total_bytes = bcb.stage_bundle()
+    return staged_path, int(total_bytes)
+
+
+def _check_staged_rust_crates(staged_bundle: Path) -> None:
+    """Verifies BOTH `crates/fretcraft-core` & `crates/fretcraft-py` pass `cargo check` inside the staged bundle."""
+    env = os.environ.copy()
+    env["PYO3_PYTHON"] = sys.executable
+    env["CARGO_TARGET_DIR"] = str(ROOT / "target")
+    for crate_rel in ("crates/fretcraft-core/Cargo.toml", "crates/fretcraft-py/Cargo.toml"):
+        manifest = staged_bundle / crate_rel
+        if not manifest.exists():
+            raise RuntimeError(f"Staged bundle missing {crate_rel}")
+        proc = subprocess.run(
+            ["cargo", "check", "--manifest-path", str(manifest)],
+            cwd=str(staged_bundle),
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Staged Rust `cargo check` FAILED for {crate_rel} (rc={proc.returncode}):\n"
+                f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+            )
+    print("[GATE 5a PASS] Staged bundle `cargo check` clean for BOTH `crates/fretcraft-core` and `crates/fretcraft-py`.")
+
+
+def _check_pilar2_staged_bundle_dry_runs(tp: Path, staged_bundle: Path, mini_02b: dict[str, Path]) -> None:
+    """Validates `07A`, `07B`, and CPU-only `07C` with clean `PYTHONPATH=<staged_bundle>` (zero repo-root bleed)."""
+    staged_dry = tp / "staged_bundle_pilar2_dry"
+    shutil.copytree(staged_bundle, staged_dry)
+    shutil.copy2(mini_02b["manifest_path"], staged_dry / "shared" / "split_manifest.json")
+
+    staged_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    staged_env["PYTHONPATH"] = str(staged_dry)
+    staged_env["FRETCRAFT_PILAR2_SKIP_HF_UPLOAD"] = "1"
+    staged_env["FRETCRAFT_PILAR2_SCALE"] = "0.002"
+    staged_env["FRETCRAFT_PILAR2_MAX_EPOCHS"] = "1"
+    staged_env["FRETCRAFT_PILAR2_MAX_STEPS"] = "2"
+    staged_env["FRETCRAFT_PILAR2_NUM_WORKERS"] = "1"
+    staged_env["FRETCRAFT_PILAR2_RUN_IDS"] = "fold_00,p2_lpo_fold_00"
+    p2_shards_dir = tp / "pilar2_shards_gate"
+    staged_env["FRETCRAFT_PILAR2_SHARDS_DIR"] = str(p2_shards_dir)
+
+    root_str = str(ROOT.resolve())
+    staged_str = str(staged_dry.resolve())
+
+    # 1 & 2. Validate 07A & 07B via frozen Kaggle cell entrypoint (`dispatch_gpu.main`) with PYTHONPATH=<staged_dry> ONLY
+    for mode_name, out_sub, exp_files, exp_la in (
+        (
+            "07A_PILAR2_ACOUSTICPRO_6FOLD",
+            "kaggle_working_07a",
+            {
+                "phase07a_acousticpro_summary.json",
+                "phase07a_acousticpro_epoch_metrics.csv",
+                "phase07a_acousticpro_per_track_comp.json",
+                "phase07a_acousticpro_g4_eval.json",
+            },
+            2,
+        ),
+        (
+            "07B_PILAR2_STUDIOSYM_6FOLD",
+            "kaggle_working_07b",
+            {
+                "phase07b_studiosym_summary.json",
+                "phase07b_studiosym_epoch_metrics.csv",
+                "phase07b_studiosym_per_track_comp.json",
+                "phase07b_studiosym_multistem_eval.json",
+            },
+            15,
+        ),
+    ):
+        out_p2 = tp / out_sub
+        child_p2 = (
+            "import json, os, sys; from pathlib import Path\n"
+            f"root_s, staged_s = {root_str!r}, {staged_str!r}\n"
+            "assert all(str(Path(p).resolve()) != root_s for p in sys.path if p), f'Repo root leaked into sys.path: {sys.path}'\n"
+            "import train.kaggle.dispatch_gpu as dg\n"
+            "import train.kaggle.dispatch_pilar2 as dp\n"
+            "assert str(Path(dg.__file__).resolve()).startswith(staged_s), f'Wrong dispatch_gpu: {dg.__file__}'\n"
+            "assert str(Path(dp.__file__).resolve()).startswith(staged_s), f'Wrong dispatch_pilar2: {dp.__file__}'\n"
+            "dg.main([\n"
+            f"    '--mode', {mode_name!r},\n"
+            f"    '--bundle-dir', {str(staged_dry)!r},\n"
+            f"    '--out-dir', {str(out_p2)!r},\n"
+            f"    '--shards-dir', {str(mini_02b['shards_dir'])!r},\n"
+            f"    '--labels-dir', {str(mini_02b['labels_dir'])!r},\n"
+            "    '--skip-deps-install',\n"
+            "    '--synthetic-dry-run',\n"
+            "])\n"
+        )
+        proc_p2 = subprocess.run(
+            [sys.executable, "-c", child_p2],
+            cwd=str(tp),
+            env=staged_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_p2.returncode != 0:
+            raise RuntimeError(
+                f"Isolated staged-bundle {mode_name} subprocess failed (rc={proc_p2.returncode}):\n"
+                f"STDOUT:\n{proc_p2.stdout}\nSTDERR:\n{proc_p2.stderr}"
+            )
+        act_files = {p.name for p in out_p2.iterdir() if p.is_file()}
+        if act_files != exp_files:
+            raise RuntimeError(f"Unexpected {mode_name} artifacts: got {act_files}, expected {exp_files}")
+        for bad_glob in ("*.safetensors", "*.pt", "*.onnx", "*.bin", "*.npy"):
+            if any(out_p2.rglob(bad_glob)):
+                raise RuntimeError(f"Found prohibited {bad_glob} inside {mode_name} /kaggle/working output!")
+        sum_name = next(fn for fn in exp_files if fn.endswith("_summary.json"))
+        sum_obj = json.loads((out_p2 / sum_name).read_text(encoding="utf-8"))
+        if int(sum_obj["locked_config"]["lookahead"]) != exp_la:
+            raise RuntimeError(f"{mode_name} lookahead mismatch: got {sum_obj['locked_config']['lookahead']}, expected {exp_la}")
+
+    # 3. Validate CPU-only 07C_EXPORT_PILAR2_ONNX_AND_GATES with PYTHONPATH=<staged_dry> ONLY
+    from train.models.fretcraft_net import FretCraftNetTiny
+    from train.trainer import save_checkpoint_safetensors
+
+    ckpt_ap = tp / "ckpt07c_ap"
+    ckpt_ss = tp / "ckpt07c_ss"
+    save_checkpoint_safetensors(FretCraftNetTiny(lookahead=2, use_aux_chroma=True).eval(), {"status": "completed"}, ckpt_ap)
+    save_checkpoint_safetensors(FretCraftNetTiny(lookahead=15, use_aux_chroma=True).eval(), {"status": "completed"}, ckpt_ss)
+    out_07c = tp / "kaggle_working_07c"
+    work_07c = tp / "work_07c"
+    env_07c = dict(staged_env)
+    env_07c["CUDA_VISIBLE_DEVICES"] = ""
+    child_07c = (
+        "import os, sys; from pathlib import Path\n"
+        f"root_s, staged_s = {root_str!r}, {staged_str!r}\n"
+        "assert all(str(Path(p).resolve()) != root_s for p in sys.path if p), f'Repo root leaked into sys.path: {sys.path}'\n"
+        "import train.kaggle.dispatch_pilar2 as dp\n"
+        "assert str(Path(dp.__file__).resolve()).startswith(staged_s), f'Wrong dispatch_pilar2: {dp.__file__}'\n"
+        "rep = dp.run_07c_export_pilar2_onnx_and_gates(\n"
+        f"    bundle_dir=Path({str(staged_dry)!r}),\n"
+        f"    shards_dir=Path({str(mini_02b['shards_dir'])!r}),\n"
+        f"    labels_dir=Path({str(mini_02b['labels_dir'])!r}),\n"
+        f"    out_dir=Path({str(out_07c)!r}),\n"
+        "    hf_guard_info={'blocked': False, 'hf_user': 'dryrun_gate', 'hf_role': 'write'},\n"
+        f"    work_root=Path({str(work_07c)!r}),\n"
+        f"    local_ckpt_sources={{'acousticpro': Path({str(ckpt_ap)!r}), 'studiosym': Path({str(ckpt_ss)!r})}},\n"
+        "    upload_to_hf=False,\n"
+        "    synthetic_dry_run=True,\n"
+        "    batch_size=32,\n"
+        ")\n"
+        "assert rep['hardware']['device_used'] == 'cpu'\n"
+        "assert rep['hardware']['gpu_hours_used'] == 0.0\n"
+        "assert rep['v12_root_preserved'] is True\n"
+        "for vk, exp_la, exp_sub in (('acousticpro', 2, 'v1.3/acousticpro'), ('studiosym', 15, 'v1.3/studiosym')):\n"
+        "    v = rep['variants'][vk]\n"
+        "    assert v['lookahead'] == exp_la and v['path_in_repo'] == exp_sub\n"
+        "    assert v['models']['int8']['size_mb'] < 2.0 and v['models']['int8']['wasm_compatible'] is True\n"
+    )
+    proc_07c = subprocess.run(
+        [sys.executable, "-c", child_07c],
+        cwd=str(tp),
+        env=env_07c,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc_07c.returncode != 0:
+        raise RuntimeError(
+            f"Isolated staged-bundle 07C subprocess failed (rc={proc_07c.returncode}):\n"
+            f"STDOUT:\n{proc_07c.stdout}\nSTDERR:\n{proc_07c.stderr}"
+        )
+    act_07c = {p.name for p in out_07c.iterdir() if p.is_file()}
+    if act_07c != {"phase07c_pilar2_onnx_parity_report.json"}:
+        raise RuntimeError(f"Unexpected 07C artifacts: got {act_07c}")
+    for bad_glob in ("*.onnx", "*.safetensors", "*.pt", "*.bin"):
+        if any(out_07c.rglob(bad_glob)):
+            raise RuntimeError(f"Found prohibited {bad_glob} inside 07C /kaggle/working output!")
+    print("[GATE 5b PASS] Isolated staged-bundle clean-PYTHONPATH simulations (07A, 07B, CPU-only 07C) passed (0 repo-root bleed, 0 weights/ONNX leaked).")
+
+
 def check_5_two_subprocess_e2e_simulation() -> None:
     from train.data.shard_dataset import create_synthetic_mini_shard
     from train.kaggle.dispatch_gpu import run_04a_calibrate_fold0
 
     with tempfile.TemporaryDirectory() as td:
         tp = Path(td)
+        staged_bundle, _ = _stage_bundle_into_temp(tp / "staged_bundle")
+        _check_staged_rust_crates(staged_bundle)
+
         mini = create_synthetic_mini_shard(
             tp / "mini_02b",
             num_train_clips=2,
@@ -200,8 +442,19 @@ def check_5_two_subprocess_e2e_simulation() -> None:
             num_test_clips=2,
             num_synth_clips=1,
             num_masked_gt_clips=0,
-            frames_per_clip=36,
+            frames_per_clip=44,
         )
+        mini_vqt = create_synthetic_mini_shard(
+            tp / "mini_02b_vqt",
+            num_train_clips=2,
+            num_val_clips=1,
+            num_test_clips=2,
+            num_synth_clips=1,
+            num_masked_gt_clips=0,
+            frames_per_clip=44,
+            window_name="hybrid_asym_vqt",
+        )
+        _check_pilar2_staged_bundle_dry_runs(tp, staged_bundle, mini_vqt)
         fake_bundle = tp / "bundle"
         (fake_bundle / "shared").mkdir(parents=True, exist_ok=True)
         shutil.copy2(mini["manifest_path"], fake_bundle / "shared" / "split_manifest.json")
@@ -559,7 +812,7 @@ def check_5_two_subprocess_e2e_simulation() -> None:
             raise RuntimeError(f"Unexpected 05 artifacts: got {act_05}, expected {exp_05}")
         if any(out_05.rglob("*.onnx")) or any(out_05.rglob("*.safetensors")) or any(out_05.rglob("*.pt")):
             raise RuntimeError("Found prohibited model weights/onnx inside 05 /kaggle/working simulation output!")
-    print("[GATE 5/6 PASS] 2-subprocess parallel T4x2 + isolated clean-PYTHONPATH simulations (04A..04B5 & 05) completed cleanly (0 weights leaked).")
+    print("[GATE 5/6 PASS] Staged Rust check + 2-subprocess T4x2 + isolated clean-PYTHONPATH simulations (04A..04B5, 05, & Pilar 2 07A/07B/07C) completed cleanly (0 weights leaked).")
 
 
 def check_6_bundle_dry_run() -> None:

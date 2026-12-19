@@ -11,7 +11,29 @@ import urllib.request
 from pathlib import Path
 
 HF_CHECKPOINT_REPO = "Jamaludinnnnm/fretcraft-checkpoints"
+HF_PUBLIC_ONNX_REPO = "Jamaludinnnnm/fretcraft-onnx"
 KERNEL_EDITOR_URL = "https://www.kaggle.com/code/johndoee32/fretcraft-gpu-trainer/edit"
+PILAR2_MODES = frozenset(
+    {
+        "07A_PILAR2_ACOUSTICPRO_6FOLD",
+        "07B_PILAR2_STUDIOSYM_6FOLD",
+        "07C_EXPORT_PILAR2_ONNX_AND_GATES",
+    }
+)
+CPU_ONLY_EXPORT_MODES = frozenset(
+    {
+        "05_EXPORT_ONNX_AND_PARITY",
+        "07C_EXPORT_PILAR2_ONNX_AND_GATES",
+    }
+)
+
+
+def resolve_dispatcher_for_mode(bundle: Path, mode: str) -> Path:
+    """Routes Stage 07 Pilar 2 modes lazily to `dispatch_pilar2.py` and legacy modes to `dispatch_gpu.py`."""
+    mode_u = mode.strip().upper()
+    if mode_u in PILAR2_MODES:
+        return bundle / "train" / "kaggle" / "dispatch_pilar2.py"
+    return bundle / "train" / "kaggle" / "dispatch_gpu.py"
 
 
 def find_code_bundle() -> Path:
@@ -85,7 +107,12 @@ def require_hf_token_write_guard(repo_id: str = HF_CHECKPOINT_REPO, out_dir: Pat
             try:
                 from huggingface_hub import HfApi  # type: ignore
 
-                HfApi(token=tok).create_repo(repo_id=repo_id, repo_type="model", private=True, exist_ok=True)
+                HfApi(token=tok).create_repo(
+                    repo_id=repo_id,
+                    repo_type="model",
+                    private=(repo_id == HF_CHECKPOINT_REPO),
+                    exist_ok=True,
+                )
             except ImportError:
                 pass
             except Exception as exc:
@@ -127,20 +154,39 @@ def require_hf_token_write_guard(repo_id: str = HF_CHECKPOINT_REPO, out_dir: Pat
 
 def main() -> None:
     secret_src = inject_hf_secret_silently()
-    bundle = find_code_bundle()
+    bundle = Path(os.environ["FRETCRAFT_BUNDLE_DIR"]) if os.environ.get("FRETCRAFT_BUNDLE_DIR") else find_code_bundle()
+    out_dir = Path(os.environ.get("FRETCRAFT_OUT_DIR", "/kaggle/working"))
     mode = (bundle / "kaggle_stage_mode.txt").read_text(encoding="utf-8").strip()
-    dispatcher = bundle / "train" / "kaggle" / "dispatch_gpu.py"
-    print(f"GPU Thin Runner located bundle={bundle} | stage_mode={mode} | hf_secret_source={secret_src}", flush=True)
-    if mode.strip().upper() != "CHECK_ENV_AND_SECRET":
-        guard_info = require_hf_token_write_guard(HF_CHECKPOINT_REPO, Path("/kaggle/working"))
+    mode_u = mode.strip().upper()
+    dispatcher = resolve_dispatcher_for_mode(bundle, mode_u)
+    is_cpu_export = mode_u in CPU_ONLY_EXPORT_MODES
+    skip_hf_dry = (
+        mode_u in PILAR2_MODES
+        and os.environ.get("FRETCRAFT_PILAR2_SKIP_HF_UPLOAD", "0").strip().lower() in ("1", "true", "yes")
+    )
+    print(
+        f"Thin Runner located bundle={bundle} | stage_mode={mode_u} | dispatcher={dispatcher.name} "
+        f"| cpu_only={is_cpu_export} | hf_secret_source={secret_src}",
+        flush=True,
+    )
+    if mode_u != "CHECK_ENV_AND_SECRET" and not skip_hf_dry:
+        guard_info = require_hf_token_write_guard(HF_CHECKPOINT_REPO, out_dir)
         print(
             f"HF Write Guard PASSED | user={guard_info['hf_user']} | role={guard_info['hf_role']} | repo={guard_info['hf_repo_id']}",
             flush=True,
         )
+        if mode_u == "07C_EXPORT_PILAR2_ONNX_AND_GATES":
+            pub_info = require_hf_token_write_guard(HF_PUBLIC_ONNX_REPO, out_dir)
+            print(
+                f"HF Public ONNX Guard PASSED | user={pub_info['hf_user']} | repo={pub_info['hf_repo_id']}",
+                flush=True,
+            )
     env = os.environ.copy()
     env["PYTHONPATH"] = str(bundle)
+    if is_cpu_export:
+        env["CUDA_VISIBLE_DEVICES"] = ""
     proc = subprocess.run(
-        [sys.executable, "-u", str(dispatcher), "--mode", mode, "--bundle-dir", str(bundle), "--out-dir", "/kaggle/working"],
+        [sys.executable, "-u", str(dispatcher), "--mode", mode, "--bundle-dir", str(bundle), "--out-dir", str(out_dir)],
         env=env,
         check=False,
     )

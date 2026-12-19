@@ -75,9 +75,23 @@ def test_stage_bundle_under_2mb_and_strips_staged_tests_without_touching_repo() 
         assert not (staged_core_src / "live_smoother.rs").exists(), (
             "Browser-only live_smoother.rs must be excluded from Kaggle bundle"
         )
+        assert not (staged_core_src / "studio_decoder.rs").exists(), (
+            "Browser-only studio_decoder.rs must be excluded from Kaggle bundle"
+        )
         staged_lib = (staged_core_src / "lib.rs").read_text(encoding="utf-8")
         assert "two_stage" not in staged_lib
         assert "live_smoother" not in staged_lib
+        assert "studio_decoder" not in staged_lib
+        for excluded_script in (
+            "build_02b_shards.py",
+            "stage_02a_analyze.py",
+            "ingest_02a_corpora.py",
+            "relabel_02b_performed.py",
+            "pcp_baseline.py",
+        ):
+            assert not list(staged_path.rglob(excluded_script)), (
+                f"Historical script {excluded_script} must be excluded from Kaggle bundle"
+            )
 
         staged_vit = (staged_core_src / "viterbi.rs").read_text(encoding="utf-8")
         assert "mod tests {" not in staged_vit

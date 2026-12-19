@@ -100,11 +100,16 @@ def load_checkpoint_for_export(
     audit_json_path: Path | None = None,
     lookahead: int = 2,
 ) -> tuple[FretCraftNetTiny, dict[str, float]]:
-    """Loads `FretCraftNetTiny` weights + calibrated temperatures strictly onto CPU `eval()` mode."""
+    """Loads `FretCraftNetTiny` weights + calibrated temperatures strictly onto CPU `eval()` mode.
+
+    Strips training-only `aux_chroma_head.*` tensors (if present from Pilar 2 training) BEFORE
+    `strict=True` loading so the exported model has exact `1,169,643` parameters and 0 missing/unexpected keys.
+    """
     from safetensors.torch import load_file
 
-    model = FretCraftNetTiny(lookahead=int(lookahead))
-    state_dict = load_file(str(ckpt_path), device="cpu")
+    model = FretCraftNetTiny(lookahead=int(lookahead), use_aux_chroma=False)
+    raw_state = load_file(str(ckpt_path), device="cpu")
+    state_dict = {k: v for k, v in raw_state.items() if not k.startswith("aux_chroma_head.")}
     model.load_state_dict(state_dict, strict=True)
 
     temps: dict[str, float] = {
@@ -629,6 +634,10 @@ def sanitize_priors_for_json(priors: dict[str, Any]) -> dict[str, Any]:
 
 def _build_readme_card(track: str, repo_id: str, manifest: dict[str, Any]) -> str:
     models = manifest["models"]
+    dsp = manifest.get("dsp_contract", {})
+    la = int(dsp.get("lookahead", 2))
+    w_len = int(dsp.get("window_len", 32))
+    mode_tag = "symmetric offline File Studio" if bool(dsp.get("offline_symmetric", False)) else "causal"
     size_lines = "\n".join(
         f"- `{v['filename']}`: **{v['size_mb']:.3f} MB** (`sha256: {v['sha256']}`)"
         for v in models.values()
@@ -648,7 +657,7 @@ tags:
 
 **Hugging Face CDN Repository:** `{repo_id}`  
 **Architecture:** `FretCraftNetTiny` (`1,169,643` parameters, 2D Depthwise-Separable Conv + 4-Layer Macaron Conformer with explicit `MatMul` MHSA)  
-**Front-End DSP Contract:** `hybrid_asym_vqt` (`sr=22050`, `hop=1024` / `46.44 ms`, `144` bins, `gamma=2.0`, `rho=0.25`, `W=32`, `L_a=2`, causal `group_delay_ms=63.823 ms`)
+**Front-End DSP Contract:** `hybrid_asym_vqt` (`sr=22050`, `hop=1024` / `46.44 ms`, `144` bins, `gamma=2.0`, `rho=0.25`, `W={w_len}`, `L_a={la}`, `{mode_tag}`, `group_delay_ms=63.823 ms`)
 
 ## Model Files
 {size_lines}
@@ -696,6 +705,11 @@ def build_cdn_bundle_dir(
     calibrated_temps: dict[str, float],
     parity_report: dict[str, Any],
     benchmark_meta: dict[str, Any] | None = None,
+    lookahead: int = 2,
+    window_len: int = 32,
+    live_viterbi_lag_default: int | None = None,
+    offline_symmetric: bool | None = None,
+    model_variant: str | None = None,
 ) -> dict[str, Any]:
     """Packages self-contained ONNX, chord_vocab.json, model-manifest.json (strict JSON), and README.md."""
     cdn_dir = Path(cdn_dir)
@@ -732,31 +746,45 @@ def build_cdn_bundle_dir(
 
     priors_clean = sanitize_priors_for_json(priors_p2)
     is_track_b = track.upper() == "B"
+    la = int(lookahead)
+    w_len = int(window_len)
+    is_sym = bool(offline_symmetric) if offline_symmetric is not None else (la >= 8)
+    hop_ms_exact = 1024.0 / 22_050.0 * 1000.0
+    group_delay_ms = 63.823
+    lv_default = (0 if is_sym else 2) if live_viterbi_lag_default is None else int(live_viterbi_lag_default)
+    alg_latency_ms = round(group_delay_ms + (la + lv_default) * hop_ms_exact, 2)
+
+    dsp_contract: dict[str, Any] = {
+        "window_name": "hybrid_asym_vqt",
+        "sample_rate_hz": 22_050,
+        "hop_size_samples": 1024,
+        "hop_ms": round(hop_ms_exact, 4),
+        "num_cqt_bins": 144,
+        "bins_per_octave": 24,
+        "fmin_hz": 32.70319566,
+        "vqt_gamma": 2.0,
+        "asymmetry_rho": 0.25,
+        "window_len": w_len,
+        "lookahead": la,
+        "target_frame_index": w_len - 1 - la,
+        "offline_symmetric": is_sym,
+        "live_viterbi_lag_default": lv_default,
+        "group_delay_ms": group_delay_ms,
+        "algorithmic_latency_lv2_ms": alg_latency_ms,
+        "temperature_baked_in_onnx": True,
+    }
+    if is_sym:
+        dsp_contract["offline_lookahead_ms"] = round(la * hop_ms_exact, 2)
 
     manifest = {
-        "schema_version": "1.2.0",
+        "schema_version": "1.3.0" if model_variant else "1.2.0",
         "model_id": repo_id,
+        "model_variant": model_variant,
         "track": track.upper(),
         "license": "MIT" if is_track_b else "CC-BY-NC-SA-4.0",
         "btc_free": bool(is_track_b),
         "source_checkpoint": f"Jamaludinnnnm/fretcraft-checkpoints/{source_ckpt_prefix}/best_ckpt.safetensors",
-        "dsp_contract": {
-            "window_name": "hybrid_asym_vqt",
-            "sample_rate_hz": 22_050,
-            "hop_size_samples": 1024,
-            "hop_ms": round(1024.0 / 22_050.0 * 1000.0, 4),
-            "num_cqt_bins": 144,
-            "bins_per_octave": 24,
-            "fmin_hz": 32.70319566,
-            "vqt_gamma": 2.0,
-            "asymmetry_rho": 0.25,
-            "window_len": 32,
-            "lookahead": 2,
-            "live_viterbi_lag_default": 2,
-            "group_delay_ms": 63.823,
-            "algorithmic_latency_lv2_ms": 249.58,
-            "temperature_baked_in_onnx": True,
-        },
+        "dsp_contract": dsp_contract,
         "calibrated_temperatures": {k: round(float(v), 6) for k, v in calibrated_temps.items()},
         "norm_stats": {
             "protocol": "P2_LPO",
@@ -785,6 +813,7 @@ def upload_cdn_bundle_to_hf(
     repo_id: str,
     commit_message: str,
     token: str | None = None,
+    path_in_repo: str | None = None,
 ) -> dict[str, Any]:
     """Publishes CDN directory to public HF repo (`private=False`) and returns exact 40-char commit hash."""
     from huggingface_hub import HfApi
@@ -794,22 +823,28 @@ def upload_cdn_bundle_to_hf(
         raise RuntimeError("HF_TOKEN is required to upload public ONNX CDN bundle.")
     api = HfApi(token=tok)
     api.create_repo(repo_id=repo_id, repo_type="model", private=False, exist_ok=True)
-    commit_info = api.upload_folder(
-        folder_path=str(cdn_dir),
-        repo_id=repo_id,
-        repo_type="model",
-        commit_message=commit_message,
-    )
+    sub = (path_in_repo or "").strip().strip("/")
+    upload_kwargs: dict[str, Any] = {
+        "folder_path": str(cdn_dir),
+        "repo_id": repo_id,
+        "repo_type": "model",
+        "commit_message": commit_message,
+    }
+    if sub:
+        upload_kwargs["path_in_repo"] = sub
+    commit_info = api.upload_folder(**upload_kwargs)
     commit_sha = str(getattr(commit_info, "oid", "") or "")
     if len(commit_sha) != 40:
         info = api.repo_info(repo_id=repo_id, repo_type="model")
         commit_sha = str(getattr(info, "sha", "") or "")
+    url_base = f"https://huggingface.co/{repo_id}/resolve/{commit_sha}" + (f"/{sub}" if sub else "")
     return {
         "repo_id": repo_id,
+        "path_in_repo": sub or None,
         "private": False,
         "commit_sha": commit_sha,
-        "manifest_url": f"https://huggingface.co/{repo_id}/resolve/{commit_sha}/model-manifest.json",
-        "int8_url": f"https://huggingface.co/{repo_id}/resolve/{commit_sha}/fretnet-int8.onnx",
-        "fp16_url": f"https://huggingface.co/{repo_id}/resolve/{commit_sha}/fretnet-fp16.onnx",
-        "vocab_url": f"https://huggingface.co/{repo_id}/resolve/{commit_sha}/chord_vocab.json",
+        "manifest_url": f"{url_base}/model-manifest.json",
+        "int8_url": f"{url_base}/fretnet-int8.onnx",
+        "fp16_url": f"{url_base}/fretnet-fp16.onnx",
+        "vocab_url": f"{url_base}/chord_vocab.json",
     }

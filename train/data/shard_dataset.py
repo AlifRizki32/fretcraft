@@ -30,11 +30,57 @@ IGNORE_INDEX = -100
 NO_CHORD_PC = 12
 NO_CHORD_QUAL = 11
 NO_CHORD_STATE = 132
+AUG_QUAL_IDX = 7
 NUM_CQT_BINS = 144
 NUM_QUALITIES_PITCH = 11
 BINS_PER_SEMITONE = 2  # 24 bpo
 SUPPORTED_WINDOWS = (32, 44)
-SUPPORTED_LOOKAHEADS = (1, 2, 3)
+SUPPORTED_LOOKAHEADS = (1, 2, 3, 15, 16)
+
+# Canonical 12-quality pitch-class interval templates matching `shared/chord_vocab.json`
+QUALITY_INTERVALS_12: tuple[tuple[int, ...], ...] = (
+    (0, 4, 7),       # 0: maj
+    (0, 3, 7),       # 1: min
+    (0, 4, 7, 10),   # 2: 7
+    (0, 4, 7, 11),   # 3: maj7
+    (0, 3, 7, 10),   # 4: min7
+    (0, 3, 6, 10),   # 5: hdim7
+    (0, 3, 6),       # 6: dim
+    (0, 4, 8),       # 7: aug
+    (0, 2, 7),       # 8: sus2
+    (0, 5, 7),       # 9: sus4
+    (0, 7),          # 10: 5
+    (),              # 11: N
+)
+
+
+def _build_clean_chroma_lut() -> np.ndarray:
+    """Builds `(13, 12, 12)` FP16 lookup table mapping `(root_idx, qual_idx)` -> binary 12-dim chroma."""
+    lut = np.zeros((13, 12, 12), dtype=np.float16)
+    for r in range(12):
+        for q, intervals in enumerate(QUALITY_INTERVALS_12):
+            if q == NO_CHORD_QUAL:
+                continue
+            for iv in intervals:
+                lut[r, q, (r + iv) % 12] = np.float16(1.0)
+    return lut
+
+
+CLEAN_CHROMA_LUT: np.ndarray = _build_clean_chroma_lut()
+
+
+def derive_clean_chroma_12(
+    roots: np.ndarray, quals: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Derives clean-chord `(N, 12)` FP16 binary chroma and `(N,)` validity mask from `(root, qual)`."""
+    r = np.asarray(roots, dtype=np.int64)
+    q = np.asarray(quals, dtype=np.int64)
+    valid = (r >= 0) & (r <= NO_CHORD_PC) & (q >= 0) & (q <= NO_CHORD_QUAL)
+    r_safe = np.where(valid, r, 0)
+    q_safe = np.where(valid, q, NO_CHORD_QUAL)
+    chroma = CLEAN_CHROMA_LUT[r_safe, q_safe].copy()
+    chroma[~valid] = np.float16(0.0)
+    return chroma, valid
 
 LOCKED_LABELS_PERFORMED_SHA256 = "0cd9fbadb6f16762da59d821953cd017a502faa07d3590664d739dc65f8528d5"
 
@@ -231,6 +277,7 @@ def augment_and_normalize_batch_gpu(
     bass = batch["bass"].clone()
     state_133 = batch["state_133"].clone()
     t_root = batch["teacher_root_probs"].clone()
+    aux_chroma = batch["aux_chroma"].float().clone() if "aux_chroma" in batch else None
     device = x.device
     bsz, _, n_bins = x.shape
 
@@ -254,10 +301,12 @@ def augment_and_normalize_batch_gpu(
         s_rot = ((state_133 // NUM_QUALITIES_PITCH) + shifts) % 12
         state_133 = torch.where(s_valid, s_rot * NUM_QUALITIES_PITCH + (state_133 % NUM_QUALITIES_PITCH), state_133)
 
-        # Rotate Teacher root probabilities (first 12 entries; index 12 is N)
+        # Rotate Teacher root probabilities (first 12 entries; index 12 is N) & optional 12-dim aux_chroma
         pc_idx = (torch.arange(12, device=device).unsqueeze(0) - (shifts % 12).unsqueeze(1)) % 12
         t_root_12 = torch.gather(t_root[:, :12], dim=-1, index=pc_idx)
         t_root = torch.cat([t_root_12, t_root[:, 12:13]], dim=-1)
+        if aux_chroma is not None:
+            aux_chroma = torch.gather(aux_chroma, dim=-1, index=pc_idx)
 
         # 2. Vectorized fractional sub-semitone micro-detuning in linear `expm1` domain
         delta_bins = cents / 50.0
@@ -286,6 +335,8 @@ def augment_and_normalize_batch_gpu(
     out["bass"] = bass
     out["state_133"] = state_133
     out["teacher_root_probs"] = t_root
+    if aux_chroma is not None:
+        out["aux_chroma"] = aux_chroma
     return out
 
 
@@ -315,6 +366,9 @@ class FretCraftShardDataset(Dataset):
         apply_norm: bool = True,
         norm_override: tuple[np.ndarray, np.ndarray] | None = None,
         shared_buffers: dict[str, Any] | None = None,
+        mask_guitarset_aug_quality: bool = False,
+        extra_train_shard_dirs: list[str | Path] | tuple[str | Path, ...] | None = None,
+        pilar2_loss_weight: float = 0.65,
     ) -> None:
         if window_len not in SUPPORTED_WINDOWS:
             raise ValueError(f"window_len must be in {SUPPORTED_WINDOWS}, got {window_len}")
@@ -331,10 +385,14 @@ class FretCraftShardDataset(Dataset):
         self.lookahead = int(lookahead)
         self.target_local_idx = self.window_len - 1 - self.lookahead
         self.synth_loss_weight = float(synth_loss_weight)
+        self.pilar2_loss_weight = float(pilar2_loss_weight)
+        self.mask_guitarset_aug_quality = bool(mask_guitarset_aug_quality and split == "train")
         self.augment = bool(augment and split == "train")
         self.apply_norm = bool(apply_norm)
         self.frame_stride = max(1, int(frame_stride))
         self.rng = random.Random(seed)
+        self.guitarset_aug_masked_frames = 0
+        self.extra_train_frames = 0
 
         if shared_buffers is not None:
             self.shards_index = shared_buffers["shards_index"]
@@ -372,6 +430,11 @@ class FretCraftShardDataset(Dataset):
                 self.features = np.memmap(feat_path, dtype="<f2", mode="r", shape=(total_frames, NUM_CQT_BINS))
                 self.labels = np.memmap(labels_path, dtype="<i2", mode="r", shape=(total_frames, 5))
 
+        # Keep untouched base locked 02B buffers for zero-copy sharing with val/test/P3 splits
+        self._base_features = self.features
+        self._base_labels = self.labels
+        self._base_shards_index = self.shards_index
+
         # Active training-fold normalization statistics (strictly NEVER val/test stats)
         if norm_override is not None:
             self.norm_mean = np.asarray(norm_override[0], dtype=np.float32)
@@ -388,6 +451,71 @@ class FretCraftShardDataset(Dataset):
         self.clips = self._select_split_clips(
             split_manifest, protocol, fold_id, split, include_synth, include_guitar_techs_masked
         )
+
+        # In-RAM effective labels & optional Pilar 2 clean-chord chroma (NEVER mutates locked disk files)
+        self._labels_effective: np.ndarray = self.labels
+        self._aux_chroma: np.ndarray | None = None
+        self._aux_chroma_valid: np.ndarray | None = None
+        extra_dirs = [Path(d) for d in (extra_train_shard_dirs or ()) if str(d).strip()]
+        if self.split == "train":
+            if self.mask_guitarset_aug_quality or extra_dirs:
+                eff_lbl = np.array(self.labels, dtype=np.int16, copy=True)
+            else:
+                eff_lbl = self.labels
+
+            if self.mask_guitarset_aug_quality:
+                masked_cnt = 0
+                for rec in self.clips:
+                    if rec["corpus"] != "guitarset":
+                        continue
+                    off = int(rec["student_frame_offset"])
+                    n_fr = int(rec["student_num_frames"])
+                    sl = eff_lbl[off : off + n_fr]
+                    is_aug = sl[:, 1] == AUG_QUAL_IDX
+                    if bool(np.any(is_aug)):
+                        masked_cnt += int(np.sum(is_aug))
+                        sl[is_aug, 1] = IGNORE_INDEX
+                        sl[is_aug, 3] = IGNORE_INDEX
+                self.guitarset_aug_masked_frames = masked_cnt
+
+            base_chroma, base_c_valid = derive_clean_chroma_12(eff_lbl[:, 0], eff_lbl[:, 1])
+
+            if extra_dirs:
+                feat_chunks: list[np.ndarray] = [np.asarray(self.features, dtype="<f2")]
+                lbl_chunks: list[np.ndarray] = [eff_lbl]
+                chroma_chunks: list[np.ndarray] = [base_chroma]
+                cval_chunks: list[np.ndarray] = [base_c_valid]
+                running_off = int(self.features.shape[0])
+
+                for sdir in extra_dirs:
+                    ex_feat, ex_lbl, ex_chroma, ex_cval, ex_clips = self._load_extra_train_shard(
+                        sdir, base_offset=running_off
+                    )
+                    feat_chunks.append(ex_feat)
+                    lbl_chunks.append(ex_lbl)
+                    chroma_chunks.append(ex_chroma)
+                    cval_chunks.append(ex_cval)
+                    self.clips.extend(ex_clips)
+                    running_off += int(ex_feat.shape[0])
+                    self.extra_train_frames += int(ex_feat.shape[0])
+
+                self.features = np.concatenate(feat_chunks, axis=0)
+                self._labels_effective = np.concatenate(lbl_chunks, axis=0)
+                self._aux_chroma = np.concatenate(chroma_chunks, axis=0)
+                self._aux_chroma_valid = np.concatenate(cval_chunks, axis=0)
+                self.features.setflags(write=False)
+                self._labels_effective.setflags(write=False)
+                self._aux_chroma.setflags(write=False)
+                self._aux_chroma_valid.setflags(write=False)
+            else:
+                self._labels_effective = eff_lbl
+                if self._labels_effective.flags.writeable:
+                    self._labels_effective.setflags(write=False)
+                self._aux_chroma = base_chroma
+                self._aux_chroma_valid = base_c_valid
+                self._aux_chroma.setflags(write=False)
+                self._aux_chroma_valid.setflags(write=False)
+
         self.samples: list[tuple[int, int]] = []  # (clip_pos, local_frame_idx)
         self._sample_clip_offsets = np.zeros(0, dtype=np.int64)
         self._sample_clip_lens = np.zeros(0, dtype=np.int64)
@@ -401,14 +529,116 @@ class FretCraftShardDataset(Dataset):
         self._teacher_valid_flat: np.ndarray | None = None
         self.set_epoch_stride_phase(0)
 
+    @staticmethod
+    def _load_extra_train_shard(
+        shard_dir: Path, base_offset: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
+        """Loads a cleanroom Pilar 2 binary shard (`features_fp16.bin`, `labels_i16.bin`, `aux_chroma_fp16.bin`)."""
+        manifest_path = shard_dir / "manifest.json"
+        if not manifest_path.exists():
+            raise FileNotFoundError(f"Missing Pilar 2 shard manifest.json in {shard_dir}")
+        man = json.loads(manifest_path.read_text(encoding="utf-8"))
+        n_fr = int(man["total_frames"])
+        if n_fr <= 0:
+            raise ValueError(f"Pilar 2 shard {shard_dir} has total_frames={n_fr}")
+
+        feat_file = shard_dir / str(man.get("features_file", "features_fp16.bin"))
+        lbl_file = shard_dir / str(man.get("labels_file", "labels_i16.bin"))
+        chroma_file = shard_dir / str(man.get("aux_chroma_file", "aux_chroma_fp16.bin"))
+
+        ex_feat = np.frombuffer(feat_file.read_bytes(), dtype="<f2").reshape(n_fr, NUM_CQT_BINS).copy()
+        raw_lbl = np.frombuffer(lbl_file.read_bytes(), dtype="<i2")
+        if raw_lbl.size == n_fr * 5:
+            ex_lbl = raw_lbl.reshape(n_fr, 5).copy()
+        elif raw_lbl.size == n_fr * 4:
+            # Defensive fallback for 4-column [root, qual, bass, bnd] shards
+            lbl4 = raw_lbl.reshape(n_fr, 4)
+            r0 = lbl4[:, 0].astype(np.int64)
+            q0 = lbl4[:, 1].astype(np.int64)
+            st = np.full(n_fr, IGNORE_INDEX, dtype=np.int16)
+            is_n = (r0 == NO_CHORD_PC) | (q0 == NO_CHORD_QUAL)
+            is_ch = (r0 >= 0) & (r0 < 12) & (q0 >= 0) & (q0 < NUM_QUALITIES_PITCH)
+            st[is_n] = np.int16(NO_CHORD_STATE)
+            st[is_ch] = (r0[is_ch] * NUM_QUALITIES_PITCH + q0[is_ch]).astype(np.int16)
+            ex_lbl = np.stack([lbl4[:, 0], lbl4[:, 1], lbl4[:, 2], st, lbl4[:, 3]], axis=-1).astype(np.int16)
+        else:
+            raise ValueError(
+                f"Unexpected labels_i16.bin element count {raw_lbl.size} for total_frames={n_fr} in {shard_dir}"
+            )
+
+        if chroma_file.exists():
+            ex_chroma = np.frombuffer(chroma_file.read_bytes(), dtype="<f2").reshape(n_fr, 12).copy()
+            ex_cval = (
+                (ex_lbl[:, 0] != IGNORE_INDEX)
+                & (ex_lbl[:, 1] != IGNORE_INDEX)
+                & (ex_lbl[:, 0] >= 0)
+                & (ex_lbl[:, 1] >= 0)
+            )
+        else:
+            ex_chroma, ex_cval = derive_clean_chroma_12(ex_lbl[:, 0], ex_lbl[:, 1])
+
+        ex_clips: list[dict[str, Any]] = []
+        for idx, c in enumerate(man.get("clips", [])):
+            c_start = int(c.get("start_frame", c.get("student_frame_offset", 0)))
+            c_len = int(c.get("num_frames", c.get("student_num_frames", 0)))
+            if c_len <= 0:
+                continue
+            sid = str(c.get("source_id") or c.get("clip_id") or f"{shard_dir.name}_clip_{idx:05d}")
+            ex_clips.append(
+                {
+                    "source_id": sid,
+                    "parent_source_id": str(c.get("parent_source_id", sid)),
+                    "corpus": str(c.get("corpus", "pilar2_cleanroom")),
+                    "student_frame_offset": int(base_offset + c_start),
+                    "student_num_frames": c_len,
+                    "is_augmented": False,
+                    "style": "comp",
+                    "_is_pilar2_extra": True,
+                }
+            )
+        return ex_feat, ex_lbl, ex_chroma, ex_cval, ex_clips
+
     def export_shared_buffers(self) -> dict[str, Any]:
-        """Exports read-only preloaded buffers for zero-copy reuse across val/test/P3 splits."""
+        """Exports untouched locked 02B read-only buffers for zero-copy reuse across val/test/P3 splits."""
         return {
-            "shards_index": self.shards_index,
+            "shards_index": self._base_shards_index,
             "labels_sha256": self.labels_sha256,
-            "features": self.features,
-            "labels": self.labels,
+            "features": self._base_features,
+            "labels": self._base_labels,
         }
+
+    def _clip_sample_weight(self, clip: dict[str, Any]) -> float:
+        if clip.get("_is_pilar2_extra"):
+            return self.pilar2_loss_weight
+        if clip["corpus"] == "synth_cleanroom":
+            return self.synth_loss_weight
+        return 1.0
+
+    def compute_train_quality_priors(
+        self, prior_floor: float = 1e-5, weighted: bool = True
+    ) -> np.ndarray:
+        """Computes `[12]` empirical quality probabilities strictly from active training clips (zero leakage)."""
+        counts = np.zeros(12, dtype=np.float64)
+        for clip in self.clips:
+            off = int(clip["student_frame_offset"])
+            n_fr = int(clip["student_num_frames"])
+            if n_fr <= 0:
+                continue
+            q_col = self._labels_effective[off : off + n_fr, 1]
+            valid = (q_col >= 0) & (q_col < 12)
+            if not bool(np.any(valid)):
+                continue
+            w = self._clip_sample_weight(clip) if weighted else 1.0
+            bc = np.bincount(q_col[valid].astype(np.int64), minlength=12).astype(np.float64)
+            counts += bc * float(w)
+        total = float(counts.sum())
+        if total <= 0.0:
+            return np.full(12, 1.0 / 12.0, dtype=np.float32)
+        raw = counts / total
+        fl = min(max(float(prior_floor), 0.0), 1.0 / 12.0)
+        probs = (1.0 - 12.0 * fl) * raw + fl
+        probs = probs / float(probs.sum())
+        return probs.astype(np.float32)
 
     def set_epoch_stride_phase(self, epoch: int) -> None:
         """Rotates strided starting offset `epoch % frame_stride` so all frames are covered across epochs."""
@@ -421,7 +651,7 @@ class FretCraftShardDataset(Dataset):
         for ci, clip in enumerate(self.clips):
             off = int(clip["student_frame_offset"])
             n_fr = int(clip["student_num_frames"])
-            wgt = self.synth_loss_weight if clip["corpus"] == "synth_cleanroom" else 1.0
+            wgt = self._clip_sample_weight(clip)
             start = phase if phase < n_fr else 0
             for f_i in range(start, n_fr, self.frame_stride):
                 samples.append((ci, f_i))
@@ -512,12 +742,21 @@ class FretCraftShardDataset(Dataset):
 
         clip_feat = self.features[off : off + n_fr]
         x_win = slice_causal_window(clip_feat, f_idx, self.window_len, self.lookahead)
-        lbl_row = self.labels[off + f_idx]
+        abs_idx = off + f_idx
+        lbl_row = self._labels_effective[abs_idx]
         root_i = int(lbl_row[0])
         qual_i = int(lbl_row[1])
         bass_i = int(lbl_row[2])
         state_i = int(lbl_row[3])
         bnd_i = int(lbl_row[4])
+
+        if self._aux_chroma is not None and self._aux_chroma_valid is not None:
+            chroma_vec = np.asarray(self._aux_chroma[abs_idx], dtype=np.float32).copy()
+            chroma_val = bool(self._aux_chroma_valid[abs_idx])
+        else:
+            c_arr, cv_arr = derive_clean_chroma_12(np.array([root_i]), np.array([qual_i]))
+            chroma_vec = c_arr[0].astype(np.float32)
+            chroma_val = bool(cv_arr[0])
 
         # Pre-aligned Teacher soft probabilities at target frame (optional)
         sid = rec["source_id"]
@@ -550,13 +789,14 @@ class FretCraftShardDataset(Dataset):
             state_i = int(trans["state_133"])
             if has_teacher and trans["teacher_root_logits_13"] is not None:
                 t_root = trans["teacher_root_logits_13"]
+            if shift_st % 12 != 0:
+                chroma_vec = np.roll(chroma_vec, shift=int(shift_st) % 12).astype(np.float32)
 
             x_win = micro_detune_log1p(x_win, cents)
             x_win = gain_jitter_log1p(x_win, gain_db)
 
         x_out = normalize_fold_last(x_win, self.norm_mean, self.norm_std) if self.apply_norm else np.asarray(x_win, dtype=np.float32)
-        is_synth = rec["corpus"] == "synth_cleanroom"
-        weight = self.synth_loss_weight if is_synth else 1.0
+        weight = self._clip_sample_weight(rec)
 
         return {
             "x": torch.from_numpy(x_out),
@@ -570,6 +810,8 @@ class FretCraftShardDataset(Dataset):
             "teacher_root_probs": torch.from_numpy(t_root),
             "teacher_qual_probs": torch.from_numpy(t_qual),
             "has_teacher": torch.tensor(1.0 if has_teacher else 0.0, dtype=torch.float32),
+            "aux_chroma": torch.from_numpy(chroma_vec),
+            "aux_chroma_valid": torch.tensor(1.0 if chroma_val else 0.0, dtype=torch.float32),
         }
 
     def __getitems__(self, indices: list[int]) -> dict[str, torch.Tensor]:
@@ -596,7 +838,7 @@ class FretCraftShardDataset(Dataset):
             x_batch = ((x_batch - self.norm_mean) / self.norm_std).astype(np.float32)
 
         abs_tgt = offs + f_loc
-        lbl_batch = np.asarray(self.labels[abs_tgt], dtype=np.int64)
+        lbl_batch = np.asarray(self._labels_effective[abs_tgt], dtype=np.int64)
         root_b = lbl_batch[:, 0].copy()
         qual_b = lbl_batch[:, 1].copy()
         bass_b = lbl_batch[:, 2].copy()
@@ -604,6 +846,14 @@ class FretCraftShardDataset(Dataset):
         bnd_b = np.maximum(lbl_batch[:, 4], 0).astype(np.float32)
         bnd_val = (root_b != IGNORE_INDEX).astype(np.float32)
         wgt_b = self._sample_weights[idx_np].copy()
+
+        if self._aux_chroma is not None and self._aux_chroma_valid is not None:
+            chroma_b = np.asarray(self._aux_chroma[abs_tgt], dtype=np.float32).copy()
+            cval_b = np.asarray(self._aux_chroma_valid[abs_tgt], dtype=np.float32).copy()
+        else:
+            c_arr, cv_arr = derive_clean_chroma_12(root_b, qual_b)
+            chroma_b = c_arr.astype(np.float32)
+            cval_b = cv_arr.astype(np.float32)
 
         if self._teacher_root_flat is not None and self._teacher_qual_flat is not None and self._teacher_valid_flat is not None:
             t_r_b = np.asarray(self._teacher_root_flat[abs_tgt], dtype=np.float32)
@@ -626,6 +876,8 @@ class FretCraftShardDataset(Dataset):
             "teacher_root_probs": torch.from_numpy(t_r_b),
             "teacher_qual_probs": torch.from_numpy(t_q_b),
             "has_teacher": torch.from_numpy(h_t_b),
+            "aux_chroma": torch.from_numpy(chroma_b),
+            "aux_chroma_valid": torch.from_numpy(cval_b),
         }
 
 

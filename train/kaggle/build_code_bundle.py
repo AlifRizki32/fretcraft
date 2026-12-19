@@ -3,9 +3,10 @@
 Follows RFC-0003 (Zero-Local-Dataset + Thin Runner/Dispatcher):
 - Bundles ONLY `Cargo.toml`, `Cargo.lock`, `crates/{fretcraft-core,fretcraft-py}` sources,
   `python/`, `train/`, `shared/chord_vocab.json`, `shared/LOCKS.json`, `kaggle_stage_mode.txt`, and `git_commit.txt`.
-- Browser-only `crates/fretcraft-wasm` and browser-only Live Mic `fretcraft-core` modules
-  (`two_stage.rs`, `live_smoother.rs`) are excluded from staged Kaggle bundles (staged `Cargo.toml`
-  drops `fretcraft-wasm`; staged `crates/fretcraft-core/src/lib.rs` drops their `pub mod`/`pub use` entries).
+- Browser-only `crates/fretcraft-wasm` and browser-only `fretcraft-core` modules
+  (`two_stage.rs`, `live_smoother.rs`, `studio_decoder.rs`) are excluded from staged Kaggle bundles
+  (staged `Cargo.toml` drops `fretcraft-wasm`; staged `crates/fretcraft-core/src/lib.rs` drops
+  their `pub mod`/`pub use` entries).
 - Rust `#[cfg(test)] mod tests` blocks are stripped from staged sources (cloud build never runs Rust unit tests).
 - Scans strictly for zero secrets/tokens (`KGAT_`, `hf_`, `.env*`, `kaggle.json`) and zero audio/binaries.
 - Pushes via `kaggle datasets version --dir-mode zip` (or `create --dir-mode zip` on first push).
@@ -36,13 +37,20 @@ TOKEN_RE = re.compile(r"(KGAT_[A-Za-z0-9_]{20,}|hf_[A-Za-z0-9]{20,})")
 SECRET_NAME_RE = re.compile(r"(\.env|kaggle\.json|secret|token)", re.I)
 RUST_TEST_MOD_RE = re.compile(r"(?m)^#\[cfg\(test\)\]\r?\nmod tests \{[ \t]*\r?$")
 PUB_USE_TWO_STAGE_RE = re.compile(r"(?ms)^pub use two_stage::\{.*?\};[ \t]*\r?\n")
-BROWSER_ONLY_CORE_MODULES = ("two_stage.rs", "live_smoother.rs")
+PUB_USE_STUDIO_DECODER_RE = re.compile(r"(?ms)^pub use studio_decoder::\{.*?\};[ \t]*\r?\n")
+BROWSER_ONLY_CORE_MODULES = ("two_stage.rs", "live_smoother.rs", "studio_decoder.rs")
 EXCLUDE_LOCAL_ONLY_FILES = {
     "build_code_bundle.py",
     "generate_paper_figures.py",
     "stat_tests_phase045.py",
     "diagnose_player_variance.py",
     "verify_hf_cdn_and_bench.py",
+    # Historical Stage 02A/02B CPU ingest/curation scripts (unused during GPU training & ONNX export)
+    "build_02b_shards.py",
+    "stage_02a_analyze.py",
+    "ingest_02a_corpora.py",
+    "relabel_02b_performed.py",
+    "pcp_baseline.py",
 }
 
 
@@ -136,7 +144,7 @@ def stage_bundle(mode: str | None = None) -> tuple[Path, int]:
             shutil.copy2(c_src / "pyproject.toml", c_dst / "pyproject.toml")
         copy_clean_tree(c_src / "src", c_dst / "src", {".rs"}, strip_rust_tests=True)
 
-    # Drop browser-only Live Mic modules (`two_stage.rs`, `live_smoother.rs`) from staged `fretcraft-core`
+    # Drop browser-only modules (`two_stage.rs`, `live_smoother.rs`, `studio_decoder.rs`) from staged `fretcraft-core`
     core_src_dst = STAGE_DIR / "crates" / "fretcraft-core" / "src"
     for mod_fname in BROWSER_ONLY_CORE_MODULES:
         mod_path = core_src_dst / mod_fname
@@ -146,13 +154,18 @@ def stage_bundle(mode: str | None = None) -> tuple[Path, int]:
     with staged_lib_rs.open("r", encoding="utf-8", newline="") as fh:
         lib_raw = fh.read()
     lib_clean = PUB_USE_TWO_STAGE_RE.sub("", lib_raw)
+    lib_clean = PUB_USE_STUDIO_DECODER_RE.sub("", lib_clean)
     lib_clean = "".join(
         line
         for line in lib_clean.splitlines(keepends=True)
-        if line.strip() not in ("pub mod two_stage;", "pub mod live_smoother;")
+        if line.strip() not in ("pub mod two_stage;", "pub mod live_smoother;", "pub mod studio_decoder;")
     )
-    assert "two_stage" not in lib_clean and "live_smoother" not in lib_clean, (
-        "Staged fretcraft-core/src/lib.rs must not reference browser-only two_stage or live_smoother"
+    assert (
+        "two_stage" not in lib_clean
+        and "live_smoother" not in lib_clean
+        and "studio_decoder" not in lib_clean
+    ), (
+        "Staged fretcraft-core/src/lib.rs must not reference browser-only two_stage, live_smoother, or studio_decoder"
     )
     with staged_lib_rs.open("w", encoding="utf-8", newline="") as fh:
         fh.write(lib_clean)

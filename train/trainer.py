@@ -55,6 +55,7 @@ from train.data.shard_dataset import (  # noqa: E402
     slice_causal_window,
 )
 from train.distill.kd_loss import FretCraftMultiTaskLoss, kd_lambda_schedule  # noqa: E402
+from train.distill.pilar2_loss import Pilar2AcousticProLoss  # noqa: E402
 from train.eval.decoder_priors import build_hsmm_from_priors, estimate_guitarset_train_priors  # noqa: E402
 from train.models.fretcraft_net import (  # noqa: E402
     FretCraftNetTiny,
@@ -109,9 +110,18 @@ class TrainConfig:
     teacher_logits_cache_path: str | None = None
     kd_schedule: str = "cosine"
     seed: int = 42
+    # Pilar 2 (`v1.3-AcousticPro` & `v1.3-StudioSym`) optional upgrades (all off by default)
+    use_aux_chroma: bool = False
+    use_pilar2_loss: bool = False
+    logit_adjust_tau: float = 1.0
+    mask_guitarset_aug_quality: bool = False
+    extra_train_shard_dirs: tuple[str, ...] = ()
+    pilar2_loss_weight: float = 0.65
+    aux_chroma_weight: float = 0.25
 
     def __post_init__(self) -> None:
         self.live_lags = tuple(int(x) for x in self.live_lags)
+        self.extra_train_shard_dirs = tuple(str(x) for x in (self.extra_train_shard_dirs or ()))
 
 
 def save_checkpoint_safetensors(
@@ -362,10 +372,13 @@ def evaluate_split_with_audit_gate(
     hsmm: Any | None,
     device: torch.device,
     batch_size: int = 256,
-    criterion: FretCraftMultiTaskLoss | None = None,
+    criterion: FretCraftMultiTaskLoss | Pilar2AcousticProLoss | None = None,
 ) -> dict[str, Any]:
-    """Runs causal sliding-window inference on validation/test clips and scores via locked `audit_gate.py`."""
+    """Runs causal/symmetric sliding-window inference on validation/test clips and scores via locked `audit_gate.py`."""
     model.eval()
+    prev_crit_training = bool(criterion.training) if criterion is not None else False
+    if criterion is not None:
+        criterion.eval()
     by_style: dict[str, list[dict[str, float]]] = {"comp": [], "solo": []}
     raw_by_style: dict[str, list[dict[str, float]]] = {"comp": [], "solo": []}
 
@@ -491,6 +504,8 @@ def evaluate_split_with_audit_gate(
         "boundary_logits": torch.cat(all_bnd_logits, dim=0),
     }
     val_targets = {k: torch.cat(v, dim=0) for k, v in all_targets.items()}
+    if criterion is not None and prev_crit_training:
+        criterion.train()
     return {
         "eval_p1": eval_res,
         "val_loss": float(np.mean(val_losses)) if val_losses else 0.0,
@@ -806,6 +821,9 @@ def train_single_run(
         synthetic_dry_run=cfg.synthetic_dry_run,
         seed=cfg.seed,
         apply_norm=not cfg.gpu_augment,
+        mask_guitarset_aug_quality=cfg.mask_guitarset_aug_quality,
+        extra_train_shard_dirs=cfg.extra_train_shard_dirs,
+        pilar2_loss_weight=cfg.pilar2_loss_weight,
     )
     shared_buf = train_ds.export_shared_buffers()
     teacher_targets_attached = 0
@@ -854,14 +872,28 @@ def train_single_run(
     norm_mean_t = torch.from_numpy(train_ds.norm_mean).to(device)
     norm_std_t = torch.from_numpy(train_ds.norm_std).to(device)
 
-    model = FretCraftNetTiny(lookahead=cfg.lookahead).to(device)
+    model = FretCraftNetTiny(lookahead=cfg.lookahead, use_aux_chroma=cfg.use_aux_chroma).to(device)
     param_count = count_parameters(model)
-    criterion = FretCraftMultiTaskLoss(
-        track=cfg.track,
-        kd_temperature=cfg.kd_temperature,
-        kd_on_unlabeled=cfg.kd_on_unlabeled,
-        quality_class_weights=cfg.quality_class_weights,
+    exported_param_count = count_parameters(
+        FretCraftNetTiny(lookahead=cfg.lookahead, use_aux_chroma=False)
     )
+    train_quality_priors: list[float] | None = None
+    criterion: FretCraftMultiTaskLoss | Pilar2AcousticProLoss
+    if cfg.use_pilar2_loss:
+        q_priors_np = train_ds.compute_train_quality_priors(prior_floor=1e-5, weighted=True)
+        train_quality_priors = [round(float(x), 6) for x in q_priors_np.tolist()]
+        criterion = Pilar2AcousticProLoss(
+            quality_priors=q_priors_np,
+            logit_adjust_tau=cfg.logit_adjust_tau,
+            aux_chroma_weight=(cfg.aux_chroma_weight if cfg.use_aux_chroma else 0.0),
+        ).to(device)
+    else:
+        criterion = FretCraftMultiTaskLoss(
+            track=cfg.track,
+            kd_temperature=cfg.kd_temperature,
+            kd_on_unlabeled=cfg.kd_on_unlabeled,
+            quality_class_weights=cfg.quality_class_weights,
+        )
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
 
     warmup_ep = max(0, int(cfg.warmup_epochs))
@@ -903,6 +935,7 @@ def train_single_run(
     epoch_times_sec: list[float] = []
     safe_stopped = False
     early_stopped = False
+    non_finite_steps = 0
     last_eval: dict[str, Any] = {}
 
     session_t0 = float(os.environ.get("FRETCRAFT_SESSION_START_UNIX") or time.time())
@@ -928,6 +961,7 @@ def train_single_run(
 
         t_ep0 = time.monotonic()
         model.train()
+        criterion.train()
         lam_kd = (
             kd_lambda_schedule(epoch, cfg.epochs, cfg.kd_lambda_start, cfg.kd_lambda_end, schedule=cfg.kd_schedule)
             if cfg.track == "A"
@@ -948,8 +982,23 @@ def train_single_run(
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=use_amp):
                 out = model(batch_dev["x"], lookahead=cfg.lookahead, apply_temperature=False)
+                if not cfg.use_pilar2_loss:
+                    loss_dict = criterion(out, batch_dev, lambda_kd=lam_kd)
+                    loss = loss_dict["loss"]
+            if cfg.use_pilar2_loss:
+                # Compute Pilar 2 PCS/logit-adjusted/chroma losses strictly outside FP16 autocast
                 loss_dict = criterion(out, batch_dev, lambda_kd=lam_kd)
                 loss = loss_dict["loss"]
+
+            if not bool(torch.isfinite(loss).all()):
+                non_finite_steps += 1
+                optimizer.zero_grad(set_to_none=True)
+                print(
+                    f"[{cfg.run_id}] WARNING: non-finite loss at ep={epoch} step={step_i} "
+                    f"(non_finite_steps={non_finite_steps}); skipping optimizer step.",
+                    flush=True,
+                )
+                continue
 
             scaler.scale(loss).backward()
             scaler.unscale_(optimizer)
@@ -961,6 +1010,7 @@ def train_single_run(
 
         cur_lr = float(optimizer.param_groups[0]["lr"])
         scheduler.step()
+        criterion.eval()
         last_eval = evaluate_split_with_audit_gate(
             model,
             val_ds,
@@ -986,6 +1036,7 @@ def train_single_run(
             "val_comp_majmin": round(val_comp, 6),
             "val_all_majmin": round(val_all, 6),
             "lambda_kd": round(lam_kd, 6),
+            "non_finite_steps": int(non_finite_steps),
             "epoch_sec": round(ep_sec, 2),
             "elapsed_sec": round(time.monotonic() - t_run_start, 2),
         }
@@ -1159,6 +1210,22 @@ def train_single_run(
         "teacher_targets_attached": int(teacher_targets_attached),
         "license_track": "CC BY-NC-SA 4.0 (Track A BTC-ISMIR19 KD)" if cfg.track == "A" else "MIT/Apache-2.0 (Track B Cleanroom)",
         "param_count": param_count,
+        "exported_param_count": exported_param_count,
+        "use_aux_chroma": bool(cfg.use_aux_chroma),
+        "use_pilar2_loss": bool(cfg.use_pilar2_loss),
+        "pilar2_config": {
+            "use_aux_chroma": bool(cfg.use_aux_chroma),
+            "use_pilar2_loss": bool(cfg.use_pilar2_loss),
+            "logit_adjust_tau": float(cfg.logit_adjust_tau),
+            "mask_guitarset_aug_quality": bool(cfg.mask_guitarset_aug_quality),
+            "guitarset_aug_masked_frames": int(train_ds.guitarset_aug_masked_frames),
+            "extra_train_shard_dirs": list(cfg.extra_train_shard_dirs),
+            "extra_train_frames": int(train_ds.extra_train_frames),
+            "pilar2_loss_weight": float(cfg.pilar2_loss_weight),
+            "aux_chroma_weight": float(cfg.aux_chroma_weight),
+            "train_quality_priors": train_quality_priors,
+        },
+        "non_finite_steps": int(non_finite_steps),
         "device": str(device),
         "gpu_name": gpu_name,
         "peak_vram_mb": peak_vram_mb,
@@ -1280,7 +1347,7 @@ def reeval_existing_checkpoint(
     hsmm = build_hsmm_from_priors(priors)
     p_stay = float(np.clip(1.0 - (1.0 / max(float(priors.get("p_tail", 0.92)) * 12.0, 2.0)), 0.85, 0.97))
 
-    model = FretCraftNetTiny(lookahead=cfg.lookahead).to(device)
+    model = FretCraftNetTiny(lookahead=cfg.lookahead, use_aux_chroma=cfg.use_aux_chroma).to(device)
     load_checkpoint_safetensors(model, ckpt_path, map_location=str(device))
     param_count = count_parameters(model)
     criterion = FretCraftMultiTaskLoss(
