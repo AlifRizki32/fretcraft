@@ -248,6 +248,30 @@ def test_pilar2_loss_pcs_invariance_menon_and_guitarset_masking() -> None:
     l_asus4 = crit(outs, _batch(9, 9, 0))["loss_pcs"].item()
     assert abs(l_dsus2 - l_asus4) < 1e-5
 
+    # (b2) Sus2/Sus4 tie-breaker (`sus_strict_weight=0.15`): `loss_chord` distinguishes Csus4 vs Fsus2
+    # while `aug` remains 100% pure PCS-invariant!
+    crit_sus = Pilar2AcousticProLoss(quality_priors=priors, logit_adjust_tau=0.0, sus_strict_weight=0.15)
+    outs_csus4 = {
+        "root_logits": torch.tensor([[6.0] + [-3.0] * 12], dtype=torch.float32),  # strong C
+        "quality_logits": torch.tensor([[-3.0] * 9 + [6.0, -3.0, -3.0]], dtype=torch.float32),  # strong sus4
+        "bass_logits": torch.zeros(1, 13, dtype=torch.float32),
+        "boundary_logits": torch.zeros(1, dtype=torch.float32),
+        "chroma_logits": torch.zeros(1, 12, dtype=torch.float32),
+    }
+    lc_true_csus4 = crit_sus(outs_csus4, _batch(0, 9, 0))["loss_chord"].item()
+    lc_flip_fsus2 = crit_sus(outs_csus4, _batch(5, 8, 0))["loss_chord"].item()
+    assert lc_true_csus4 < lc_flip_fsus2 - 1.0  # strict 0.15 tie-breaker rewards true Csus4 over Fsus2
+    crit_pure_pcs = Pilar2AcousticProLoss(quality_priors=priors, logit_adjust_tau=0.0, sus_strict_weight=0.0)
+    assert abs(
+        crit_pure_pcs(outs_csus4, _batch(0, 9, 0))["loss_chord"].item()
+        - crit_pure_pcs(outs_csus4, _batch(5, 8, 0))["loss_chord"].item()
+    ) < 1e-5
+    # Aug stays pure PCS even with sus_strict_weight=0.15
+    assert abs(
+        crit_sus(outs_csus4, _batch(0, 7, 0))["loss_chord"].item()
+        - crit_sus(outs_csus4, _batch(4, 7, 0))["loss_chord"].item()
+    ) < 1e-5
+
     # (c) Menon Logit Adjustment: active ONLY in .train(), disabled in .eval()
     crit.train()
     train_dim = crit(outs, _batch(0, 6, 0))["loss_qual"].item()

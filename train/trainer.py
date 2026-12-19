@@ -113,7 +113,8 @@ class TrainConfig:
     # Pilar 2 (`v1.3-AcousticPro` & `v1.3-StudioSym`) optional upgrades (all off by default)
     use_aux_chroma: bool = False
     use_pilar2_loss: bool = False
-    logit_adjust_tau: float = 1.0
+    logit_adjust_tau: float = 0.0
+    sus_strict_weight: float = 0.15
     mask_guitarset_aug_quality: bool = False
     extra_train_shard_dirs: tuple[str, ...] = ()
     pilar2_loss_weight: float = 0.65
@@ -885,6 +886,7 @@ def train_single_run(
         criterion = Pilar2AcousticProLoss(
             quality_priors=q_priors_np,
             logit_adjust_tau=cfg.logit_adjust_tau,
+            sus_strict_weight=cfg.sus_strict_weight,
             aux_chroma_weight=(cfg.aux_chroma_weight if cfg.use_aux_chroma else 0.0),
         ).to(device)
     else:

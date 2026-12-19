@@ -268,7 +268,7 @@ def build_pilar2_configs(
             safe_stop_minutes=675.0, live_lags=live_lags, hf_repo_id=HF_CHECKPOINT_REPO,
             hf_run_prefix=f"{hf_base}/{rid}", enable_hf_backup=hf_backup_on, run_final_full_eval=True,
             keep_local_weights=False, max_steps_per_epoch=max_steps, seed=42, use_aux_chroma=True,
-            use_pilar2_loss=True, logit_adjust_tau=1.0, mask_guitarset_aug_quality=True,
+            use_pilar2_loss=True, logit_adjust_tau=0.0, sus_strict_weight=0.15, mask_guitarset_aug_quality=True,
             extra_train_shard_dirs=extra_dirs, pilar2_loss_weight=0.65, aux_chroma_weight=0.25,
         )
         for rid, proto, fid in specs
@@ -795,7 +795,9 @@ def _run_07_training_stage(
 
         locked_cfg = {
             "track": "B", "window_name": "hybrid_asym_vqt", "window_len": 32, "lookahead": lookahead, "target_pos": 31 - lookahead,
-            "use_aux_chroma": True, "use_pilar2_loss": True, "mask_guitarset_aug_quality": True, "logit_adjust_tau": 1.0,
+            "use_aux_chroma": True, "use_pilar2_loss": True, "mask_guitarset_aug_quality": True,
+            "logit_adjust_tau": float(cfgs[0].logit_adjust_tau) if cfgs else 0.0,
+            "sus_strict_weight": float(cfgs[0].sus_strict_weight) if cfgs else 0.15,
             "synth_loss_weight": 0.5, "pilar2_loss_weight": 0.65, "aux_chroma_weight": 0.25, "labels_sha256": lbl_sha,
             "pilar2_scale": scale, "pilar2_shards": shard_stats,
         }

@@ -45,7 +45,7 @@ def _load_runner_entry():
 
 def test_stage_mode_txt_and_runner_entry_routing() -> None:
     mode_txt = (ROOT / "train" / "kaggle" / "kaggle_stage_mode.txt").read_text(encoding="utf-8").strip()
-    assert mode_txt == "07A_PILAR2_ACOUSTICPRO_6FOLD"
+    assert mode_txt == "07B_PILAR2_STUDIOSYM_6FOLD"
 
     runner = _load_runner_entry()
     fake_bundle = Path("/fake/bundle")
@@ -174,7 +174,8 @@ def test_pilar2_configs_enforce_t4x2_and_lookahead_contracts() -> None:
         assert c.keep_local_weights is False
         assert abs(c.synth_loss_weight - 0.5) < 1e-6
         assert abs(c.pilar2_loss_weight - 0.65) < 1e-6
-        assert abs(c.logit_adjust_tau - 1.0) < 1e-6
+        assert abs(c.logit_adjust_tau - 0.0) < 1e-6
+        assert abs(c.sus_strict_weight - 0.15) < 1e-6
         assert str(c.hf_run_prefix).startswith("phase07_pilar2_v13/acousticpro/")
         assert c.extra_train_shard_dirs == ("/tmp/p_a",)
 
@@ -184,6 +185,8 @@ def test_pilar2_configs_enforce_t4x2_and_lookahead_contracts() -> None:
         assert c.use_pilar2_loss is True
         assert c.num_workers == 0
         assert c.keep_local_weights is False
+        assert abs(c.logit_adjust_tau - 0.0) < 1e-6
+        assert abs(c.sus_strict_weight - 0.15) < 1e-6
         assert str(c.hf_run_prefix).startswith("phase07_pilar2_v13/studiosym/")
         assert c.extra_train_shard_dirs == ("/tmp/p_a", "/tmp/p_b")
 

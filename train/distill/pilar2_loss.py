@@ -54,7 +54,8 @@ class Pilar2AcousticProLoss(nn.Module):
     def __init__(
         self,
         quality_priors: Sequence[float] | np.ndarray | torch.Tensor | None = None,
-        logit_adjust_tau: float = 1.0,
+        logit_adjust_tau: float = 0.0,
+        sus_strict_weight: float = 0.15,
         bass_weight: float = 0.7,
         boundary_weight: float = 0.35,
         aux_chroma_weight: float = 0.25,
@@ -63,6 +64,7 @@ class Pilar2AcousticProLoss(nn.Module):
     ) -> None:
         super().__init__()
         self.logit_adjust_tau = float(logit_adjust_tau)
+        self.sus_strict_weight = float(max(0.0, min(1.0, sus_strict_weight)))
         self.bass_weight = float(bass_weight)
         self.boundary_weight = float(boundary_weight)
         self.aux_chroma_weight = float(aux_chroma_weight)
@@ -174,7 +176,15 @@ class Pilar2AcousticProLoss(nn.Module):
             torch.where(std_root_mask, ce_root_vec, torch.zeros_like(ce_root_vec))
             + torch.where(std_qual_mask, ce_qual_vec, torch.zeros_like(ce_qual_vec))
         )
-        per_sample_chord = torch.where(pcs_mask, pcs_vec, std_chord_vec)
+        # Optional tie-breaker on Sus2/Sus4 so symmetry does not collapse 100% of sus2 -> sus4 (Aug stays pure PCS)
+        sus_mask = sus2_mask | sus4_mask
+        if self.sus_strict_weight > 0.0 and bool(sus_mask.any()):
+            sus_strict_vec = ce_root_vec + ce_qual_vec
+            sus_blend_vec = (1.0 - self.sus_strict_weight) * pcs_vec + self.sus_strict_weight * sus_strict_vec
+            pcs_chord_vec = torch.where(sus_mask, sus_blend_vec, pcs_vec)
+        else:
+            pcs_chord_vec = pcs_vec
+        per_sample_chord = torch.where(pcs_mask, pcs_chord_vec, std_chord_vec)
         chord_valid = root_valid | qual_valid
         loss_chord = _masked_weighted_mean(per_sample_chord, chord_valid, sw)
 
