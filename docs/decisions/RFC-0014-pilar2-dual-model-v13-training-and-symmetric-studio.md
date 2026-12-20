@@ -1,6 +1,6 @@
 # RFC-0014: Pilar 2 Dual-Model `v1.3` Cleanroom Training (`v1.3-AcousticPro` + Offline Symmetric `v1.3-StudioSym`) & Promotion Gates `G1–G7`
 
-- **Status**: **Sesi 1 `07A` Selesai (`4.5571 jam` `T4x2`)** · **Sesi 2 `07B` Selesai (`6.3959 jam` `T4x2`, `logit_adjust_tau = 0.0`, `sus_strict_weight = 0.15`, `G1/G2/G5 PASS`, `P2 comp MajMin = 83.96%`, `P2->P3 = 65.01%`)** · **Sesi 3 `07C` (CPU, `0.0` jam GPU): Siap Diluncurkan**.
+- **Status**: **Sesi 1 `07A v1` (`4.56h`), Sesi 2 `07B v1` (`6.40h`), & Retrain `07A v2` (`5.65h`, `5397dbc`, `G1/G3/G5 PASS`, `P1 MajMin=80.01%`, `P1->P3=63.59%`, `G4 mean=97.61% / N=100% / 11/11 qual>=90.1%`, `G2=76.11%`) Selesai** · **Sesi Retrain `07B v2` (`L_a=15`, `~6.40h` T4x2) & Sesi `07C` (CPU, `0.0h` GPU): Siap Diluncurkan**.
 - **Terhubung ke**: [`RFC-0003`](RFC-0003-five-zone-kaggle-orchestration-and-corpus-audit.md), [`RFC-0005`](RFC-0005-winning-model-onnx-quantization-and-hf-cdn-pins.md), [`RFC-0013`](RFC-0013-probabilistic-fusion-and-acousticpro-roadmap.md)
 - **Prinsip Penguncian & Kompatibilitas Mundur**:
   - **Jalur `v1.2` Beku Total**: Pin produksi `v1.2` pada [`shared/model_cdn_pins.json`](../../shared/model_cdn_pins.json) (`a8a69a343e156ddd2557442330c398e3bf5876c1`), seluruh `13/13` SHA-256 [`shared/LOCKS.json`](../../shared/LOCKS.json), `300/300` *Golden Vectors* Rust/WASM, dan seluruh tabel benchmark paper Tahap `02–06` tidak diubah.

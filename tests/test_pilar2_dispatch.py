@@ -56,7 +56,7 @@ def _load_runner_entry():
 
 def test_stage_mode_txt_and_runner_entry_routing() -> None:
     mode_txt = (ROOT / "train" / "kaggle" / "kaggle_stage_mode.txt").read_text(encoding="utf-8").strip()
-    assert mode_txt == "07A_PILAR2_ACOUSTICPRO_6FOLD"
+    assert mode_txt == "07B_PILAR2_STUDIOSYM_6FOLD"
 
     runner = _load_runner_entry()
     fake_bundle = Path("/fake/bundle")

@@ -1,0 +1,206 @@
+{
+  "subset": "g4_acousticpro",
+  "lookahead": 2,
+  "num_quality_families": 11,
+  "min_quality_family_pcs_acc": 0.901306,
+  "mean_quality_family_pcs_acc": 0.976118,
+  "overall_wrong_rate": 0.02243,
+  "triad_bleed_le_m9_purity": 0.867441,
+  "n_cleanroom": {
+    "clip_id": "eval_g4_N_cleanroom",
+    "total_frames": 861,
+    "n_accuracy": 1.0,
+    "false_positive_rate": 0.0,
+    "raw_n_accuracy": 1.0,
+    "raw_false_positive_rate": 0.0,
+    "raw_fp_le_10pct": true,
+    "hsmm_fp_le_10pct": true
+  },
+  "per_quality": {
+    "maj": {
+      "clip_id": "eval_g4_q_maj",
+      "active_frames": 689,
+      "strict_state_acc": 0.985486,
+      "pcs_equiv_acc": 0.985486,
+      "wrong_rate": 0.014514,
+      "root": 0.985486,
+      "majmin": 0.985486,
+      "mirex": 0.985486,
+      "sevenths": 0.985486
+    },
+    "min": {
+      "clip_id": "eval_g4_q_min",
+      "active_frames": 689,
+      "strict_state_acc": 0.992743,
+      "pcs_equiv_acc": 0.992743,
+      "wrong_rate": 0.007257,
+      "root": 0.992743,
+      "majmin": 0.992743,
+      "mirex": 0.992743,
+      "sevenths": 0.992743
+    },
+    "7": {
+      "clip_id": "eval_g4_q_7",
+      "active_frames": 689,
+      "strict_state_acc": 0.991292,
+      "pcs_equiv_acc": 0.991292,
+      "wrong_rate": 0.008708,
+      "root": 0.991292,
+      "majmin": 0.991292,
+      "mirex": 0.991292,
+      "sevenths": 0.991292
+    },
+    "maj7": {
+      "clip_id": "eval_g4_q_maj7",
+      "active_frames": 689,
+      "strict_state_acc": 0.982583,
+      "pcs_equiv_acc": 0.982583,
+      "wrong_rate": 0.017417,
+      "root": 0.998549,
+      "majmin": 0.998549,
+      "mirex": 0.998549,
+      "sevenths": 0.982583
+    },
+    "min7": {
+      "clip_id": "eval_g4_q_min7",
+      "active_frames": 689,
+      "strict_state_acc": 0.960813,
+      "pcs_equiv_acc": 0.960813,
+      "wrong_rate": 0.039187,
+      "root": 0.960813,
+      "majmin": 0.960813,
+      "mirex": 0.960813,
+      "sevenths": 0.960813
+    },
+    "hdim7": {
+      "clip_id": "eval_g4_q_hdim7",
+      "active_frames": 689,
+      "strict_state_acc": 0.997097,
+      "pcs_equiv_acc": 0.997097,
+      "wrong_rate": 0.002903,
+      "root": 0.997097,
+      "majmin": 0.0,
+      "mirex": 0.997097,
+      "sevenths": 0.0
+    },
+    "dim": {
+      "clip_id": "eval_g4_q_dim",
+      "active_frames": 689,
+      "strict_state_acc": 0.978229,
+      "pcs_equiv_acc": 0.978229,
+      "wrong_rate": 0.021771,
+      "root": 0.978229,
+      "majmin": 0.0,
+      "mirex": 0.978229,
+      "sevenths": 0.0
+    },
+    "aug": {
+      "clip_id": "eval_g4_q_aug",
+      "active_frames": 689,
+      "strict_state_acc": 0.682148,
+      "pcs_equiv_acc": 0.997097,
+      "wrong_rate": 0.002903,
+      "root": 0.682148,
+      "majmin": 0.0,
+      "mirex": 0.997097,
+      "sevenths": 0.0
+    },
+    "sus2": {
+      "clip_id": "eval_g4_q_sus2",
+      "active_frames": 689,
+      "strict_state_acc": 0.901306,
+      "pcs_equiv_acc": 0.901306,
+      "wrong_rate": 0.082729,
+      "root": 0.960813,
+      "majmin": 0.0,
+      "mirex": 0.901306,
+      "sevenths": 0.0
+    },
+    "sus4": {
+      "clip_id": "eval_g4_q_sus4",
+      "active_frames": 689,
+      "strict_state_acc": 0.997097,
+      "pcs_equiv_acc": 0.997097,
+      "wrong_rate": 0.002903,
+      "root": 0.997097,
+      "majmin": 0.0,
+      "mirex": 0.997097,
+      "sevenths": 0.0
+    },
+    "5": {
+      "clip_id": "eval_g4_q_5",
+      "active_frames": 689,
+      "strict_state_acc": 0.953556,
+      "pcs_equiv_acc": 0.953556,
+      "wrong_rate": 0.046444,
+      "root": 0.953556,
+      "majmin": 0.0,
+      "mirex": 0.0,
+      "sevenths": 0.0
+    }
+  },
+  "triad_bleed_by_db": {
+    "-15dB": {
+      "clip_id": "eval_g4_bleed_15db",
+      "active_frames": 689,
+      "strict_state_acc": 0.939042,
+      "pcs_equiv_acc": 0.939042,
+      "wrong_rate": 0.060958,
+      "root": 0.939042,
+      "majmin": 0.939042,
+      "mirex": 0.991292,
+      "sevenths": 0.939042,
+      "bleed_db": -15.0,
+      "triad_purity": 0.939042,
+      "hijack_rate": 0.060958
+    },
+    "-12dB": {
+      "clip_id": "eval_g4_bleed_12db",
+      "active_frames": 689,
+      "strict_state_acc": 0.895501,
+      "pcs_equiv_acc": 0.895501,
+      "wrong_rate": 0.104499,
+      "root": 0.895501,
+      "majmin": 0.895501,
+      "mirex": 0.934688,
+      "sevenths": 0.895501,
+      "bleed_db": -12.0,
+      "triad_purity": 0.895501,
+      "hijack_rate": 0.104499
+    },
+    "-9dB": {
+      "clip_id": "eval_g4_bleed_9db",
+      "active_frames": 689,
+      "strict_state_acc": 0.767779,
+      "pcs_equiv_acc": 0.767779,
+      "wrong_rate": 0.232221,
+      "root": 0.970972,
+      "majmin": 0.911466,
+      "mirex": 0.911466,
+      "sevenths": 0.767779,
+      "bleed_db": -9.0,
+      "triad_purity": 0.767779,
+      "hijack_rate": 0.232221
+    },
+    "-6dB": {
+      "clip_id": "eval_g4_bleed_6db",
+      "active_frames": 689,
+      "strict_state_acc": 0.71553,
+      "pcs_equiv_acc": 0.71553,
+      "wrong_rate": 0.28447,
+      "root": 0.894049,
+      "majmin": 0.783745,
+      "mirex": 0.8418,
+      "sevenths": 0.71553,
+      "bleed_db": -6.0,
+      "triad_purity": 0.71553,
+      "hijack_rate": 0.28447
+    }
+  },
+  "gates": {
+    "min_quality_family_acc_ge_90pct": true,
+    "overall_wrong_rate_le_2pct": false,
+    "triad_bleed_le_m9_purity_ge_98pct": false,
+    "all_g4_passed": false
+  }
+}
