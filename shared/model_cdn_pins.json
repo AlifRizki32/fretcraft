@@ -111,5 +111,86 @@
         }
       }
     }
+  },
+  "v13_dual_models": {
+    "schema_version": "1.3.0-draft",
+    "status": "pending_07c_export",
+    "default_active": false,
+    "fallback_track": "B",
+    "hf_repo_id": "Jamaludinnnnm/fretcraft-onnx",
+    "v12_root_preserved": true,
+    "variants": {
+      "v1.3-acousticpro": {
+        "label": "v1.3-AcousticPro (Live Mic + Acoustic, L_a=2)",
+        "hf_subfolder": "v1.3/acousticpro",
+        "hf_commit_sha": null,
+        "license": "MIT",
+        "btc_free": true,
+        "allowed_modes": [
+          "live",
+          "studio"
+        ],
+        "dsp_contract": {
+          "window_name": "hybrid_asym_vqt",
+          "window_len": 32,
+          "lookahead": 2,
+          "target_frame_index": 29,
+          "offline_symmetric": false
+        },
+        "files": {
+          "model-manifest.json": {
+            "sha256": null,
+            "size_bytes": null
+          },
+          "fretnet-int8.onnx": {
+            "sha256": null,
+            "size_bytes": null
+          },
+          "fretnet-fp16.onnx": {
+            "sha256": null,
+            "size_bytes": null
+          },
+          "fretnet-fp32.onnx": {
+            "sha256": null,
+            "size_bytes": null
+          }
+        }
+      },
+      "v1.3-studiosym": {
+        "label": "v1.3-StudioSym (File Studio Offline Symmetric, L_a=15)",
+        "hf_subfolder": "v1.3/studiosym",
+        "hf_commit_sha": null,
+        "license": "MIT",
+        "btc_free": true,
+        "allowed_modes": [
+          "studio"
+        ],
+        "dsp_contract": {
+          "window_name": "hybrid_asym_vqt",
+          "window_len": 32,
+          "lookahead": 15,
+          "target_frame_index": 16,
+          "offline_symmetric": true
+        },
+        "files": {
+          "model-manifest.json": {
+            "sha256": null,
+            "size_bytes": null
+          },
+          "fretnet-int8.onnx": {
+            "sha256": null,
+            "size_bytes": null
+          },
+          "fretnet-fp16.onnx": {
+            "sha256": null,
+            "size_bytes": null
+          },
+          "fretnet-fp32.onnx": {
+            "sha256": null,
+            "size_bytes": null
+          }
+        }
+      }
+    }
   }
 }

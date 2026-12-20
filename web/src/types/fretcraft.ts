@@ -1,5 +1,13 @@
 export type TrackId = 'B' | 'A';
 export type ModelPrecision = 'int8' | 'fp16';
+export type ModelGeneration = 'v1.2' | 'v1.3-dual';
+export type ModelVariantId =
+  | 'v1.2-track-b'
+  | 'v1.2-track-a'
+  | 'v1.3-acousticpro'
+  | 'v1.3-studiosym';
+export type ModelSlotKind = 'live' | 'studio';
+export const OFFLINE_MODEL_FORBIDDEN_IN_LIVE = 'OFFLINE_MODEL_FORBIDDEN_IN_LIVE' as const;
 export type AppMode = 'live' | 'studio' | 'credits';
 export type Locale = 'id' | 'en';
 
@@ -57,6 +65,7 @@ export interface DspContractSpec {
 export interface ModelManifestJson {
   schema_version: string;
   model_id: string;
+  model_variant?: string;
   track: TrackId;
   license: string;
   btc_free: boolean;
@@ -73,6 +82,9 @@ export interface ModelManifestJson {
     asymmetry_rho: number;
     window_len: number;
     lookahead: number;
+    target_frame_index?: number;
+    offline_symmetric?: boolean;
+    offline_lookahead_ms?: number;
     live_viterbi_lag_default: number;
     group_delay_ms: number;
     algorithmic_latency_lv2_ms: number;
@@ -347,6 +359,13 @@ export interface LoadedModelStatus {
   loading: boolean;
   track: TrackId;
   precision: ModelPrecision;
+  generation?: ModelGeneration;
+  liveVariant?: ModelVariantId;
+  studioVariant?: ModelVariantId;
+  liveLookahead?: number;
+  studioLookahead?: number;
+  studioCommitSha?: string;
+  fallbackReason?: string | null;
   commitSha: string;
   repoId: string;
   license: string;
@@ -370,6 +389,8 @@ export type WorkerRequest =
       track: TrackId;
       precision: ModelPrecision;
       forceRefresh?: boolean;
+      generation?: ModelGeneration;
+      slot?: ModelSlotKind;
     }
   | {
       type: 'live_start';
@@ -462,6 +483,13 @@ export type WorkerResponse =
       type: 'model_ready';
       track: TrackId;
       precision: ModelPrecision;
+      generation?: ModelGeneration;
+      liveVariant?: ModelVariantId;
+      studioVariant?: ModelVariantId;
+      liveLookahead?: number;
+      studioLookahead?: number;
+      studioCommitSha?: string;
+      fallbackReason?: string | null;
       commitSha: string;
       repoId: string;
       license: string;

@@ -7,6 +7,7 @@ import { TUNING_META } from './chordMath';
 import { analyzeChordComposition } from './chordTheory';
 import type {
   ModelPrecision,
+  ModelVariantId,
   StudioAnalysisResult,
   TrackId,
   VoicingData,
@@ -17,6 +18,8 @@ export interface ExportContextMeta {
   precision: ModelPrecision;
   commitSha: string;
   license: string;
+  variant?: ModelVariantId;
+  lookahead?: number;
 }
 
 function formatTimeSec(sec: number): string {
@@ -64,6 +67,8 @@ export function buildJsonExport(
       precision: meta.precision,
       hf_commit_sha: meta.commitSha,
       license: meta.license,
+      ...(meta.variant !== undefined ? { variant: meta.variant } : {}),
+      ...(meta.lookahead !== undefined ? { lookahead: meta.lookahead } : {}),
     },
     audio: {
       file_name: result.fileName,
@@ -133,7 +138,7 @@ export function buildTxtChordChartExport(
     `Capo         : Fret ${result.activeCapo} (Auto-Capo Best: Fret ${result.autoCapo.bestCapo})`,
     `DP Profile   : ${result.profile === 'beginner' ? 'Beginner (Hybrid Sum+Minimax)' : 'Intermediate/Advanced (Sum-Cost)'}`,
     `Detune Est.  : ${result.meanTuningCents >= 0 ? '+' : ''}${result.meanTuningCents.toFixed(1)} cents`,
-    `Model        : Track ${meta.track} (${meta.precision.toUpperCase()}, ${meta.license}) @ ${meta.commitSha.slice(0, 10)}`,
+    `Model        : Track ${meta.track} (${meta.precision.toUpperCase()}, ${meta.license}) @ ${meta.commitSha.slice(0, 10)}${meta.variant ? ` · ${meta.variant}${meta.lookahead !== undefined ? ` (L_a=${meta.lookahead})` : ''}` : ''}`,
     '--------------------------------------------------------------------',
     '  TIME RANGE            CHORD       HARTE           TONES            FRETS (6->1)',
     '--------------------------------------------------------------------',

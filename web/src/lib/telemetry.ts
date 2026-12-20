@@ -11,6 +11,8 @@ import type {
   LiveStabilityPresetId,
   LiveVocabModeId,
   LoadedModelStatus,
+  ModelGeneration,
+  ModelVariantId,
   TwoStageStateId,
   ViterbiLag,
 } from '../types/fretcraft';
@@ -96,6 +98,11 @@ export interface FretCraftTelemetryState {
   modelReady: boolean;
   track: string;
   precision: string;
+  generation?: ModelGeneration;
+  liveVariant?: ModelVariantId;
+  studioVariant?: ModelVariantId;
+  liveLookahead?: number;
+  studioLookahead?: number;
   commitSha: string;
   crossOriginIsolated: boolean;
   ortNumThreads: number;
@@ -168,6 +175,11 @@ export function initTelemetryHook(): FretCraftTelemetryState {
       modelReady: false,
       track: 'B',
       precision: 'int8',
+      generation: 'v1.2',
+      liveVariant: 'v1.2-track-b',
+      studioVariant: 'v1.2-track-b',
+      liveLookahead: 2,
+      studioLookahead: 2,
       commitSha: '',
       crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
       ortNumThreads: 1,
@@ -234,6 +246,11 @@ export function syncTelemetryModelStatus(status: LoadedModelStatus, viterbiLag: 
   t.modelReady = status.ready;
   t.track = status.track;
   t.precision = status.precision;
+  t.generation = status.generation ?? 'v1.2';
+  t.liveVariant = status.liveVariant ?? (status.track === 'A' ? 'v1.2-track-a' : 'v1.2-track-b');
+  t.studioVariant = status.studioVariant ?? (status.track === 'A' ? 'v1.2-track-a' : 'v1.2-track-b');
+  t.liveLookahead = status.liveLookahead ?? 2;
+  t.studioLookahead = status.studioLookahead ?? 2;
   t.commitSha = status.commitSha;
   t.crossOriginIsolated = status.ortConfig.crossOriginIsolated;
   t.ortNumThreads = status.ortConfig.numThreads;

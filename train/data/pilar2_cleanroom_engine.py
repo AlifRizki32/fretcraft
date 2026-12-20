@@ -30,6 +30,7 @@ except ImportError as exc:  # pragma: no cover
 SR, HOP, NUM_CQT_BINS, LABELS_COLS = 22_050, 1024, 144, 5
 IGNORE_INDEX, NO_CHORD_PC, NO_CHORD_QUAL, NO_CHORD_STATE = -100, 12, 11, 132
 SCHEMA_VERSION = "1.3.0"
+ENGINE_REVISION = "1.3.1"
 
 ROOTS = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 QUALITIES = ("maj", "min", "7", "maj7", "min7", "hdim7", "dim", "aug", "sus2", "sus4", "5")
@@ -49,6 +50,7 @@ TUNING_PROBS = (0.72, 0.08, 0.07, 0.07, 0.06)
 GUITAR_PROFILES = ("steel_acoustic", "nylon_classical", "electric_clean", "beginner_imperfect")
 MIC_PROFILES = ("condenser", "laptop", "phone", "piezo", "distant")
 N_TYPES = ("room_tone", "mains_hum", "body_knocks", "muted_strums", "fret_taps")
+TRAIN_N_TYPES = (*N_TYPES, "mixed")
 VOWELS = (
     ((730, 90, 2.3), (1090, 120, 1.8), (2440, 200, 0.9)),
     ((530, 80, 2.2), (1840, 150, 1.7), (2480, 210, 1.0)),
@@ -130,9 +132,18 @@ class _VoicingCache:
             cands = self.solver.generate_candidates(st, bass=bass_req, tuning=tuning, capo=capo, profile=prof)
             if not cands and bass_req is not None:
                 cands = self.solver.generate_candidates(st, bass=None, tuning=tuning, capo=capo, profile=prof)
-            om = TUNING_OPEN_MIDI[tuning]
-            pool = [(ns, ns[0] % 12) for c in cands[:6]
+            om, qn = TUNING_OPEN_MIDI[tuning], QUALITIES[q]
+            pool = [(ns, ns[0] % 12) for c in cands[:12]
                     if (ns := sorted(om[si] + capo + int(fr) for si, fr in enumerate(c["frets"]) if fr is not None and int(fr) >= 0))]
+            if pool:
+                if qn in ("maj", "min"):
+                    pool = [p for p in pool if len({n % 12 for n in p[0]}) == 3] or pool
+                elif qn in ("7", "maj7", "min7", "hdim7"):
+                    req = {(r + iv) % 12 for iv in QUALITY_INTERVALS[qn] if iv != 7}
+                    pool = [p for p in pool if req.issubset({n % 12 for n in p[0]})] or pool
+                if bass_req is None and qn in ("sus2", "sus4", "7", "maj7", "min7", "hdim7"):
+                    pool = [p for p in pool if p[1] == r] or pool
+                pool = pool[:6]
             self._c[key] = pool
         if pool:
             sub = (pool[1:] if self.heldout else pool[:-1]) if len(pool) >= 2 else pool
@@ -207,9 +218,21 @@ def _synth_guitar_bar(
 
     beat, ns = 60.0 / max(bpm, 50.0), len(midi_notes)
     if pattern == "arpeggio":
-        step = max(0.18, beat * 0.5)
+        step = min(0.24, max(0.14, beat * 0.45))
         seq = list(range(ns)) + (list(reversed(range(1, ns - 1))) if ns >= 3 else [])
-        onsets = [(t, [seq[i % len(seq)]], float(rng.uniform(0.65, 1.0)), 0.0, False) for i, t in enumerate(np.arange(0.0, max(0.1, dur_sec - 0.08), step))]
+        seen, pinch = {midi_notes[0] % 12}, [0]
+        for idx in range(ns - 1, 0, -1):
+            pc = midi_notes[idx] % 12
+            if pc not in seen:
+                seen.add(pc)
+                pinch.append(idx)
+                if len(pinch) >= 4:
+                    break
+        pinch.sort()
+        onsets = [(0.0, pinch, float(rng.uniform(0.80, 1.0)), 0.020, False)] + [
+            (float(t), [seq[(i + 1) % len(seq)]], float(rng.uniform(0.65, 1.0)), 0.0, False)
+            for i, t in enumerate(np.arange(step, max(0.1, dur_sec - 0.08), step))
+        ]
     else:
         step = max(0.75, dur_sec / float(rng.choice([1, 2]))) if pattern == "ballad" else max(0.36, beat * float(rng.choice([0.5, 1.0, 1.5])))
         onsets, tc, dn = [], 0.0, True
@@ -264,7 +287,7 @@ def _synth_guitar_bar(
             ds = s0 + int(round(j * st_s * SR))
             if ds < n_tot - 16:
                 ln = min(plen, n_tot - ds)
-                v = bnorm * vel * float(rng.uniform(0.38, 1.15) if gprof == "beginner_imperfect" else rng.uniform(0.84, 1.08))
+                v = bnorm * vel * float(rng.uniform(0.65, 1.12) if gprof == "beginner_imperfect" else rng.uniform(0.84, 1.08))
                 out[ds : ds + ln] += v * plucks[si, :ln]
         if gprof == "beginner_imperfect" and rng.random() < 0.15:
             bn = min(n_tot - s0, int(0.16 * SR))
@@ -274,7 +297,19 @@ def _synth_guitar_bar(
     if bleed_midi is not None:
         bs0 = min(int(0.02 * SR), n_tot - 16)
         bln = min(plen, n_tot - bs0)
-        out[bs0 : bs0 + bln] += bnorm * (10.0 ** (bleed_db / 20.0)) * plucks[-1, :bln]
+        b_sig = plucks[-1, :bln].copy()
+        for hi, (t0, _idxs, _vel, _stag, is_strum) in enumerate(onsets):
+            if is_strum and hi > 0:
+                rs = int(round(t0 * SR)) - bs0
+                if 0 <= rs < bln:
+                    dn = min(int(0.010 * SR), bln - rs)
+                    b_sig[rs : rs + dn] *= np.linspace(1.0, 0.55, dn, dtype=np.float32)
+                    b_sig[rs + dn :] *= 0.55
+        ov = min(bln, max(64, min(n_tot, int(round(dur_sec * SR))) - bs0))
+        c_rms = float(np.sqrt(np.mean(out[bs0 : bs0 + ov] ** 2) + 1e-12))
+        b_rms = float(np.sqrt(np.mean(b_sig[:ov] ** 2) + 1e-12))
+        if b_rms > 1e-6 and c_rms > 1e-6:
+            out[bs0 : bs0 + bln] += np.float32((c_rms / b_rms) * (10.0 ** (bleed_db / 20.0))) * b_sig
 
     fade = min(int(0.035 * SR), n_tot)
     out[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
@@ -459,20 +494,21 @@ def _generate_part_a_clip(spec: dict[str, Any], vc: _VoicingCache, rirs: np.ndar
         bd, n_s = dur / nb, int(round((dur + 0.35) * SR))
         pcm, ivs, cur_r, sym0 = np.zeros(n_s, dtype=np.float32), [], int(rng.integers(0, 12)), ""
         has_b = (kind == "bleed") or (spec.get("subset", "train") == "train" and qn in ("maj", "min") and rng.random() < 0.35)
-        b_db = float(spec["bleed_db"]) if spec.get("bleed_db") is not None else (float(rng.uniform(-18, -8)) if has_b else None)
+        b_db = float(spec["bleed_db"]) if spec.get("bleed_db") is not None else (float(rng.uniform(-18, -6)) if has_b else None)
         for bi in range(nb):
             t0, t1 = bi * bd, ((bi + 1) * bd if bi < nb - 1 else dur + 1.0)
             if bi > 0:
                 cur_r = (cur_r + int(rng.choice([5, 7, 2, 10, 3, 9, 4]))) % 12
             qivs = QUALITY_INTERVALS[qn]
-            b_req = ((cur_r + qivs[int(rng.integers(1, len(qivs)))]) % 12) if (qn != "5" and rng.random() < 0.25) else None
+            b_req = ((cur_r + qivs[int(rng.integers(1, len(qivs)))]) % 12) if (qn not in ("5", "sus2", "sus4", "aug") and rng.random() < 0.25) else None
             notes, tb = vc.sample(cur_r, qi, b_req, tun, capo, rng)
             bm = None
             if has_b:
                 in_c = {(cur_r + iv) % 12 for iv in qivs}
                 cs = [m + capo for m in TUNING_OPEN_MIDI[tun][2:] if ((m + capo) % 12) not in in_c] or [m + capo for m in (55, 59, 64) if ((m + capo) % 12) not in in_c]
                 bm = int(cs[int(rng.integers(0, len(cs)))]) if cs else (59 + capo)
-            bp = _synth_guitar_bar(notes, bd, float(rng.uniform(0.4, 1.0)) if bi < nb - 1 else 0.25, gp, det, rng, bm, b_db if b_db is not None else -12.0, pat, bpm)
+            bar_pat = ("strum", "ballad", "arpeggio")[bi % 3] if spec.get("vary_bar_patterns", False) else pat
+            bp = _synth_guitar_bar(notes, bd, float(rng.uniform(0.4, 1.0)) if bi < nb - 1 else 0.25, gp, det, rng, bm, b_db if b_db is not None else -12.0, bar_pat, bpm)
             s0 = int(round(t0 * SR))
             pcm[s0 : s0 + min(n_s - s0, bp.size)] += bp[: min(n_s - s0, bp.size)]
             ivs.append((t0, t1, cur_r, qi, tb))
@@ -560,7 +596,7 @@ def _check_cached_shard(out_dir: Path, name: str, seed: int, scale: float) -> di
         return None
     try:
         man = json.loads(mp.read_text(encoding="utf-8"))
-        if man.get("schema_version") != SCHEMA_VERSION or man.get("name") != name or int(man.get("seed", -1)) != int(seed) or abs(float(man.get("scale", -1)) - float(scale)) > 1e-6:
+        if man.get("schema_version") != SCHEMA_VERSION or man.get("engine_revision") != ENGINE_REVISION or man.get("name") != name or int(man.get("seed", -1)) != int(seed) or abs(float(man.get("scale", -1)) - float(scale)) > 1e-6:
             return None
         fps = ((out_dir / str(man.get(k, d)), man.get(sk)) for k, d, sk in (
             ("features_file", "features_fp16.bin", "sha256_features"),
@@ -610,7 +646,7 @@ def _execute_and_write_shard(
         tp.write_bytes(raw)
         os.replace(tp, dp)
     man = {
-        "schema_version": SCHEMA_VERSION, "name": name, "seed": int(seed), "scale": float(scale),
+        "schema_version": SCHEMA_VERSION, "engine_revision": ENGINE_REVISION, "name": name, "seed": int(seed), "scale": float(scale),
         "sample_rate": SR, "hop_size": HOP, "num_cqt_bins": NUM_CQT_BINS, "labels_cols": LABELS_COLS,
         "total_frames": int(off), "num_clips": len(clips),
         "features_file": "features_fp16.bin", "labels_file": "labels_i16.bin", "aux_chroma_file": "aux_chroma_fp16.bin",
@@ -624,12 +660,14 @@ def _execute_and_write_shard(
 
 
 def build_pilar2_part_a_acousticpro(out_dir: str | Path, seed: int = 20260701, scale: float = 1.0, num_workers: int = 4) -> dict[str, Any]:
-    """Builds Part A (AcousticPro Live-Mic, 6.0 h at `scale=1.0`): 11 qualities + N + triad-bleed."""
+    """Builds Part A (AcousticPro Live-Mic, ~6.2 h at `scale=1.0`): 11 qualities + N + triad-bleed."""
     scale = max(float(scale), 1e-4)
     dur = min(24.0, 24.0 if scale >= 0.05 else max(3.6, 24.0 * (scale / 0.015)))
-    nq, nb, nn = max(1, int(round(68 * scale))), max(1, int(round(68 * scale))), max(1, int(round(90 * scale)))
+    nb = max(2, int(round(76 * scale)))
+    nn = max(2 if scale >= 0.002 else 1, int(round(108 * scale)))
     specs, cid = [], 0
     for qi, qn in enumerate(QUALITIES):
+        nq = max(1, int(round((80 if qn in ("maj", "min") else (48 if qn == "5" else 68)) * scale)))
         for k in range(nq):
             specs.append({"mode": "part_a", "kind": "quality", "qual_idx": qi, "dur_sec": dur, "seed": seed + 1000 + cid * 31, "clip_id": f"p2a_q_{qn}_{k:04d}", "corpus": "pilar2_acousticpro", "subset": "train"})
             cid += 1
@@ -638,7 +676,7 @@ def build_pilar2_part_a_acousticpro(out_dir: str | Path, seed: int = 20260701, s
         specs.append({"mode": "part_a", "kind": "bleed", "qual_idx": qi, "dur_sec": dur, "seed": seed + 50000 + cid * 37, "clip_id": f"p2a_bleed_{QUALITIES[qi]}_{k:04d}", "corpus": "pilar2_acousticpro", "subset": "train"})
         cid += 1
     for k in range(nn):
-        specs.append({"mode": "part_a", "kind": "N", "n_type": N_TYPES[k % 5], "dur_sec": dur, "seed": seed + 90000 + cid * 41, "clip_id": f"p2a_N_{k:04d}", "corpus": "pilar2_acousticpro", "subset": "train"})
+        specs.append({"mode": "part_a", "kind": "N", "n_type": TRAIN_N_TYPES[k % len(TRAIN_N_TYPES)], "dur_sec": dur, "seed": seed + 90000 + cid * 41, "clip_id": f"p2a_N_{k:04d}", "corpus": "pilar2_acousticpro", "subset": "train"})
         cid += 1
     return _execute_and_write_shard(Path(out_dir), "pilar2_part_a_acousticpro", seed, scale, specs, (0.20, 0.80), num_workers, False)
 
@@ -662,12 +700,12 @@ def build_pilar2_heldout_eval(out_dir: str | Path, seed: int = 20260799, scale: 
     s_bars = 16 if scale >= 0.1 else 4
     specs, cid = [], 0
     for qi, qn in enumerate(QUALITIES):
-        specs.append({"mode": "part_a", "kind": "quality", "qual_idx": qi, "dur_sec": q_dur, "seed": seed + 100 + cid * 61, "clip_id": f"eval_g4_q_{qn}", "corpus": "pilar2_heldout", "subset": "g4_acousticpro"})
+        specs.append({"mode": "part_a", "kind": "quality", "qual_idx": qi, "dur_sec": q_dur, "seed": seed + 100 + cid * 61, "clip_id": f"eval_g4_q_{qn}", "corpus": "pilar2_heldout", "subset": "g4_acousticpro", "vary_bar_patterns": True})
         cid += 1
     specs.append({"mode": "part_a", "kind": "N", "n_type": "mixed", "dur_sec": q_dur * 1.25, "seed": seed + 3000 + cid * 67, "clip_id": "eval_g4_N_cleanroom", "corpus": "pilar2_heldout", "subset": "g4_acousticpro"})
     cid += 1
     for bi, b_db in enumerate((-15.0, -12.0, -9.0, -6.0)):
-        specs.append({"mode": "part_a", "kind": "bleed", "qual_idx": bi % 2, "bleed_db": b_db, "dur_sec": q_dur, "seed": seed + 6000 + cid * 71, "clip_id": f"eval_g4_bleed_{abs(int(b_db))}db", "corpus": "pilar2_heldout", "subset": "g4_acousticpro"})
+        specs.append({"mode": "part_a", "kind": "bleed", "qual_idx": bi % 2, "bleed_db": b_db, "dur_sec": q_dur, "seed": seed + 6000 + cid * 71, "clip_id": f"eval_g4_bleed_{abs(int(b_db))}db", "corpus": "pilar2_heldout", "subset": "g4_acousticpro", "vary_bar_patterns": True})
         cid += 1
     for sid, arch, kpc, ex in (
         ("eval_song_paramore_ballad_bmaj", "ballad_6_8", 11, {"template_idx": 0, "force_drone": True}),

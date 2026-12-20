@@ -285,11 +285,19 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
     return source.slice(start, start + 4);
   }, [studioResult, activeSegment]);
 
+  const studioVariant =
+    modelStatus.studioVariant ?? (modelStatus.track === 'A' ? 'v1.2-track-a' : 'v1.2-track-b');
+  const studioLookahead = modelStatus.studioLookahead ?? 2;
+  const showV13PendingFallback =
+    modelStatus.generation === 'v1.3-dual' && Boolean(modelStatus.fallbackReason);
+
   const exportMeta = {
     track: modelStatus.track,
     precision: modelStatus.precision,
-    commitSha: modelStatus.commitSha,
+    commitSha: modelStatus.studioCommitSha ?? modelStatus.commitSha,
     license: modelStatus.license,
+    variant: studioVariant,
+    lookahead: studioLookahead,
   };
 
   const handleExport = (kind: 'lab' | 'json' | 'txt') => {
@@ -376,6 +384,16 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
           <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--ivory-muted)' }}>
             {t('studio.dropFormats')}
           </p>
+          <div className="pill-group" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+            <span className="badge badge-blue mono" data-testid="studio-model-slot-badge">
+              {t('studio.modelSlotLabel')}: {studioVariant} (L_a={studioLookahead})
+            </span>
+            {showV13PendingFallback && (
+              <span className="badge badge-amber" data-testid="studio-v13-fallback-badge">
+                {t('model.pendingV13Fallback')}
+              </span>
+            )}
+          </div>
         </div>
 
         <div
@@ -798,6 +816,9 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                   </summary>
                   <div className="tech-drawer-body">
                     <div className="telemetry-strip mono">
+                      <span>
+                        {t('studio.modelSlotLabel')}: {studioVariant} (L_a={studioLookahead})
+                      </span>
                       <span>RTF: {studioResult.timings.rtf.toFixed(3)}x</span>
                       <span>Total: {(studioResult.timings.totalMs / 1000).toFixed(2)}s</span>
                       <span>
@@ -805,6 +826,9 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                         {studioResult.meanTuningCents.toFixed(1)}¢
                       </span>
                       <span>Voicing Cost: {studioResult.totalVoicingCost.toFixed(2)}</span>
+                      {showV13PendingFallback && (
+                        <span className="badge badge-amber">{t('model.pendingV13Fallback')}</span>
+                      )}
                     </div>
                   </div>
                 </details>

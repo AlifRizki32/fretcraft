@@ -329,6 +329,177 @@ def test_pilar2_loss_pcs_invariance_menon_and_guitarset_masking() -> None:
     assert torch.isfinite(rl2.grad).all() and float(rl2.grad.abs().sum()) == 0.0
 
 
+def test_pilar2_loss_and_trainconfig_v13_defaults() -> None:
+    crit = Pilar2AcousticProLoss()
+    assert abs(crit.sus_strict_weight - 1.0) < 1e-6
+    assert abs(crit.logit_adjust_tau - 0.0) < 1e-6
+    assert abs(crit.bass_weight - 0.7) < 1e-6
+    assert abs(crit.boundary_weight - 0.35) < 1e-6
+    assert abs(crit.aux_chroma_weight - 0.25) < 1e-6
+
+    cfg = TrainConfig()
+    assert abs(cfg.logit_adjust_tau - 0.0) < 1e-6
+    assert abs(cfg.sus_strict_weight - 1.0) < 1e-6
+    # Base TrainConfig keeps Pilar 2 optional flags off so legacy Stage 04B configs stay unaffected
+    assert cfg.mask_guitarset_aug_quality is False
+
+
+@pytest.mark.parametrize("sus_strict_weight", [0.0, 0.15, 1.0])
+@pytest.mark.parametrize("logit_adjust_tau", [0.0, 1.0])
+def test_pilar2_loss_sus_strict_and_tau_grid(sus_strict_weight: float, logit_adjust_tau: float) -> None:
+    import torch.nn.functional as F
+
+    torch.manual_seed(2026)
+    priors = np.array([0.40, 0.25, 0.08, 0.06, 0.06, 0.02, 0.02, 0.01, 0.02, 0.02, 0.03, 0.03], dtype=np.float32)
+    crit = Pilar2AcousticProLoss(
+        quality_priors=priors,
+        logit_adjust_tau=logit_adjust_tau,
+        sus_strict_weight=sus_strict_weight,
+        aux_chroma_weight=0.25,
+    )
+
+    # Mixed batch covering maj, sus2, sus4, aug, N, and GuitarSet masked aug (quality=-100)
+    roots_np = np.array([0, 5, 0, 0, 12, 2], dtype=np.int64)
+    quals_np = np.array([0, 8, 9, 7, 11, IGNORE_INDEX], dtype=np.int64)
+    basses_np = np.array([0, 5, 0, 0, 12, 2], dtype=np.int64)
+    c_arr, cv = derive_clean_chroma_12(roots_np, np.where(quals_np == IGNORE_INDEX, 0, quals_np))
+    cv = cv & (quals_np != IGNORE_INDEX)
+    batch_mixed = {
+        "root": torch.from_numpy(roots_np),
+        "quality": torch.from_numpy(quals_np),
+        "bass": torch.from_numpy(basses_np),
+        "boundary": torch.tensor([0.0, 1.0, 0.0, 1.0, 0.0, 0.0], dtype=torch.float32),
+        "boundary_valid": torch.ones(6, dtype=torch.float32),
+        "sample_weight": torch.tensor([1.0, 0.65, 0.65, 0.65, 0.65, 1.0], dtype=torch.float32),
+        "aux_chroma": torch.from_numpy(c_arr.astype(np.float32)),
+        "aux_chroma_valid": torch.from_numpy(cv.astype(np.float32)),
+    }
+
+    for is_train in (True, False):
+        crit.train(is_train)
+        outs_m = {
+            "root_logits": torch.randn(6, 13, requires_grad=is_train),
+            "quality_logits": torch.randn(6, 12, requires_grad=is_train),
+            "bass_logits": torch.randn(6, 13, requires_grad=is_train),
+            "boundary_logits": torch.randn(6, requires_grad=is_train),
+            "chroma_logits": torch.randn(6, 12, requires_grad=is_train),
+        }
+        res = crit(outs_m, batch_mixed)
+        for k, v in res.items():
+            assert torch.isfinite(v), f"Non-finite {k} for sus={sus_strict_weight}, tau={logit_adjust_tau}, train={is_train}"
+        if is_train:
+            res["loss"].backward()
+            for name, t in outs_m.items():
+                assert t.grad is not None and torch.isfinite(t.grad).all(), f"Non-finite grad on {name}"
+
+    # Single-sample exactness checks on Csus4 (0,9) vs Fsus2 (5,8) and C:aug (0,7) vs E:aug (4,7)
+    crit.eval()
+    r_log = torch.tensor([[5.5] + [-2.0] * 12], dtype=torch.float32)  # strong C
+    q_log = torch.tensor([[-2.0] * 9 + [5.5, -2.0, -2.0]], dtype=torch.float32)  # strong sus4
+    outs_1 = {
+        "root_logits": r_log,
+        "quality_logits": q_log,
+        "bass_logits": torch.zeros(1, 13),
+        "boundary_logits": torch.zeros(1),
+        "chroma_logits": torch.zeros(1, 12),
+    }
+
+    def _one(r: int, q: int) -> dict[str, torch.Tensor]:
+        ca, _ = derive_clean_chroma_12(np.array([r]), np.array([q]))
+        return {
+            "root": torch.tensor([r], dtype=torch.long),
+            "quality": torch.tensor([q], dtype=torch.long),
+            "bass": torch.tensor([r], dtype=torch.long),
+            "boundary": torch.tensor([0.0]),
+            "boundary_valid": torch.tensor([1.0]),
+            "sample_weight": torch.tensor([1.0]),
+            "aux_chroma": torch.from_numpy(ca.astype(np.float32)),
+            "aux_chroma_valid": torch.tensor([1.0]),
+        }
+
+    res_csus4 = crit(outs_1, _one(0, 9))
+    res_fsus2 = crit(outs_1, _one(5, 8))
+    # Diagnostic loss_pcs ALWAYS stays PCS-invariant between Csus4 and Fsus2
+    assert abs(res_csus4["loss_pcs"].item() - res_fsus2["loss_pcs"].item()) < 1e-5
+
+    expected_strict_csus4 = (
+        F.cross_entropy(r_log, torch.tensor([0])) + F.cross_entropy(q_log, torch.tensor([9]))
+    ).item()
+    expected_strict_fsus2 = (
+        F.cross_entropy(r_log, torch.tensor([5])) + F.cross_entropy(q_log, torch.tensor([8]))
+    ).item()
+
+    if sus_strict_weight >= 1.0:
+        assert abs(res_csus4["loss_chord"].item() - expected_strict_csus4) < 1e-5
+        assert abs(res_fsus2["loss_chord"].item() - expected_strict_fsus2) < 1e-5
+        assert res_csus4["loss_chord"].item() < res_fsus2["loss_chord"].item() - 10.0
+    elif sus_strict_weight == 0.0:
+        assert abs(res_csus4["loss_chord"].item() - res_csus4["loss_pcs"].item()) < 1e-5
+        assert abs(res_csus4["loss_chord"].item() - res_fsus2["loss_chord"].item()) < 1e-5
+    else:
+        exp_blend = (1.0 - sus_strict_weight) * res_fsus2["loss_pcs"].item() + sus_strict_weight * expected_strict_fsus2
+        assert abs(res_fsus2["loss_chord"].item() - exp_blend) < 1e-5
+
+    # Aug ALWAYS remains 100% pure 3-fold PCS regardless of sus_strict_weight
+    l_aug_c = crit(outs_1, _one(0, 7))["loss_chord"].item()
+    l_aug_e = crit(outs_1, _one(4, 7))["loss_chord"].item()
+    l_aug_gs = crit(outs_1, _one(8, 7))["loss_chord"].item()
+    assert abs(l_aug_c - l_aug_e) < 1e-5
+    assert abs(l_aug_c - l_aug_gs) < 1e-5
+
+
+@pytest.mark.parametrize(
+    "priors,prior_floor",
+    [
+        ([0.0] * 12, 0.0),
+        ([1.0] + [0.0] * 11, 0.0),
+        ([float("nan")] * 12, 0.0),
+        ([-1.0] * 12, 0.0),
+    ],
+)
+def test_pilar2_loss_degenerate_quality_priors_and_zero_floor_finite(
+    priors: list[float], prior_floor: float
+) -> None:
+    """Gate-2 regression: degenerate priors & prior_floor=0.0 must never produce NaN/Inf log_pi_q or grads."""
+    torch.manual_seed(314)
+    crit = Pilar2AcousticProLoss(
+        quality_priors=priors,
+        logit_adjust_tau=1.0,
+        prior_floor=prior_floor,
+        aux_chroma_weight=0.25,
+    )
+    assert crit.log_pi_q is not None
+    assert torch.isfinite(crit.log_pi_q).all(), f"Non-finite log_pi_q: {crit.log_pi_q}"
+
+    crit.train()
+    outs = {
+        "root_logits": torch.randn(4, 13, requires_grad=True),
+        "quality_logits": torch.randn(4, 12, requires_grad=True),
+        "bass_logits": torch.randn(4, 13, requires_grad=True),
+        "boundary_logits": torch.randn(4, requires_grad=True),
+        "chroma_logits": torch.randn(4, 12, requires_grad=True),
+    }
+    roots = np.array([0, 4, 7, 12], dtype=np.int64)
+    quals = np.array([0, 7, 9, 11], dtype=np.int64)
+    c_arr, cv = derive_clean_chroma_12(roots, quals)
+    batch = {
+        "root": torch.from_numpy(roots),
+        "quality": torch.from_numpy(quals),
+        "bass": torch.from_numpy(roots),
+        "boundary": torch.tensor([0.0, 1.0, 0.0, 1.0], dtype=torch.float32),
+        "boundary_valid": torch.ones(4, dtype=torch.float32),
+        "sample_weight": torch.ones(4, dtype=torch.float32),
+        "aux_chroma": torch.from_numpy(c_arr.astype(np.float32)),
+        "aux_chroma_valid": torch.from_numpy(cv.astype(np.float32)),
+    }
+    res = crit(outs, batch)
+    for k, v in res.items():
+        assert torch.isfinite(v), f"Non-finite {k}={v} for priors={priors}, floor={prior_floor}"
+    res["loss"].backward()
+    for name, t in outs.items():
+        assert t.grad is not None and torch.isfinite(t.grad).all(), f"Non-finite grad on {name}"
+
+
 # ---------------------------------------------------------------------------
 # 3. Shard Dataset: L_a=15, RAM-only aug masking, extra train shards, chroma roll
 # ---------------------------------------------------------------------------

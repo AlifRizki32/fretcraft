@@ -5,6 +5,7 @@ import {
   DSP_CONTRACT,
   getPinnedModelSpec,
   isFullCommitSha,
+  MODEL_CDN_PINS,
   TRACK_PINS,
 } from '../lib/cdnPins';
 import {
@@ -54,6 +55,14 @@ describe('RFC-0005 model CDN pins & DSP contract', () => {
     expect(ALLOWED_VITERBI_LAGS).toEqual([0, 1, 2, 4, 8]);
     expect(computeAlgorithmicLatencyMs(2)).toBeCloseTo(249.58, 1);
     expect(computeAlgorithmicLatencyMs(0)).toBeCloseTo(156.7, 1);
+  });
+
+  it('preserves v1.2 Track B/A pins intact while adding pending v13_dual_models metadata', () => {
+    expect(MODEL_CDN_PINS.default_production_track).toBe('B');
+    expect(MODEL_CDN_PINS.locked_stage2_unchanged).toBe(true);
+    expect(MODEL_CDN_PINS.v13_dual_models).toBeDefined();
+    expect(MODEL_CDN_PINS.v13_dual_models?.status).toBe('pending_07c_export');
+    expect(MODEL_CDN_PINS.v13_dual_models?.v12_root_preserved).toBe(true);
   });
 });
 
@@ -110,6 +119,18 @@ describe('chordMath — 133-state factored log-probs, causal windows, and 5 tuni
     expect(win[29 * NUM_CQT_BINS]).toBeCloseTo(0.5, 5);
     expect(win[30 * NUM_CQT_BINS]).toBeCloseTo(1.5, 5);
     expect(win[31 * NUM_CQT_BINS]).toBeCloseTo(2.5, 5);
+
+    // Offline symmetric L_a=15 places target frame t at slot 16 (= 32 - 1 - 15)
+    const symFrames = Array.from({ length: 40 }, (_, i) =>
+      new Float32Array(NUM_CQT_BINS).fill(i + 1)
+    );
+    const symWin = buildNormalizedCausalWindow(symFrames, 20, mean, std, 32, 15);
+    expect(symWin.length).toBe(32 * NUM_CQT_BINS);
+    // Target frame 20 has raw value 21 -> (21 - 1) / 2 = 10.0 at slot 16
+    expect(symWin[16 * NUM_CQT_BINS]).toBeCloseTo(10.0, 5);
+    // Slot 0 = frame 4 (raw 5 -> 2.0); Slot 31 = frame 35 (raw 36 -> 17.5)
+    expect(symWin[0]).toBeCloseTo(2.0, 5);
+    expect(symWin[31 * NUM_CQT_BINS]).toBeCloseTo(17.5, 5);
   });
 
   it('defines all 5 locked guitar tunings with 6 string labels each', () => {

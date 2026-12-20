@@ -133,13 +133,25 @@ def check_4_cloud_container_hazards() -> None:
     if "invalidate_caches()" not in p2_deps_src or "rustup" not in p2_deps_src:
         raise RuntimeError("dispatch_pilar2.ensure_fretcraft_core missing rustup fallback or importlib.invalidate_caches()!")
 
-    for p2_mode, exp_la in (
-        ("07A_PILAR2_ACOUSTICPRO_6FOLD", 2),
-        ("07B_PILAR2_STUDIOSYM_6FOLD", 15),
+    # Verify Pilar 2 Stage 07C enforces root-v1.2 overwrite guard & target validation
+    p2_07c_src = inspect.getsource(dispatch_pilar2.run_07c_export_pilar2_onnx_and_gates)
+    if "forbid_root_overwrite=True" not in p2_07c_src or "validate_v13_hf_target" not in p2_07c_src:
+        raise RuntimeError(
+            "dispatch_pilar2.run_07c_export_pilar2_onnx_and_gates missing forbid_root_overwrite=True / validate_v13_hf_target guard!"
+        )
+    if dispatch_pilar2.DEFAULT_PILAR2_RUN_REV != "v2":
+        raise RuntimeError(
+            f"dispatch_pilar2.DEFAULT_PILAR2_RUN_REV must be 'v2', got {dispatch_pilar2.DEFAULT_PILAR2_RUN_REV!r}!"
+        )
+
+    for p2_mode, exp_la, exp_var in (
+        ("07A_PILAR2_ACOUSTICPRO_6FOLD", 2, "acousticpro"),
+        ("07B_PILAR2_STUDIOSYM_6FOLD", 15, "studiosym"),
     ):
         p2_cfgs = dispatch_pilar2.build_pilar2_configs(p2_mode, extra_train_shard_dirs=["/tmp/p2_check"])
         if len(p2_cfgs) != 7:
             raise RuntimeError(f"Expected 7 configs for {p2_mode}, got {len(p2_cfgs)}")
+        exp_prefix = f"phase07_pilar2_v13/{exp_var}_v2/"
         for c in p2_cfgs:
             if c.num_workers != 0:
                 raise RuntimeError(f"Pilar 2 config {c.run_id} has num_workers={c.num_workers} (must be 0)!")
@@ -153,6 +165,12 @@ def check_4_cloud_container_hazards() -> None:
                 raise RuntimeError(f"Pilar 2 config {c.run_id} missing required Pilar 2 loss/chroma/mask flags!")
             if abs(c.synth_loss_weight - 0.5) > 1e-6 or abs(c.pilar2_loss_weight - 0.65) > 1e-6:
                 raise RuntimeError(f"Pilar 2 config {c.run_id} unexpected loss weights: synth={c.synth_loss_weight}, p2={c.pilar2_loss_weight}")
+            if abs(c.logit_adjust_tau - 0.0) > 1e-6:
+                raise RuntimeError(f"Pilar 2 config {c.run_id} must set logit_adjust_tau=0.0, got {c.logit_adjust_tau}")
+            if abs(c.sus_strict_weight - 1.0) > 1e-6:
+                raise RuntimeError(f"Pilar 2 config {c.run_id} must set sus_strict_weight=1.0, got {c.sus_strict_weight}")
+            if not os.environ.get("FRETCRAFT_PILAR2_RUN_REV", "").strip() and not str(c.hf_run_prefix).startswith(exp_prefix):
+                raise RuntimeError(f"Pilar 2 config {c.run_id} must isolate v2 HF prefix ({exp_prefix}*), got {c.hf_run_prefix!r}")
 
     for mode_chk, exp_n in (
         ("04A_CALIBRATE_FOLD0", 2),
@@ -403,6 +421,7 @@ def _check_pilar2_staged_bundle_dry_runs(tp: Path, staged_bundle: Path, mini_02b
         "    v = rep['variants'][vk]\n"
         "    assert v['lookahead'] == exp_la and v['path_in_repo'] == exp_sub\n"
         "    assert v['models']['int8']['size_mb'] < 2.0 and v['models']['int8']['wasm_compatible'] is True\n"
+        "    assert v['g6_gates']['all_files_lt_25mib'] is True\n"
     )
     proc_07c = subprocess.run(
         [sys.executable, "-c", child_07c],

@@ -29,6 +29,11 @@ from train.models.fretcraft_net import (
     combine_factored_log_probs_133,
 )
 
+# Cloudflare Pages artifact size cap (strictly < 25 MiB) & v1.3 HF subfolder whitelist
+MAX_CLOUDFLARE_ARTIFACT_BYTES: int = 25 * 1024 * 1024
+ALLOWED_V13_SUBFOLDERS: tuple[str, ...] = ("v1.3/acousticpro", "v1.3/studiosym")
+_V13_HF_PUBLIC_ONNX_REPO: str = "Jamaludinnnnm/fretcraft-onnx"
+
 # Operators forbidden in standard onnxruntime-web WASM backend (or indicative of full Conv/Norm INT8 quantization)
 FORBIDDEN_INT8_OPS = {"ConvInteger", "QLinearConv", "QLinearGemm"}
 SUPPORTED_WASM_OPS = {
@@ -808,14 +813,52 @@ def build_cdn_bundle_dir(
     return manifest
 
 
+def validate_v13_hf_target(repo_id: str, path_in_repo: str | None) -> str:
+    """Validates HF repo_id and subfolder for v1.3 uploads; raises ValueError on any root/invalid path."""
+    if not isinstance(repo_id, str) or repo_id != _V13_HF_PUBLIC_ONNX_REPO:
+        raise ValueError(
+            f"Invalid v1.3 HF target repo_id={repo_id!r}; expected exact {_V13_HF_PUBLIC_ONNX_REPO!r}."
+        )
+    if not isinstance(path_in_repo, str) or path_in_repo not in ALLOWED_V13_SUBFOLDERS:
+        raise ValueError(
+            f"Invalid v1.3 HF path_in_repo={path_in_repo!r}; must be exact member of "
+            f"{ALLOWED_V13_SUBFOLDERS} (root v1.2 overwrite forbidden)."
+        )
+    return path_in_repo
+
+
 def upload_cdn_bundle_to_hf(
     cdn_dir: Path,
     repo_id: str,
     commit_message: str,
     token: str | None = None,
     path_in_repo: str | None = None,
+    *,
+    forbid_root_overwrite: bool = False,
+    max_artifact_bytes: int = MAX_CLOUDFLARE_ARTIFACT_BYTES,
 ) -> dict[str, Any]:
     """Publishes CDN directory to public HF repo (`private=False`) and returns exact 40-char commit hash."""
+    if forbid_root_overwrite:
+        sub = validate_v13_hf_target(repo_id, path_in_repo)
+    else:
+        sub = (path_in_repo or "").strip().strip("/")
+
+    limit_bytes = int(max_artifact_bytes)
+    if limit_bytes <= 0:
+        raise ValueError(f"max_artifact_bytes must be positive, got {limit_bytes}")
+    cdn_path = Path(cdn_dir)
+    if not cdn_path.is_dir():
+        raise FileNotFoundError(f"CDN bundle directory does not exist: {cdn_path}")
+    for fpath in sorted(cdn_path.rglob("*")):
+        if not fpath.is_file():
+            continue
+        fsize = fpath.stat().st_size
+        if fsize >= limit_bytes:
+            raise ValueError(
+                f"Artifact {fpath.relative_to(cdn_path).as_posix()!r} is {fsize} bytes "
+                f"(>= {limit_bytes} byte cap; must be strictly < {limit_bytes} bytes)."
+            )
+
     from huggingface_hub import HfApi
 
     tok = (token or os.environ.get("HF_TOKEN", "")).strip()
@@ -823,9 +866,8 @@ def upload_cdn_bundle_to_hf(
         raise RuntimeError("HF_TOKEN is required to upload public ONNX CDN bundle.")
     api = HfApi(token=tok)
     api.create_repo(repo_id=repo_id, repo_type="model", private=False, exist_ok=True)
-    sub = (path_in_repo or "").strip().strip("/")
     upload_kwargs: dict[str, Any] = {
-        "folder_path": str(cdn_dir),
+        "folder_path": str(cdn_path),
         "repo_id": repo_id,
         "repo_type": "model",
         "commit_message": commit_message,

@@ -27,7 +27,14 @@ import initWasm, {
   WasmTwoStageVerifier,
   WasmVoicingSolver,
 } from '@wasm/fretcraft_wasm.js';
-import { DSP_CONTRACT, getPinnedModelSpec } from '../lib/cdnPins';
+import {
+  assertVariantAllowedInMode,
+  DEFAULT_MODEL_GENERATION,
+  DSP_CONTRACT,
+  resolveModelPinForMode,
+  validateManifestDspContract,
+  type ResolvedModeModelPin,
+} from '../lib/cdnPins';
 import { normalizeStudioAudioPcm } from '../lib/studioAudioNorm';
 import {
   buildStudioAnalysisResult,
@@ -56,30 +63,34 @@ import {
 } from '../lib/noiseGatePresets';
 import { fetchVerifiedPinnedAsset } from '../lib/modelCache';
 import { ROOT_NAMES } from '../lib/chordMath';
-import type {
-  AutoCapoSummary,
-  CacheSource,
-  Diagnostic4WayPathSummary,
-  DiagnosticHopTrace,
-  DiagnosticKillReason,
-  LiveChordUpdate,
-  LiveDetectionModeId,
-  LiveDiagnostic4WayReport,
-  LiveInputAgcSettings,
-  LiveNoiseGateSettings,
-  LiveStabilitySettings,
-  LiveVocabModeId,
-  ModelManifestJson,
-  ModelPrecision,
-  OptimizationProfileId,
-  StudioVocabModeId,
-  TrackId,
-  TuningId,
-  TwoStageStateId,
-  ViterbiLag,
-  VoicingData,
-  WorkerRequest,
-  WorkerResponse,
+import {
+  OFFLINE_MODEL_FORBIDDEN_IN_LIVE,
+  type AutoCapoSummary,
+  type CacheSource,
+  type Diagnostic4WayPathSummary,
+  type DiagnosticHopTrace,
+  type DiagnosticKillReason,
+  type LiveChordUpdate,
+  type LiveDetectionModeId,
+  type LiveDiagnostic4WayReport,
+  type LiveInputAgcSettings,
+  type LiveNoiseGateSettings,
+  type LiveStabilitySettings,
+  type LiveVocabModeId,
+  type ModelGeneration,
+  type ModelManifestJson,
+  type ModelPrecision,
+  type ModelSlotKind,
+  type ModelVariantId,
+  type OptimizationProfileId,
+  type StudioVocabModeId,
+  type TrackId,
+  type TuningId,
+  type TwoStageStateId,
+  type ViterbiLag,
+  type VoicingData,
+  type WorkerRequest,
+  type WorkerResponse,
 } from '../types/fretcraft';
 
 interface WasmStreamFrameJs {
@@ -238,12 +249,35 @@ ort.env.wasm.numThreads = 1;
 ort.env.wasm.proxy = false;
 ort.env.wasm.wasmPaths = { wasm: resolvedOrtWasmUrl };
 
+interface LoadedModelSlot {
+  variant: ModelVariantId;
+  generation: ModelGeneration;
+  track: TrackId;
+  precision: ModelPrecision;
+  commitSha: string;
+  repoId: string;
+  license: string;
+  btcFree: boolean;
+  lookahead: number;
+  targetFrameIndex: number;
+  offlineSymmetric: boolean;
+  source: CacheSource;
+  modelSha256: string;
+  modelSizeBytes: number;
+  fallbackReason: string | null;
+  session: ort.InferenceSession;
+  manifest: ModelManifestJson;
+  normMean: Float32Array;
+  normStd: Float32Array;
+  hsmmDecoder: WasmFactoredHsmm;
+}
+
 let wasmInitialized = false;
-let session: ort.InferenceSession | null = null;
-let activeManifest: ModelManifestJson | null = null;
-let normMean = new Float32Array(NUM_CQT_BINS);
-let normStd = new Float32Array(NUM_CQT_BINS).fill(1.0);
-let hsmmDecoder: WasmFactoredHsmm | null = null;
+const slots: Record<ModelSlotKind, LoadedModelSlot | null> = {
+  live: null,
+  studio: null,
+};
+let activeRequestedGeneration: ModelGeneration = DEFAULT_MODEL_GENERATION;
 let voicingSolver: WasmVoicingSolver | null = null;
 let studioPass1Cache: StudioPass1Cache | null = null;
 
@@ -285,6 +319,8 @@ let liveConfig = {
 
 const livePcmQueue: Array<{ samples: Float32Array; sentAtPerfMs: number }> = [];
 let drainingLiveQueue = false;
+let drainLivePromise: Promise<void> | null = null;
+let liveRunGen = 0;
 
 function post(msg: WorkerResponse): void {
   self.postMessage(msg);
@@ -301,8 +337,8 @@ async function ensureWasmReady(): Promise<void> {
   wasmInitialized = true;
 }
 
-function getDspParams() {
-  const m = activeManifest?.dsp_contract;
+function getDspParamsForSlot(slot: LoadedModelSlot | null) {
+  const m = slot?.manifest.dsp_contract;
   return {
     windowName: m?.window_name ?? DSP_CONTRACT.windowName,
     gamma: m?.vqt_gamma ?? DSP_CONTRACT.vqtGamma,
@@ -310,22 +346,21 @@ function getDspParams() {
     hopSize: m?.hop_size_samples ?? DSP_CONTRACT.hopSizeSamples,
     hopMs: m?.hop_ms ?? DSP_CONTRACT.hopMs,
     windowLen: m?.window_len ?? DSP_CONTRACT.windowLen,
-    lookahead: m?.lookahead ?? DSP_CONTRACT.lookahead,
+    lookahead: slot?.lookahead ?? m?.lookahead ?? DSP_CONTRACT.lookahead,
     sampleRate: m?.sample_rate_hz ?? DSP_CONTRACT.sampleRateHz,
   };
 }
 
-function buildLiveDecoderForLag(lag: ViterbiLag): WasmLiveDecoder {
-  const pStay = activeManifest?.decoder_priors?.p_tail ?? 0.92;
+function buildLiveDecoderForLag(
+  lag: ViterbiLag,
+  slot: LoadedModelSlot | null = slots.live
+): WasmLiveDecoder {
+  const pStay = slot?.manifest.decoder_priors?.p_tail ?? 0.92;
   const clampedMax = Math.min(0.985, Math.max(0.5, pStay));
   return new WasmLiveDecoder(lag, 0.2, clampedMax);
 }
 
-function rebuildHsmmFromManifest(manifest: ModelManifestJson): void {
-  if (hsmmDecoder) {
-    hsmmDecoder.free();
-    hsmmDecoder = null;
-  }
+function buildHsmmFromManifest(manifest: ModelManifestJson): WasmFactoredHsmm {
   const p = manifest.decoder_priors;
   if (
     p &&
@@ -334,7 +369,7 @@ function rebuildHsmmFromManifest(manifest: ModelManifestJson): void {
     p.log_trans?.length === NUM_CHORD_STATES * NUM_CHORD_STATES &&
     p.log_dur?.length === NUM_CHORD_STATES * p.d_max
   ) {
-    hsmmDecoder = WasmFactoredHsmm.custom(
+    return WasmFactoredHsmm.custom(
       p.num_states,
       p.d_max,
       p.p_tail,
@@ -342,19 +377,171 @@ function rebuildHsmmFromManifest(manifest: ModelManifestJson): void {
       Float64Array.from(p.log_trans),
       Float64Array.from(p.log_dur)
     );
-  } else {
-    hsmmDecoder = WasmFactoredHsmm.default_guitar();
+  }
+  return WasmFactoredHsmm.default_guitar();
+}
+
+const sessionBorrowCounts = new Map<ort.InferenceSession, number>();
+const deferredSessionDisposals = new Set<ort.InferenceSession>();
+const hsmmBorrowCounts = new Map<WasmFactoredHsmm, number>();
+const deferredHsmmDisposals = new Set<WasmFactoredHsmm>();
+
+let initModelQueue: Promise<void> = Promise.resolve();
+const latestSlotInitSeq: Record<ModelSlotKind, number> = {
+  live: 0,
+  studio: 0,
+};
+
+function isSessionReferencedBySlots(target: ort.InferenceSession): boolean {
+  return slots.live?.session === target || slots.studio?.session === target;
+}
+
+function isHsmmReferencedBySlots(target: WasmFactoredHsmm): boolean {
+  return slots.live?.hsmmDecoder === target || slots.studio?.hsmmDecoder === target;
+}
+
+function borrowSession(target: ort.InferenceSession): void {
+  sessionBorrowCounts.set(target, (sessionBorrowCounts.get(target) ?? 0) + 1);
+}
+
+async function unborrowSession(target: ort.InferenceSession): Promise<void> {
+  const next = (sessionBorrowCounts.get(target) ?? 1) - 1;
+  if (next > 0) {
+    sessionBorrowCounts.set(target, next);
+    return;
+  }
+  sessionBorrowCounts.delete(target);
+  if (deferredSessionDisposals.has(target) && !isSessionReferencedBySlots(target)) {
+    deferredSessionDisposals.delete(target);
+    try {
+      await target.release();
+    } catch {
+      // Ignore already-released session cleanly
+    }
   }
 }
 
-async function handleInitModel(
-  track: TrackId,
-  precision: ModelPrecision,
-  forceRefresh = false
-): Promise<void> {
-  await ensureWasmReady();
+function borrowHsmm(target: WasmFactoredHsmm): void {
+  hsmmBorrowCounts.set(target, (hsmmBorrowCounts.get(target) ?? 0) + 1);
+}
 
-  const resolved = getPinnedModelSpec(track, precision);
+function unborrowHsmm(target: WasmFactoredHsmm): void {
+  const next = (hsmmBorrowCounts.get(target) ?? 1) - 1;
+  if (next > 0) {
+    hsmmBorrowCounts.set(target, next);
+    return;
+  }
+  hsmmBorrowCounts.delete(target);
+  if (deferredHsmmDisposals.has(target) && !isHsmmReferencedBySlots(target)) {
+    deferredHsmmDisposals.delete(target);
+    safeFree(target);
+  }
+}
+
+async function releaseSessionIfUnreferenced(
+  oldSession: ort.InferenceSession | null
+): Promise<void> {
+  if (!oldSession) return;
+  if (isSessionReferencedBySlots(oldSession)) {
+    return;
+  }
+  if ((sessionBorrowCounts.get(oldSession) ?? 0) > 0) {
+    deferredSessionDisposals.add(oldSession);
+    return;
+  }
+  deferredSessionDisposals.delete(oldSession);
+  try {
+    await oldSession.release();
+  } catch {
+    // Ignore already-released session cleanly
+  }
+}
+
+function freeHsmmIfUnreferenced(oldHsmm: WasmFactoredHsmm | null): void {
+  if (!oldHsmm) return;
+  if (isHsmmReferencedBySlots(oldHsmm)) {
+    return;
+  }
+  if ((hsmmBorrowCounts.get(oldHsmm) ?? 0) > 0) {
+    deferredHsmmDisposals.add(oldHsmm);
+    return;
+  }
+  deferredHsmmDisposals.delete(oldHsmm);
+  safeFree(oldHsmm);
+}
+
+async function disposeLoadedSlots(targets: LoadedModelSlot[]): Promise<void> {
+  const uniqueSessions = new Set<ort.InferenceSession>();
+  const uniqueHsmms = new Set<WasmFactoredHsmm>();
+  for (const s of targets) {
+    uniqueSessions.add(s.session);
+    uniqueHsmms.add(s.hsmmDecoder);
+  }
+  for (const sess of uniqueSessions) {
+    await releaseSessionIfUnreferenced(sess);
+  }
+  for (const hsmm of uniqueHsmms) {
+    freeHsmmIfUnreferenced(hsmm);
+  }
+}
+
+function reserveInitSeq(slot?: ModelSlotKind): number {
+  if (slot === 'live') {
+    latestSlotInitSeq.live += 1;
+    return latestSlotInitSeq.live;
+  }
+  if (slot === 'studio') {
+    latestSlotInitSeq.studio += 1;
+    return latestSlotInitSeq.studio;
+  }
+  const next = Math.max(latestSlotInitSeq.live, latestSlotInitSeq.studio) + 1;
+  latestSlotInitSeq.live = next;
+  latestSlotInitSeq.studio = next;
+  return next;
+}
+
+function isInitSuperseded(seq: number, slot?: ModelSlotKind): boolean {
+  if (slot === 'live') return seq < latestSlotInitSeq.live;
+  if (slot === 'studio') return seq < latestSlotInitSeq.studio;
+  return seq < latestSlotInitSeq.live || seq < latestSlotInitSeq.studio;
+}
+
+async function stopLiveBeforeLiveSlotSwap(): Promise<void> {
+  const hadLiveState =
+    liveActive ||
+    streamProc !== null ||
+    liveDecoder !== null ||
+    liveNoiseGate !== null ||
+    liveSmoother !== null ||
+    twoStageVerifier !== null ||
+    liveVoicingTracker !== null;
+  liveActive = false;
+  liveRunGen += 1;
+  livePcmQueue.length = 0;
+  if (drainLivePromise) {
+    try {
+      await drainLivePromise;
+    } catch {
+      // Ignore drained runtime error during slot teardown
+    }
+  }
+  if (hadLiveState) {
+    resetLiveObjects();
+  }
+}
+
+async function loadSlotFromPin(
+  pin: ResolvedModeModelPin,
+  forceRefresh: boolean,
+  progressStart: number,
+  progressEnd: number
+): Promise<LoadedModelSlot> {
+  // Hard Live Mic guard BEFORE network fetch or session creation
+  assertVariantAllowedInMode(pin.variant, pin.lookahead, pin.offlineSymmetric, pin.mode);
+
+  const span = Math.max(1, progressEnd - progressStart);
+  const manifestEnd = progressStart + span * 0.25;
+  const onnxEnd = progressStart + span * 0.88;
 
   // 1. Fetch + WebCrypto SHA-256 verify `model-manifest.json`
   post({
@@ -362,25 +549,26 @@ async function handleInitModel(
     progress: {
       stage: 'manifest',
       loadedBytes: 0,
-      totalBytes: resolved.manifestFile.size_bytes,
-      percent: 12,
+      totalBytes: pin.manifestFile.size_bytes,
+      percent: Math.round(progressStart),
     },
   });
 
   const manifestAsset = await fetchVerifiedPinnedAsset({
-    cacheName: resolved.cacheName,
-    url: resolved.manifestFile.url,
-    expectedSha256: resolved.manifestFile.sha256,
-    expectedSizeBytes: resolved.manifestFile.size_bytes,
+    cacheName: pin.cacheName,
+    url: pin.manifestFile.url,
+    expectedSha256: pin.manifestFile.sha256,
+    expectedSizeBytes: pin.manifestFile.size_bytes,
     forceRefresh,
     onProgress: (loaded, total, source) => {
+      const frac = total > 0 ? loaded / total : 1;
       post({
         type: 'model_progress',
         progress: {
           stage: 'manifest',
           loadedBytes: loaded,
           totalBytes: total,
-          percent: Math.round(12 + 18 * (total > 0 ? loaded / total : 1)),
+          percent: Math.round(progressStart + (manifestEnd - progressStart) * frac),
           source,
         },
       });
@@ -390,21 +578,25 @@ async function handleInitModel(
   const manifestText = new TextDecoder('utf-8').decode(manifestAsset.buffer);
   const manifest = JSON.parse(manifestText) as ModelManifestJson;
 
+  // Backward-compatible v1.2 / strict v1.3 dsp_contract validation + Live Mic L_a guard
+  const validatedDsp = validateManifestDspContract(manifest, pin.variant, pin.mode);
+
   // 2. Fetch + WebCrypto SHA-256 verify pinned `.onnx` file
   const modelAsset = await fetchVerifiedPinnedAsset({
-    cacheName: resolved.cacheName,
-    url: resolved.modelFile.url,
-    expectedSha256: resolved.modelFile.sha256,
-    expectedSizeBytes: resolved.modelFile.size_bytes,
+    cacheName: pin.cacheName,
+    url: pin.modelFile.url,
+    expectedSha256: pin.modelFile.sha256,
+    expectedSizeBytes: pin.modelFile.size_bytes,
     forceRefresh,
     onProgress: (loaded, total, source) => {
+      const frac = total > 0 ? loaded / total : 1;
       post({
         type: 'model_progress',
         progress: {
           stage: 'onnx',
           loadedBytes: loaded,
           totalBytes: total,
-          percent: Math.round(30 + 55 * (total > 0 ? loaded / total : 1)),
+          percent: Math.round(manifestEnd + (onnxEnd - manifestEnd) * frac),
           source,
         },
       });
@@ -418,53 +610,223 @@ async function handleInitModel(
       stage: 'session',
       loadedBytes: modelAsset.sizeBytes,
       totalBytes: modelAsset.sizeBytes,
-      percent: 90,
+      percent: Math.round(progressEnd),
       source: modelAsset.source,
       sha256Verified: true,
     },
   });
 
-  if (session) {
-    await session.release();
-    session = null;
-  }
-
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.proxy = false;
   ort.env.wasm.wasmPaths = { wasm: resolvedOrtWasmUrl };
 
-  session = await ort.InferenceSession.create(new Uint8Array(modelAsset.buffer), {
+  const ortSession = await ort.InferenceSession.create(new Uint8Array(modelAsset.buffer), {
     executionProviders: ['wasm'],
     graphOptimizationLevel: 'all',
   });
 
-  activeManifest = manifest;
-  normMean = Float32Array.from(manifest.norm_stats.mean);
-  normStd = Float32Array.from(manifest.norm_stats.std);
-  studioPass1Cache = null;
-  rebuildHsmmFromManifest(manifest);
-
+  let slotNormMean: Float32Array;
+  let slotNormStd: Float32Array;
+  let slotHsmm: WasmFactoredHsmm;
+  try {
+    slotNormMean = Float32Array.from(manifest.norm_stats.mean);
+    slotNormStd = Float32Array.from(manifest.norm_stats.std);
+    slotHsmm = buildHsmmFromManifest(manifest);
+  } catch (err) {
+    try {
+      await ortSession.release();
+    } catch {
+      // Ignore release error during failed slot construction
+    }
+    throw err;
+  }
   const combinedSource: CacheSource =
     manifestAsset.source === 'cache' && modelAsset.source === 'cache' ? 'cache' : 'network';
 
-  post({
-    type: 'model_ready',
-    track: resolved.track.id,
-    precision: resolved.precision,
-    commitSha: resolved.track.commitSha,
-    repoId: resolved.track.repoId,
-    license: resolved.track.license,
-    btcFree: resolved.track.btcFree,
+  return {
+    variant: pin.variant,
+    generation: pin.effectiveGeneration,
+    track: pin.track,
+    precision: pin.precision,
+    commitSha: pin.commitSha,
+    repoId: pin.repoId,
+    license: pin.license,
+    btcFree: pin.btcFree,
+    lookahead: validatedDsp.lookahead,
+    targetFrameIndex: validatedDsp.targetFrameIndex,
+    offlineSymmetric: validatedDsp.offlineSymmetric,
     source: combinedSource,
-    sha256Verified: true,
     modelSha256: modelAsset.sha256,
     modelSizeBytes: modelAsset.sizeBytes,
-    ortConfig: {
-      numThreads: Number(ort.env.wasm.numThreads ?? 1),
-      proxy: Boolean(ort.env.wasm.proxy),
-      crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
-    },
-  });
+    fallbackReason: pin.fallbackReason,
+    session: ortSession,
+    manifest,
+    normMean: slotNormMean,
+    normStd: slotNormStd,
+    hsmmDecoder: slotHsmm,
+  };
+}
+
+async function handleInitModel(
+  track: TrackId,
+  precision: ModelPrecision,
+  forceRefresh = false,
+  generation: ModelGeneration = DEFAULT_MODEL_GENERATION,
+  slot?: ModelSlotKind
+): Promise<void> {
+  const mySeq = reserveInitSeq(slot);
+  const exec = async () => {
+    try {
+      if (isInitSuperseded(mySeq, slot)) return;
+      await ensureWasmReady();
+      if (isInitSuperseded(mySeq, slot)) return;
+
+      const oldSessions = new Set<ort.InferenceSession>();
+      const oldHsmms = new Set<WasmFactoredHsmm>();
+
+      if (slot) {
+        const pin = resolveModelPinForMode(slot, generation, track, precision);
+        if (slot === 'live') {
+          assertVariantAllowedInMode(pin.variant, pin.lookahead, pin.offlineSymmetric, 'live');
+        }
+        const nextSlot = await loadSlotFromPin(pin, forceRefresh, 12, 95);
+        if (isInitSuperseded(mySeq, slot)) {
+          await disposeLoadedSlots([nextSlot]);
+          return;
+        }
+        if (slot === 'live') {
+          await stopLiveBeforeLiveSlotSwap();
+          if (isInitSuperseded(mySeq, slot)) {
+            await disposeLoadedSlots([nextSlot]);
+            return;
+          }
+        }
+        const prevSlot = slots[slot];
+        if (prevSlot) {
+          oldSessions.add(prevSlot.session);
+          oldHsmms.add(prevSlot.hsmmDecoder);
+        }
+        slots[slot] = nextSlot;
+        if (slot === 'studio' || (slot === 'live' && slots.studio === null)) {
+          studioPass1Cache = null;
+        }
+        activeRequestedGeneration = generation;
+      } else {
+        const livePin = resolveModelPinForMode('live', generation, track, precision);
+        const studioPin = resolveModelPinForMode('studio', generation, track, precision);
+        assertVariantAllowedInMode(
+          livePin.variant,
+          livePin.lookahead,
+          livePin.offlineSymmetric,
+          'live'
+        );
+
+        const canShareSingleSession =
+          livePin.variant === studioPin.variant &&
+          livePin.commitSha === studioPin.commitSha &&
+          livePin.manifestFile.url === studioPin.manifestFile.url &&
+          livePin.modelFile.url === studioPin.modelFile.url;
+
+        let nextLive: LoadedModelSlot;
+        let nextStudio: LoadedModelSlot;
+
+        if (canShareSingleSession) {
+          const shared = await loadSlotFromPin(livePin, forceRefresh, 12, 95);
+          nextLive = shared;
+          nextStudio = shared;
+        } else {
+          nextLive = await loadSlotFromPin(livePin, forceRefresh, 12, 54);
+          if (isInitSuperseded(mySeq, undefined)) {
+            await disposeLoadedSlots([nextLive]);
+            return;
+          }
+          try {
+            nextStudio = await loadSlotFromPin(studioPin, forceRefresh, 54, 95);
+          } catch (err) {
+            await disposeLoadedSlots([nextLive]);
+            throw err;
+          }
+        }
+
+        if (isInitSuperseded(mySeq, undefined)) {
+          await disposeLoadedSlots([nextLive, nextStudio]);
+          return;
+        }
+
+        await stopLiveBeforeLiveSlotSwap();
+        if (isInitSuperseded(mySeq, undefined)) {
+          await disposeLoadedSlots([nextLive, nextStudio]);
+          return;
+        }
+
+        if (slots.live) {
+          oldSessions.add(slots.live.session);
+          oldHsmms.add(slots.live.hsmmDecoder);
+        }
+        if (slots.studio) {
+          oldSessions.add(slots.studio.session);
+          oldHsmms.add(slots.studio.hsmmDecoder);
+        }
+
+        slots.live = nextLive;
+        slots.studio = nextStudio;
+        studioPass1Cache = null;
+        activeRequestedGeneration = generation;
+      }
+
+      for (const oldSess of oldSessions) {
+        await releaseSessionIfUnreferenced(oldSess);
+      }
+      for (const oldHsmm of oldHsmms) {
+        freeHsmmIfUnreferenced(oldHsmm);
+      }
+
+      const liveSlot = slots.live;
+      const studioSlot = slots.studio ?? slots.live;
+      const primarySlot = liveSlot ?? studioSlot;
+      if (!primarySlot) {
+        throw new Error('Failed to initialize model slot');
+      }
+
+      const combinedSource: CacheSource =
+        liveSlot?.source === 'network' || studioSlot?.source === 'network' ? 'network' : 'cache';
+      const fallbackReason = liveSlot?.fallbackReason ?? studioSlot?.fallbackReason ?? null;
+
+      post({
+        type: 'model_ready',
+        track: primarySlot.track,
+        precision: primarySlot.precision,
+        generation: activeRequestedGeneration,
+        liveVariant: liveSlot?.variant,
+        studioVariant: studioSlot?.variant,
+        liveLookahead: liveSlot?.lookahead,
+        studioLookahead: studioSlot?.lookahead,
+        studioCommitSha: studioSlot?.commitSha,
+        fallbackReason,
+        commitSha: primarySlot.commitSha,
+        repoId: primarySlot.repoId,
+        license: primarySlot.license,
+        btcFree: primarySlot.btcFree,
+        source: combinedSource,
+        sha256Verified: true,
+        modelSha256: primarySlot.modelSha256,
+        modelSizeBytes: primarySlot.modelSizeBytes,
+        ortConfig: {
+          numThreads: Number(ort.env.wasm.numThreads ?? 1),
+          proxy: Boolean(ort.env.wasm.proxy),
+          crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
+        },
+      });
+    } catch (err) {
+      if (isInitSuperseded(mySeq, slot)) {
+        return;
+      }
+      throw err;
+    }
+  };
+  const run = initModelQueue.then(exec, exec);
+  initModelQueue = run.catch(() => undefined);
+  await run;
 }
 
 function safeFree(obj: { free: () => void } | null): void {
@@ -522,14 +884,31 @@ function resetLiveObjects(): void {
 }
 
 function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): void {
-  if (!session || !wasmInitialized) {
+  const liveSlot = slots.live;
+  if (!liveSlot || !wasmInitialized) {
     post({ type: 'error', code: 'MODEL_NOT_READY', message: 'Model is not loaded yet.' });
     return;
   }
+  try {
+    assertVariantAllowedInMode(
+      liveSlot.variant,
+      liveSlot.lookahead,
+      liveSlot.offlineSymmetric,
+      'live'
+    );
+  } catch (err) {
+    post({
+      type: 'error',
+      code: OFFLINE_MODEL_FORBIDDEN_IN_LIVE,
+      message: err instanceof Error ? err.message : OFFLINE_MODEL_FORBIDDEN_IN_LIVE,
+    });
+    return;
+  }
+  liveRunGen += 1;
   resetLiveObjects();
   liveResetGen = req.resetGen ?? liveResetGen;
   activeLiveSampleRate = req.inputSampleRate;
-  const dsp = getDspParams();
+  const dsp = getDspParamsForSlot(liveSlot);
   liveNoiseSettings = { ...req.noiseGate };
   liveStabilitySettings = { ...req.stability };
   liveAgcSettings = req.inputAgc
@@ -566,7 +945,7 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     capo: req.capo,
     profile: req.profile,
   };
-  liveDecoder = buildLiveDecoderForLag(req.viterbiLag);
+  liveDecoder = buildLiveDecoderForLag(req.viterbiLag, liveSlot);
   liveNoiseGate = new WasmLiveNoiseGate(
     liveNoiseSettings.preset,
     liveNoiseSettings.openDb,
@@ -658,7 +1037,7 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
   }
   if (liveActive && lagChanged) {
     if (liveDecoder) liveDecoder.free();
-    liveDecoder = buildLiveDecoderForLag(req.viterbiLag);
+    liveDecoder = buildLiveDecoderForLag(req.viterbiLag, slots.live);
     liveHoldRing = [];
   }
   if (liveActive && voicingChanged) {
@@ -809,30 +1188,41 @@ function computePositiveFlux(rawLogCqt: Float32Array | number[]): number {
 
 function handleLiveStop(): void {
   liveActive = false;
+  liveRunGen += 1;
   resetLiveObjects();
 }
 
 async function drainLiveQueue(): Promise<void> {
   if (drainingLiveQueue) return;
+  const liveSlot = slots.live;
+  if (!liveSlot) return;
   drainingLiveQueue = true;
 
-  try {
-    const dsp = getDspParams();
-    const inputName = session?.inputNames[0] ?? 'cqt_window';
-    const windowBuf = new Float32Array(dsp.windowLen * NUM_CQT_BINS);
-    const chordLp = new Float32Array(NUM_CHORD_STATES);
-    const bassLp = new Float32Array(NUM_BASS_CLASSES);
-    const probs133Buf = new Float32Array(NUM_CHORD_STATES);
-    const bassProbsBuf = new Float32Array(NUM_BASS_CLASSES);
+  const runGen = liveRunGen;
+  const liveSession = liveSlot.session;
+  borrowSession(liveSession);
 
-    while (
-      liveActive &&
-      livePcmQueue.length > 0 &&
-      session &&
-      streamProc &&
-      liveDecoder &&
-      liveVoicingTracker
-    ) {
+  const runDrain = async () => {
+    try {
+      const dsp = getDspParamsForSlot(liveSlot);
+      const liveNormMean = liveSlot.normMean;
+      const liveNormStd = liveSlot.normStd;
+      const inputName = liveSession.inputNames[0] ?? 'cqt_window';
+      const windowBuf = new Float32Array(dsp.windowLen * NUM_CQT_BINS);
+      const chordLp = new Float32Array(NUM_CHORD_STATES);
+      const bassLp = new Float32Array(NUM_BASS_CLASSES);
+      const probs133Buf = new Float32Array(NUM_CHORD_STATES);
+      const bassProbsBuf = new Float32Array(NUM_BASS_CLASSES);
+
+      while (
+        liveActive &&
+        runGen === liveRunGen &&
+        livePcmQueue.length > 0 &&
+        slots.live === liveSlot &&
+        streamProc &&
+        liveDecoder &&
+        liveVoicingTracker
+      ) {
       // Guardrail #2 (`RFC-0008`): Never drop raw PCM samples! Always run sequential DSP
       // (`streamProc.push`), `liveNoiseGate`, and `liveMetaRing` (`L_a + 1`) on every chunk.
       // Only when ONNX backlog reaches ~170 ms (`>= 16` chunks @ 48 kHz, e.g. Mobile CDP 4x),
@@ -934,7 +1324,15 @@ async function drainLiveQueue(): Promise<void> {
       const qDepth = livePcmQueue.length;
 
       for (let hIdx = startInferIdx; hIdx < pendingHops.length; hIdx++) {
-        if (!liveActive || !session || !liveDecoder || !liveVoicingTracker) break;
+        if (
+          !liveActive ||
+          runGen !== liveRunGen ||
+          slots.live !== liveSlot ||
+          !liveDecoder ||
+          !liveVoicingTracker
+        ) {
+          break;
+        }
         const { alignedFr, alignedGate, alignedSide, latestFr, dspPerFrame } = pendingHops[hIdx];
 
         liveRingBuffer.shift();
@@ -945,14 +1343,14 @@ async function drainLiveQueue(): Promise<void> {
           const row = liveRingBuffer[w];
           const base = w * NUM_CQT_BINS;
           for (let b = 0; b < NUM_CQT_BINS; b++) {
-            const sd = normStd[b] > 1e-8 ? normStd[b] : 1.0;
-            windowBuf[base + b] = (row[b] - normMean[b]) / sd;
+            const sd = liveNormStd[b] > 1e-8 ? liveNormStd[b] : 1.0;
+            windowBuf[base + b] = (row[b] - liveNormMean[b]) / sd;
           }
         }
 
         const tInf0 = performance.now();
         const tensor = new ort.Tensor('float32', windowBuf, [1, dsp.windowLen, NUM_CQT_BINS]);
-        const outputs = await session.run({ [inputName]: tensor });
+        const outputs = await liveSession.run({ [inputName]: tensor });
         const rootData = outputs.root_logits.data as Float32Array;
         const qualData = outputs.quality_logits.data as Float32Array;
         const bassData = outputs.bass_logits.data as Float32Array;
@@ -967,6 +1365,16 @@ async function drainLiveQueue(): Promise<void> {
         outputs.quality_logits.dispose();
         outputs.bass_logits.dispose();
         outputs.boundary_prob.dispose();
+
+        if (
+          !liveActive ||
+          runGen !== liveRunGen ||
+          slots.live !== liveSlot ||
+          !liveDecoder ||
+          !liveVoicingTracker
+        ) {
+          break;
+        }
 
         const positiveFlux = computePositiveFlux(alignedFr.raw_log_cqt);
 
@@ -1324,16 +1732,24 @@ async function drainLiveQueue(): Promise<void> {
 
         post({ type: 'live_update', update });
       }
+      }
+    } catch (err) {
+      if (liveActive && runGen === liveRunGen && slots.live === liveSlot) {
+        post({
+          type: 'error',
+          code: 'LIVE_RUNTIME_ERROR',
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } finally {
+      await unborrowSession(liveSession);
+      drainingLiveQueue = false;
+      drainLivePromise = null;
     }
-  } catch (err) {
-    post({
-      type: 'error',
-      code: 'LIVE_RUNTIME_ERROR',
-      message: err instanceof Error ? err.message : String(err),
-    });
-  } finally {
-    drainingLiveQueue = false;
-  }
+  };
+
+  drainLivePromise = runDrain();
+  await drainLivePromise;
 }
 
 function solveStudioVoicings(
@@ -1414,7 +1830,8 @@ function solveStudioVoicings(
 async function handleStudioAnalyze(
   req: Extract<WorkerRequest, { type: 'studio_analyze' }>
 ): Promise<void> {
-  if (!session || !wasmInitialized || !hsmmDecoder || !voicingSolver) {
+  const studioSlot = slots.studio ?? slots.live;
+  if (!studioSlot || !wasmInitialized || !studioSlot.hsmmDecoder || !voicingSolver) {
     post({
       type: 'error',
       requestId: req.requestId,
@@ -1425,10 +1842,18 @@ async function handleStudioAnalyze(
   }
 
   const tStart = performance.now();
-  const dsp = getDspParams();
+  const dsp = getDspParamsForSlot(studioSlot);
+  const studioSession = studioSlot.session;
+  const studioHsmm = studioSlot.hsmmDecoder;
+  const studioNormMean = studioSlot.normMean;
+  const studioNormStd = studioSlot.normStd;
+  const studioLookahead = studioSlot.lookahead;
   studioPass1Cache = null;
 
-  // Stage 06N: Clamped active-frame loudness normalization for offline File Studio only
+  borrowSession(studioSession);
+  borrowHsmm(studioHsmm);
+  try {
+    // Stage 06N: Clamped active-frame loudness normalization for offline File Studio only
   // (pass-through deadband [-26, -14] dBFS; Live Mic untouched).
   const { pcm: studioSamples } = normalizeStudioAudioPcm(req.samples, req.sampleRate);
 
@@ -1492,7 +1917,7 @@ async function handleStudioAnalyze(
   const bassLpFlat = new Float32Array(numFrames * NUM_BASS_CLASSES);
   const boundaryProbs = new Float32Array(numFrames);
   const batchSize = 32;
-  const inputName = session.inputNames[0] ?? 'cqt_window';
+  const inputName = studioSession.inputNames[0] ?? 'cqt_window';
 
   for (let s0 = 0; s0 < numFrames; s0 += batchSize) {
     const bLen = Math.min(batchSize, numFrames - s0);
@@ -1501,17 +1926,17 @@ async function handleStudioAnalyze(
       buildNormalizedCausalWindow(
         rawFrames,
         s0 + i,
-        normMean,
-        normStd,
+        studioNormMean,
+        studioNormStd,
         dsp.windowLen,
-        dsp.lookahead,
+        studioLookahead,
         batchData,
         i * dsp.windowLen * NUM_CQT_BINS
       );
     }
 
     const inputTensor = new ort.Tensor('float32', batchData, [bLen, dsp.windowLen, NUM_CQT_BINS]);
-    const outputs = await session.run({ [inputName]: inputTensor });
+    const outputs = await studioSession.run({ [inputName]: inputTensor });
     const rData = outputs.root_logits.data as Float32Array;
     const qData = outputs.quality_logits.data as Float32Array;
     const bData = outputs.bass_logits.data as Float32Array;
@@ -1569,31 +1994,39 @@ async function handleStudioAnalyze(
     capo: req.capo,
     vocabMode,
   };
-  studioPass1Cache = cache;
+    const studioSlotStillActive =
+      slots.studio === studioSlot || (slots.studio === null && slots.live === studioSlot);
+    if (studioSlotStillActive) {
+      studioPass1Cache = cache;
+    }
 
-  // Stage 3 & 4: Stage 06O Boundary-Coupled Song HSMM + Interior Rescore + Ergonomic DP Voicing
-  const result = buildStudioAnalysisResult({
-    cache,
-    vocabMode,
-    tuning: req.tuning,
-    profile: req.profile,
-    capo: req.capo,
-    decodeSong: (lp, bp, bnd, cqt, hs, vm) =>
-      decode_studio_song_wasm(lp, bp, bnd, cqt, hs, vm) as RawStudioDecodeResult,
-    solveVoicings: solveStudioVoicings,
-    includePass1Timings: true,
-    wallStartMs: tStart,
-    onStage: (stage) => {
-      post({
-        type: 'studio_progress',
-        requestId: req.requestId,
-        stage,
-        percent: stage === 'hsmm' ? 85 : 93,
-      });
-    },
-  });
+    // Stage 3 & 4: Stage 06O Boundary-Coupled Song HSMM + Interior Rescore + Ergonomic DP Voicing
+    const result = buildStudioAnalysisResult({
+      cache,
+      vocabMode,
+      tuning: req.tuning,
+      profile: req.profile,
+      capo: req.capo,
+      decodeSong: (lp, bp, bnd, cqt, hs, vm) =>
+        decode_studio_song_wasm(lp, bp, bnd, cqt, hs, vm) as RawStudioDecodeResult,
+      solveVoicings: solveStudioVoicings,
+      includePass1Timings: true,
+      wallStartMs: tStart,
+      onStage: (stage) => {
+        post({
+          type: 'studio_progress',
+          requestId: req.requestId,
+          stage,
+          percent: stage === 'hsmm' ? 85 : 93,
+        });
+      },
+    });
 
-  post({ type: 'studio_result', requestId: req.requestId, result });
+    post({ type: 'studio_result', requestId: req.requestId, result });
+  } finally {
+    unborrowHsmm(studioHsmm);
+    await unborrowSession(studioSession);
+  }
 }
 
 function summarizeSymbolSequence(symbols: string[]): Diagnostic4WayPathSummary {
@@ -1627,7 +2060,8 @@ function summarizeSymbolSequence(symbols: string[]): Diagnostic4WayPathSummary {
 async function handleLiveDiagnosePcm(
   req: Extract<WorkerRequest, { type: 'live_diagnose_pcm' }>
 ): Promise<void> {
-  if (!session || !wasmInitialized || !hsmmDecoder) {
+  const liveSlot = slots.live;
+  if (!liveSlot || !wasmInitialized || !liveSlot.hsmmDecoder) {
     post({
       type: 'error',
       requestId: req.requestId,
@@ -1636,12 +2070,34 @@ async function handleLiveDiagnosePcm(
     });
     return;
   }
+  try {
+    assertVariantAllowedInMode(
+      liveSlot.variant,
+      liveSlot.lookahead,
+      liveSlot.offlineSymmetric,
+      'live'
+    );
+  } catch (err) {
+    post({
+      type: 'error',
+      requestId: req.requestId,
+      code: OFFLINE_MODEL_FORBIDDEN_IN_LIVE,
+      message: err instanceof Error ? err.message : OFFLINE_MODEL_FORBIDDEN_IN_LIVE,
+    });
+    return;
+  }
 
-  const ortSession = session;
-  const dsp = getDspParams();
+  const ortSession = liveSlot.session;
+  const liveNormMean = liveSlot.normMean;
+  const liveNormStd = liveSlot.normStd;
+  const liveHsmm = liveSlot.hsmmDecoder;
+  const dsp = getDspParamsForSlot(liveSlot);
   const inputName = ortSession.inputNames[0] ?? 'cqt_window';
 
-  const diagNoise = { ...liveNoiseSettings };
+  borrowSession(ortSession);
+  borrowHsmm(liveHsmm);
+  try {
+    const diagNoise = { ...liveNoiseSettings };
   const diagStability = { ...liveStabilitySettings };
   const diagAgc = { ...liveAgcSettings };
   const diagLag = liveConfig.viterbiLag;
@@ -1733,8 +2189,8 @@ async function handleLiveDiagnosePcm(
         const row = ring[w];
         const base = winOff + w * NUM_CQT_BINS;
         for (let b = 0; b < NUM_CQT_BINS; b++) {
-          const sd = normStd[b] > 1e-8 ? normStd[b] : 1.0;
-          windows[base + b] = (row[b] - normMean[b]) / sd;
+          const sd = liveNormStd[b] > 1e-8 ? liveNormStd[b] : 1.0;
+          windows[base + b] = (row[b] - liveNormMean[b]) / sd;
         }
       }
     }
@@ -1775,8 +2231,8 @@ async function handleLiveDiagnosePcm(
         buildNormalizedCausalWindow(
           tuned,
           s0 + i,
-          normMean,
-          normStd,
+          liveNormMean,
+          liveNormStd,
           dsp.windowLen,
           dsp.lookahead,
           batchData,
@@ -1825,7 +2281,7 @@ async function handleLiveDiagnosePcm(
   // Path 1: File Studio FactoredHsmm (unboosted)
   const hsmmRes =
     unboostedFrames.length > 0
-      ? (hsmmDecoder.decode(
+      ? (liveHsmm.decode(
           unboostedInf.studioChordLpFlat,
           unboostedFrames.length,
           unboostedInf.studioBassLpFlat
@@ -1834,7 +2290,7 @@ async function handleLiveDiagnosePcm(
   const studioSymbols = hsmmRes.frame_states.map((st) => stateBassToSymbol(st, null));
 
   // Path 2: Live Raw (unboosted, 06C OFF, 06D OFF)
-  const decRaw = buildLiveDecoderForLag(2);
+  const decRaw = buildLiveDecoderForLag(2, liveSlot);
   const rawSymbols: string[] = [];
   try {
     for (let t = 0; t < unboostedFrames.length; t++) {
@@ -1848,7 +2304,7 @@ async function handleLiveDiagnosePcm(
   }
 
   // Path 3: Live + Soft Pre-AGC (06C OFF, 06D OFF)
-  const decAgc = buildLiveDecoderForLag(2);
+  const decAgc = buildLiveDecoderForLag(2, liveSlot);
   const agcSymbols: string[] = [];
   try {
     for (let t = 0; t < agcFrames.length; t++) {
@@ -1876,7 +2332,7 @@ async function handleLiveDiagnosePcm(
     diagNoise.harmonicGateEnabled,
     diagNoise.gateEnabled
   );
-  const dec06f = buildLiveDecoderForLag(diagLag);
+  const dec06f = buildLiveDecoderForLag(diagLag, liveSlot);
   const smooth06f = new WasmLiveSmoother(diagStability.preset, diagStability.enabled);
   smooth06f.set_min_confidence(diagNoise.minChordConfidence);
   smooth06f.set_vocab_mode(diagVocab);
@@ -1946,7 +2402,7 @@ async function handleLiveDiagnosePcm(
       let cqtZMax = -Infinity;
       for (let b = 0; b < NUM_CQT_BINS; b++) {
         const v = aligned.fr.tuned_log_cqt[b] ?? 0;
-        const z = (v - normMean[b]) / (normStd[b] > 1e-8 ? normStd[b] : 1.0);
+        const z = (v - liveNormMean[b]) / (liveNormStd[b] > 1e-8 ? liveNormStd[b] : 1.0);
         cqtRawSum += v;
         cqtZSum += z;
         if (z > cqtZMax) cqtZMax = z;
@@ -2045,18 +2501,22 @@ async function handleLiveDiagnosePcm(
     smooth06f.free();
   }
 
-  const report: LiveDiagnostic4WayReport = {
-    sampleRateHz: req.sampleRate,
-    durationSec: Number((req.samples.length / Math.max(1, req.sampleRate)).toFixed(3)),
-    numHops: agcFrames.length,
-    studioHsmm: summarizeSymbolSequence(studioSymbols),
-    liveRaw: summarizeSymbolSequence(rawSymbols),
-    liveSoftAgc: summarizeSymbolSequence(agcSymbols),
-    liveFull06f: summarizeSymbolSequence(fullSymbols),
-    hopTraces,
-  };
+    const report: LiveDiagnostic4WayReport = {
+      sampleRateHz: req.sampleRate,
+      durationSec: Number((req.samples.length / Math.max(1, req.sampleRate)).toFixed(3)),
+      numHops: agcFrames.length,
+      studioHsmm: summarizeSymbolSequence(studioSymbols),
+      liveRaw: summarizeSymbolSequence(rawSymbols),
+      liveSoftAgc: summarizeSymbolSequence(agcSymbols),
+      liveFull06f: summarizeSymbolSequence(fullSymbols),
+      hopTraces,
+    };
 
-  post({ type: 'live_diagnostic_report', requestId: req.requestId, report });
+    post({ type: 'live_diagnostic_report', requestId: req.requestId, report });
+  } finally {
+    unborrowHsmm(liveHsmm);
+    await unborrowSession(ortSession);
+  }
 }
 function handleStudioRedecode(
   req: Extract<WorkerRequest, { type: 'studio_redecode' | 'studio-redecode' }>
@@ -2143,7 +2603,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   try {
     switch (req.type) {
       case 'init_model':
-        await handleInitModel(req.track, req.precision, req.forceRefresh);
+        await handleInitModel(req.track, req.precision, req.forceRefresh, req.generation, req.slot);
         break;
       case 'live_start':
         handleLiveStart(req);
@@ -2205,10 +2665,15 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
     }
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const code = message.includes(OFFLINE_MODEL_FORBIDDEN_IN_LIVE)
+      ? OFFLINE_MODEL_FORBIDDEN_IN_LIVE
+      : undefined;
     post({
       type: 'error',
       requestId: 'requestId' in req ? req.requestId : undefined,
-      message: err instanceof Error ? err.message : String(err),
+      code,
+      message,
     });
   }
 };

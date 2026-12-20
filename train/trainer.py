@@ -114,7 +114,7 @@ class TrainConfig:
     use_aux_chroma: bool = False
     use_pilar2_loss: bool = False
     logit_adjust_tau: float = 0.0
-    sus_strict_weight: float = 0.15
+    sus_strict_weight: float = 1.0
     mask_guitarset_aug_quality: bool = False
     extra_train_shard_dirs: tuple[str, ...] = ()
     pilar2_loss_weight: float = 0.65
@@ -1219,6 +1219,7 @@ def train_single_run(
             "use_aux_chroma": bool(cfg.use_aux_chroma),
             "use_pilar2_loss": bool(cfg.use_pilar2_loss),
             "logit_adjust_tau": float(cfg.logit_adjust_tau),
+            "sus_strict_weight": float(cfg.sus_strict_weight),
             "mask_guitarset_aug_quality": bool(cfg.mask_guitarset_aug_quality),
             "guitarset_aug_masked_frames": int(train_ds.guitarset_aug_masked_frames),
             "extra_train_shard_dirs": list(cfg.extra_train_shard_dirs),

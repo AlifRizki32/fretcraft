@@ -6,10 +6,11 @@ import { ModelManagerBar } from './components/ModelManagerBar';
 import { Navbar } from './components/Navbar';
 import { I18nProvider } from './i18n/I18nContext';
 import {
+  DEFAULT_MODEL_GENERATION,
   DEFAULT_MODEL_PRECISION,
   DEFAULT_PRODUCTION_TRACK,
   DSP_CONTRACT,
-  getPinnedModelSpec,
+  resolveModelPinForMode,
 } from './lib/cdnPins';
 import { clearFretCraftCaches } from './lib/modelCache';
 import {
@@ -27,6 +28,7 @@ import type {
   LiveStabilitySettings,
   LiveVocabModeId,
   LoadedModelStatus,
+  ModelGeneration,
   ModelPrecision,
   OptimizationProfileId,
   RoomCalibrationSummary,
@@ -45,25 +47,37 @@ function resolveModeFromPath(pathname: string): AppMode {
   return 'live';
 }
 
-function buildInitialModelStatus(track: TrackId, precision: ModelPrecision): LoadedModelStatus {
-  const pin = getPinnedModelSpec(track, precision);
+function buildInitialModelStatus(
+  track: TrackId,
+  precision: ModelPrecision,
+  generation: ModelGeneration = DEFAULT_MODEL_GENERATION
+): LoadedModelStatus {
+  const livePin = resolveModelPinForMode('live', generation, track, precision);
+  const studioPin = resolveModelPinForMode('studio', generation, track, precision);
   return {
     ready: false,
     loading: true,
-    track,
+    track: livePin.track,
     precision,
-    commitSha: pin.track.commitSha,
-    repoId: pin.track.repoId,
-    license: pin.track.license,
-    btcFree: pin.track.btcFree,
+    generation,
+    liveVariant: livePin.variant,
+    studioVariant: studioPin.variant,
+    liveLookahead: livePin.lookahead,
+    studioLookahead: studioPin.lookahead,
+    studioCommitSha: studioPin.commitSha,
+    fallbackReason: livePin.fallbackReason ?? studioPin.fallbackReason,
+    commitSha: livePin.commitSha,
+    repoId: livePin.repoId,
+    license: livePin.license,
+    btcFree: livePin.btcFree,
     source: null,
     sha256Verified: false,
-    modelSha256: pin.modelFile.sha256,
-    modelSizeBytes: pin.modelFile.size_bytes,
+    modelSha256: livePin.modelFile.sha256,
+    modelSizeBytes: livePin.modelFile.size_bytes,
     progress: {
       stage: 'wasm',
       loadedBytes: 0,
-      totalBytes: pin.modelFile.size_bytes,
+      totalBytes: livePin.modelFile.size_bytes,
       percent: 0,
     },
     error: null,
@@ -115,9 +129,14 @@ const FretCraftShell: React.FC = () => {
   }, []);
 
   const loadModel = useCallback(
-    (track: TrackId, precision: ModelPrecision, forceRefresh = false) => {
-      setModelStatus(buildInitialModelStatus(track, precision));
-      postToWorker({ type: 'init_model', track, precision, forceRefresh });
+    (
+      track: TrackId,
+      precision: ModelPrecision,
+      forceRefresh = false,
+      generation: ModelGeneration = DEFAULT_MODEL_GENERATION
+    ) => {
+      setModelStatus(buildInitialModelStatus(track, precision, generation));
+      postToWorker({ type: 'init_model', track, precision, forceRefresh, generation });
     },
     [postToWorker]
   );
@@ -162,6 +181,13 @@ const FretCraftShell: React.FC = () => {
             loading: false,
             track: msg.track,
             precision: msg.precision,
+            generation: msg.generation ?? DEFAULT_MODEL_GENERATION,
+            liveVariant: msg.liveVariant,
+            studioVariant: msg.studioVariant,
+            liveLookahead: msg.liveLookahead,
+            studioLookahead: msg.studioLookahead,
+            studioCommitSha: msg.studioCommitSha ?? msg.commitSha,
+            fallbackReason: msg.fallbackReason ?? null,
             commitSha: msg.commitSha,
             repoId: msg.repoId,
             license: msg.license,
@@ -286,6 +312,7 @@ const FretCraftShell: React.FC = () => {
       type: 'init_model',
       track: DEFAULT_PRODUCTION_TRACK,
       precision: DEFAULT_MODEL_PRECISION,
+      generation: DEFAULT_MODEL_GENERATION,
     } satisfies WorkerRequest);
 
     return () => {
@@ -477,10 +504,12 @@ const FretCraftShell: React.FC = () => {
     [postToWorker]
   );
 
+  const activeGeneration = modelStatus.generation ?? DEFAULT_MODEL_GENERATION;
+
   const handleClearCache = useCallback(async () => {
     await clearFretCraftCaches();
-    loadModel(modelStatus.track, modelStatus.precision, true);
-  }, [loadModel, modelStatus.precision, modelStatus.track]);
+    loadModel(modelStatus.track, modelStatus.precision, true, activeGeneration);
+  }, [activeGeneration, loadModel, modelStatus.precision, modelStatus.track]);
 
   const showModelDrawer =
     mode !== 'credits' && (aiDrawerOpen || modelStatus.loading || Boolean(modelStatus.error));
@@ -498,9 +527,14 @@ const FretCraftShell: React.FC = () => {
       {showModelDrawer && (
         <ModelManagerBar
           status={modelStatus}
-          onSelectTrack={(tr) => loadModel(tr, modelStatus.precision)}
-          onSelectPrecision={(pr) => loadModel(modelStatus.track, pr)}
-          onRetry={() => loadModel(modelStatus.track, modelStatus.precision, true)}
+          onSelectGeneration={(gen) =>
+            loadModel(gen === 'v1.3-dual' ? 'B' : modelStatus.track, modelStatus.precision, false, gen)
+          }
+          onSelectTrack={(tr) =>
+            loadModel(tr, modelStatus.precision, false, tr === 'A' ? 'v1.2' : activeGeneration)
+          }
+          onSelectPrecision={(pr) => loadModel(modelStatus.track, pr, false, activeGeneration)}
+          onRetry={() => loadModel(modelStatus.track, modelStatus.precision, true, activeGeneration)}
           onClearCache={() => void handleClearCache()}
           onClose={() => setAiDrawerOpen(false)}
         />

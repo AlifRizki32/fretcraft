@@ -55,7 +55,7 @@ class Pilar2AcousticProLoss(nn.Module):
         self,
         quality_priors: Sequence[float] | np.ndarray | torch.Tensor | None = None,
         logit_adjust_tau: float = 0.0,
-        sus_strict_weight: float = 0.15,
+        sus_strict_weight: float = 1.0,
         bass_weight: float = 0.7,
         boundary_weight: float = 0.35,
         aux_chroma_weight: float = 0.25,
@@ -75,12 +75,17 @@ class Pilar2AcousticProLoss(nn.Module):
             pri = torch.as_tensor(quality_priors, dtype=torch.float32).flatten()
             if pri.numel() != 12:
                 raise ValueError(f"Expected 12 quality priors, got shape {tuple(pri.shape)}")
-            pri = pri.clamp(min=0.0)
-            pri = pri / pri.sum().clamp(min=1e-12)
-            fl = min(max(self.prior_floor, 0.0), 1.0 / 12.0)
+            pri = torch.where(torch.isfinite(pri), pri, torch.zeros_like(pri)).clamp(min=0.0)
+            pri_sum = pri.sum()
+            if not bool(torch.isfinite(pri_sum)) or float(pri_sum.item()) <= 1e-12:
+                pri = torch.full((12,), 1.0 / 12.0, dtype=torch.float32)
+            else:
+                pri = pri / pri_sum
+            fl_raw = self.prior_floor if np.isfinite(self.prior_floor) else 0.0
+            fl = min(max(fl_raw, 1e-12), 1.0 / 12.0)
             pri = (1.0 - 12.0 * fl) * pri + fl
             pri = pri / pri.sum()
-            self.register_buffer("log_pi_q", torch.log(pri))
+            self.register_buffer("log_pi_q", torch.log(pri.clamp(min=1e-12)))
         else:
             self.register_buffer("log_pi_q", None)
 
@@ -176,12 +181,15 @@ class Pilar2AcousticProLoss(nn.Module):
             torch.where(std_root_mask, ce_root_vec, torch.zeros_like(ce_root_vec))
             + torch.where(std_qual_mask, ce_qual_vec, torch.zeros_like(ce_qual_vec))
         )
-        # Optional tie-breaker on Sus2/Sus4 so symmetry does not collapse 100% of sus2 -> sus4 (Aug stays pure PCS)
+        # Sus2/Sus4 strict factored CE (default 1.0) or convex PCS blend; Aug ALWAYS remains 100% pure 3-fold PCS
         sus_mask = sus2_mask | sus4_mask
-        if self.sus_strict_weight > 0.0 and bool(sus_mask.any()):
+        if bool(sus_mask.any()) and self.sus_strict_weight > 0.0:
             sus_strict_vec = ce_root_vec + ce_qual_vec
-            sus_blend_vec = (1.0 - self.sus_strict_weight) * pcs_vec + self.sus_strict_weight * sus_strict_vec
-            pcs_chord_vec = torch.where(sus_mask, sus_blend_vec, pcs_vec)
+            if self.sus_strict_weight >= 1.0:
+                pcs_chord_vec = torch.where(sus_mask, sus_strict_vec, pcs_vec)
+            else:
+                sus_blend_vec = (1.0 - self.sus_strict_weight) * pcs_vec + self.sus_strict_weight * sus_strict_vec
+                pcs_chord_vec = torch.where(sus_mask, sus_blend_vec, pcs_vec)
         else:
             pcs_chord_vec = pcs_vec
         per_sample_chord = torch.where(pcs_mask, pcs_chord_vec, std_chord_vec)

@@ -18,8 +18,10 @@ import hashlib
 import importlib
 import importlib.util
 import json
+import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -48,6 +50,9 @@ PILAR2_MODES: tuple[str, ...] = (
 )
 HF_PUBLIC_ONNX_REPO = "Jamaludinnnnm/fretcraft-onnx"
 ALLOWED_V13_SUBFOLDERS: tuple[str, ...] = ("v1.3/acousticpro", "v1.3/studiosym")
+DEFAULT_PILAR2_RUN_REV: str = "v2"
+MAX_CLOUDFLARE_ARTIFACT_BYTES: int = 25 * 1024 * 1024
+_PILAR2_RUN_REV_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 # Verbatim Stage 04B-3 Track B v1.2 (`hybrid_asym_vqt`, L_a=2) 6-fold P1 `comp` HSMM baseline
 BASELINE_04B3_P1_COMP_PER_FOLD: dict[str, dict[str, float]] = {
@@ -60,6 +65,7 @@ BASELINE_04B3_P1_COMP_PER_FOLD: dict[str, dict[str, float]] = {
 }
 
 PILAR2_GATE_THRESHOLDS: dict[str, float] = {
+    # Locked RFC-0014 §6 thresholds (100% preserved verbatim)
     "g1_p1_comp_majmin_min": 0.7898,
     "g1_p1_comp_sevenths_min": 0.7286,
     "g2_p2_comp_majmin_min": 0.7675,
@@ -71,6 +77,15 @@ PILAR2_GATE_THRESHOLDS: dict[str, float] = {
     "g6_min_top1_agreement": 0.989,
     "g6_max_delta_majmin_pp": 0.10,
     "g6_max_cpu_rtf_p50": 1.0,
+    # Additive v1.3 thresholds (apples-to-apples G3, 07B G4 multistem, N diagnostic, 25 MiB cap)
+    "g3_p1_mean_p3_majmin_min": 0.6160,
+    "g3_p2_lpo_p3_majmin_min": 0.6322,
+    "g4_n_cleanroom_fp_max": 0.10,
+    "g4_studiosym_macro_majmin_min": 0.90,
+    "g4_studiosym_macro_exact_min": 0.85,
+    "g4_studiosym_min_song_majmin_min": 0.85,
+    "g4_studiosym_max_spurious_per_min": 10.0,
+    "g6_max_artifact_bytes": MAX_CLOUDFLARE_ARTIFACT_BYTES,
 }
 CORE_WILCOXON_METRICS: tuple[str, ...] = ("root", "majmin", "mirex", "triads", "sevenths")
 NO_CHORD_STATE = 132
@@ -89,6 +104,128 @@ def _env_int(name: str, default: int) -> int:
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = os.environ.get(name, "").strip().lower()
     return bool(default) if not raw else raw in ("1", "true", "yes", "on")
+
+
+def _finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _normalize_pilar2_run_rev(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid Pilar 2 run revision type: {raw!r} (expected str)")
+    norm = raw.strip().lower()
+    if not _PILAR2_RUN_REV_RE.fullmatch(norm):
+        raise ValueError(
+            f"Invalid Pilar 2 run revision {raw!r}; must match {_PILAR2_RUN_REV_RE.pattern!r} "
+            "(lowercase alphanumeric/underscore/hyphen slug, no slashes, spaces, or '..')."
+        )
+    return norm
+
+
+def resolve_pilar2_run_rev() -> str:
+    """Resolves and validates the active Pilar 2 HF checkpoint run revision (`v2` default; `v1` for archived runs)."""
+    raw = os.environ.get("FRETCRAFT_PILAR2_RUN_REV", "")
+    if not raw.strip():
+        return _normalize_pilar2_run_rev(DEFAULT_PILAR2_RUN_REV)
+    return _normalize_pilar2_run_rev(raw)
+
+
+def resolve_pilar2_hf_base(variant: str, rev: str | None = None) -> str:
+    """Returns revision-isolated HF Private checkpoint prefix base for `acousticpro` or `studiosym`."""
+    if not isinstance(variant, str):
+        raise ValueError(f"Unsupported Pilar 2 variant: {variant!r} (expected 'acousticpro' or 'studiosym')")
+    v = variant.strip().lower()
+    if v not in ("acousticpro", "studiosym"):
+        raise ValueError(f"Unsupported Pilar 2 variant: {variant!r} (expected 'acousticpro' or 'studiosym')")
+    r = resolve_pilar2_run_rev() if rev is None else _normalize_pilar2_run_rev(rev)
+    if r == "v1":
+        return f"phase07_pilar2_v13/{v}"
+    return f"phase07_pilar2_v13/{v}_{r}"
+
+
+def evaluate_g3_p3_zeroshot(
+    p1_mean_p3_majmin: float | None,
+    p2_lpo_p3_majmin: float | None,
+) -> tuple[bool, dict[str, Any]]:
+    """Apples-to-apples Gate G3 evaluator matching P1 mean -> v1.2 P1 (0.6160) and P2 LPO -> v1.2 P2 (0.6322)."""
+    p1_thr = float(PILAR2_GATE_THRESHOLDS["g3_p1_mean_p3_majmin_min"])
+    p2_thr = float(PILAR2_GATE_THRESHOLDS["g3_p2_lpo_p3_majmin_min"])
+
+    p1_val: float | None = None
+    p1_ok: bool | None = None
+    if p1_mean_p3_majmin is not None:
+        v1 = _finite_float(p1_mean_p3_majmin)
+        if v1 is None:
+            p1_val = None
+            p1_ok = False
+        else:
+            p1_val = round(v1, 6)
+            p1_ok = bool(v1 >= p1_thr)
+
+    p2_val: float | None = None
+    p2_ok: bool | None = None
+    if p2_lpo_p3_majmin is not None:
+        v2 = _finite_float(p2_lpo_p3_majmin)
+        if v2 is None:
+            p2_val = None
+            p2_ok = False
+        else:
+            p2_val = round(v2, 6)
+            p2_ok = bool(v2 >= p2_thr)
+
+    checked = [ok for ok in (p1_ok, p2_ok) if ok is not None]
+    passed = bool(checked) and all(checked)
+    details: dict[str, Any] = {
+        "p1_mean_p3_majmin": p1_val,
+        "p1_mean_threshold": p1_thr,
+        "p1_mean_passed": p1_ok,
+        "p2_lpo_p3_majmin": p2_val,
+        "p2_lpo_threshold": p2_thr,
+        "p2_lpo_passed": p2_ok,
+    }
+    return passed, details
+
+
+def evaluate_pilar2_g1_g5_gates(
+    p1_comp_mean: dict[str, Any],
+    p2_comp: dict[str, Any],
+    p1_mean_p3_majmin: float | None,
+    p2_lpo_p3_majmin: float | None,
+    g4_passed_flag: bool | None,
+    wilcoxon_res: dict[str, Any],
+) -> dict[str, Any]:
+    """Pure evaluator for RFC-0014 G1-G5 gates preserving exact legacy keys + additive `g3_details`."""
+    p1_c = p1_comp_mean or {}
+    p2_c = p2_comp or {}
+    w_res = wilcoxon_res or {}
+    p1_mm = _finite_float(p1_c.get("majmin"))
+    p1_sev = _finite_float(p1_c.get("sevenths"))
+    p2_mm = _finite_float(p2_c.get("majmin"))
+    g1_ok = (
+        p1_mm is not None
+        and p1_mm >= PILAR2_GATE_THRESHOLDS["g1_p1_comp_majmin_min"]
+        and p1_sev is not None
+        and p1_sev >= PILAR2_GATE_THRESHOLDS["g1_p1_comp_sevenths_min"]
+    )
+    g2_ok = p2_mm is not None and p2_mm >= PILAR2_GATE_THRESHOLDS["g2_p2_comp_majmin_min"]
+    g3_ok, g3_details = evaluate_g3_p3_zeroshot(p1_mean_p3_majmin, p2_lpo_p3_majmin)
+    g4_norm: bool | None = None if g4_passed_flag is None else bool(g4_passed_flag)
+    g5_ok = bool(w_res.get("g5_no_significant_degradation", False))
+    return {
+        "G1_p1_comp_passed": bool(g1_ok),
+        "G2_p2_comp_passed": bool(g2_ok),
+        "G3_p3_zeroshot_passed": bool(g3_ok),
+        "g3_details": g3_details,
+        "G4_heldout_passed": g4_norm,
+        "G5_wilcoxon_no_degradation": bool(g5_ok),
+        "all_evaluated_passed": bool(g1_ok and g2_ok and g3_ok and g5_ok and (g4_norm is None or bool(g4_norm))),
+    }
 
 
 def _default_pilar2_shards_root() -> Path:
@@ -242,9 +379,9 @@ def build_pilar2_configs(
 
     m = mode.strip().upper()
     if m == "07A_PILAR2_ACOUSTICPRO_6FOLD":
-        lookahead, hf_base, live_lags = 2, "phase07_pilar2_v13/acousticpro", (0, 1, 2, 4, 8)
+        lookahead, hf_base, live_lags = 2, resolve_pilar2_hf_base("acousticpro"), (0, 1, 2, 4, 8)
     elif m == "07B_PILAR2_STUDIOSYM_6FOLD":
-        lookahead, hf_base, live_lags = 15, "phase07_pilar2_v13/studiosym", (2,)
+        lookahead, hf_base, live_lags = 15, resolve_pilar2_hf_base("studiosym"), (2,)
     else:
         raise ValueError(f"build_pilar2_configs expects 07A or 07B, got {mode!r}")
 
@@ -268,7 +405,7 @@ def build_pilar2_configs(
             safe_stop_minutes=675.0, live_lags=live_lags, hf_repo_id=HF_CHECKPOINT_REPO,
             hf_run_prefix=f"{hf_base}/{rid}", enable_hf_backup=hf_backup_on, run_final_full_eval=True,
             keep_local_weights=False, max_steps_per_epoch=max_steps, seed=42, use_aux_chroma=True,
-            use_pilar2_loss=True, logit_adjust_tau=0.0, sus_strict_weight=0.15, mask_guitarset_aug_quality=True,
+            use_pilar2_loss=True, logit_adjust_tau=0.0, sus_strict_weight=1.0, mask_guitarset_aug_quality=True,
             extra_train_shard_dirs=extra_dirs, pilar2_loss_weight=0.65, aux_chroma_weight=0.25,
         )
         for rid, proto, fid in specs
@@ -442,15 +579,30 @@ def evaluate_heldout_g4_acousticpro(
         c_lbl = np.asarray(labels[off : off + n_fr], dtype=np.int64)
         true_st = [int(x) for x in c_lbl[:, 3]]
         ref_iv, ref_lbl = _labels_to_ref_harte_intervals(c_lbl)
-        _, _, hs_st, hs_b = _infer_and_decode_heldout_clip(model, c_feat, norm_mean, norm_std, lookahead, hsmm, dev, batch_size)
+        raw_st, _, hs_st, hs_b = _infer_and_decode_heldout_clip(model, c_feat, norm_mean, norm_std, lookahead, hsmm, dev, batch_size)
         hs_iv, hs_lbl = frames_to_harte_intervals(hs_st, hs_b, total_duration_sec=float(ref_iv.max()))
         mir = dict(evaluate_track(ref_iv, ref_lbl, hs_iv, hs_lbl))
 
         q_tag, has_bleed, bleed_db = str(rec.get("quality_tag", "unknown")), bool(rec.get("has_bleed", False)), rec.get("bleed_db")
         if q_tag == "N" and not has_bleed:
+            n_tot = max(1, len(true_st))
             n_ok = sum(1 for p in hs_st if p == NO_CHORD_STATE)
-            n_acc = n_ok / max(1, len(true_st))
-            n_stats = {"clip_id": rec.get("clip_id"), "total_frames": len(true_st), "n_accuracy": round(n_acc, 6), "false_positive_rate": round(1.0 - n_acc, 6)}
+            n_acc = n_ok / n_tot
+            n_fp = 1.0 - n_acc
+            raw_n_ok = sum(1 for p in raw_st if p == NO_CHORD_STATE)
+            raw_n_acc = raw_n_ok / n_tot
+            raw_n_fp = 1.0 - raw_n_acc
+            n_fp_max = float(PILAR2_GATE_THRESHOLDS["g4_n_cleanroom_fp_max"])
+            n_stats = {
+                "clip_id": rec.get("clip_id"),
+                "total_frames": len(true_st),
+                "n_accuracy": round(n_acc, 6),
+                "false_positive_rate": round(n_fp, 6),
+                "raw_n_accuracy": round(raw_n_acc, 6),
+                "raw_false_positive_rate": round(raw_n_fp, 6),
+                "raw_fp_le_10pct": bool(raw_n_fp <= n_fp_max),
+                "hsmm_fp_le_10pct": bool(n_fp <= n_fp_max),
+            }
             continue
 
         pairs = [(p, t) for p, t in zip(hs_st, true_st) if 0 <= t < NO_CHORD_STATE]
@@ -476,14 +628,16 @@ def evaluate_heldout_g4_acousticpro(
             tot_ok += p_ok
             tot_wrong += wrong
 
-    min_q = min((v["pcs_equiv_acc"] for v in per_quality.values()), default=0.0)
+    q_accs = [_finite_float(v.get("pcs_equiv_acc")) for v in per_quality.values()]
+    all_q_finite = bool(per_quality) and all(v is not None for v in q_accs)
+    min_q = min(v for v in q_accs if v is not None) if all_q_finite else 0.0
     mean_q = tot_ok / max(1, tot_act) if tot_act else 0.0
     ov_wrong = tot_wrong / max(1, tot_act) if tot_act else 1.0
     le_m9_pur = le_m9_pure / max(1, le_m9_act) if le_m9_act else 0.0
     gates = {
-        "min_quality_family_acc_ge_90pct": min_q >= PILAR2_GATE_THRESHOLDS["g4_min_quality_family_acc"],
-        "overall_wrong_rate_le_2pct": ov_wrong <= PILAR2_GATE_THRESHOLDS["g4_max_wrong_rate"],
-        "triad_bleed_le_m9_purity_ge_98pct": le_m9_pur >= PILAR2_GATE_THRESHOLDS["g4_triad_bleed_le_m9_purity"],
+        "min_quality_family_acc_ge_90pct": bool(all_q_finite and min_q >= PILAR2_GATE_THRESHOLDS["g4_min_quality_family_acc"]),
+        "overall_wrong_rate_le_2pct": bool(math.isfinite(ov_wrong) and ov_wrong <= PILAR2_GATE_THRESHOLDS["g4_max_wrong_rate"]),
+        "triad_bleed_le_m9_purity_ge_98pct": bool(math.isfinite(le_m9_pur) and le_m9_pur >= PILAR2_GATE_THRESHOLDS["g4_triad_bleed_le_m9_purity"]),
     }
     gates["all_g4_passed"] = all(gates.values())
     return {
@@ -535,7 +689,22 @@ def evaluate_heldout_multistem_songs(
             "mode_b_hsmm": {"exact_state_acc": round(sum(hs_st[i] == true_st[i] for i in valid) / max(1, len(valid)), 6), **{k: round(float(hs_m.get(k, 0.0)), 6) for k in mkeys[1:]}},
         }
     macro = {dk: ({k: round(float(np.mean([s[dk][k] for s in per_song.values()])), 6) for k in mkeys} if per_song else {}) for dk in ("mode_a_raw", "mode_b_hsmm")}
-    return {"subset": "g4_multistem_songs", "lookahead": int(lookahead), "num_songs": len(per_song), "macro_mean": macro, "per_song": per_song}
+    hsmm_macro = macro.get("mode_b_hsmm", {})
+    has_songs = len(per_song) > 0
+    song_majmins = [_finite_float(s.get("mode_b_hsmm", {}).get("majmin")) for s in per_song.values()]
+    all_songs_finite = has_songs and all(v is not None for v in song_majmins)
+    min_song_mm = min(v for v in song_majmins if v is not None) if all_songs_finite else None
+    macro_mm = _finite_float(hsmm_macro.get("majmin"))
+    macro_exact = _finite_float(hsmm_macro.get("exact_state_acc"))
+    macro_spur = _finite_float(hsmm_macro.get("spurious_changes_per_min"))
+    gates = {
+        "macro_majmin_ge_090": bool(has_songs and macro_mm is not None and macro_mm >= PILAR2_GATE_THRESHOLDS["g4_studiosym_macro_majmin_min"]),
+        "macro_exact_ge_085": bool(has_songs and macro_exact is not None and macro_exact >= PILAR2_GATE_THRESHOLDS["g4_studiosym_macro_exact_min"]),
+        "min_song_majmin_ge_085": bool(all_songs_finite and min_song_mm is not None and min_song_mm >= PILAR2_GATE_THRESHOLDS["g4_studiosym_min_song_majmin_min"]),
+        "spurious_per_min_le_10": bool(has_songs and macro_spur is not None and macro_spur <= PILAR2_GATE_THRESHOLDS["g4_studiosym_max_spurious_per_min"]),
+    }
+    gates["all_g4_passed"] = all(gates.values())
+    return {"subset": "g4_multistem_songs", "lookahead": int(lookahead), "num_songs": len(per_song), "macro_mean": macro, "per_song": per_song, "gates": gates}
 
 
 def _resolve_p2_checkpoint_for_eval(active_work: Path, hf_prefix: str, local_ckpt_dir: Path | None = None) -> tuple[Path, Path | None]:
@@ -654,15 +823,17 @@ def _aggregate_pilar2_6fold_and_write(
     p1_comp = p1_by_dec.get("mode_b_hsmm", {}).get("summary", {}).get("comp", {}).get("mean", {})
     p2_comp = p2_summary.get("decoders", {}).get("mode_b_hsmm", {}).get("comp", {})
     p3_hsmm = p3_mean_std.get("mode_b_hsmm", {}).get("mean", {})
-    g1_ok = float(p1_comp.get("majmin", 0.0)) >= PILAR2_GATE_THRESHOLDS["g1_p1_comp_majmin_min"] and float(p1_comp.get("sevenths", 0.0)) >= PILAR2_GATE_THRESHOLDS["g1_p1_comp_sevenths_min"]
-    g2_ok = float(p2_comp.get("majmin", 0.0)) >= PILAR2_GATE_THRESHOLDS["g2_p2_comp_majmin_min"]
-    g3_ok = float(p3_hsmm.get("majmin", 0.0)) >= PILAR2_GATE_THRESHOLDS["g3_p3_majmin_min"]
-    g5_ok = bool(wilcoxon_res.get("g5_no_significant_degradation", False))
-    gates = {
-        "G1_p1_comp_passed": g1_ok, "G2_p2_comp_passed": g2_ok, "G3_p3_zeroshot_passed": g3_ok,
-        "G4_heldout_passed": g4_passed_flag, "G5_wilcoxon_no_degradation": g5_ok,
-        "all_evaluated_passed": bool(g1_ok and g2_ok and g3_ok and g5_ok and (g4_passed_flag is not False)),
-    }
+    p1_mean_p3_majmin = p3_hsmm.get("majmin") if "majmin" in p3_hsmm else None
+    p2_p3_hsmm = p3_per_fold.get("p2_lpo_fold_00", {}).get("mode_b_hsmm", {})
+    p2_lpo_p3_majmin = p2_p3_hsmm.get("majmin") if "majmin" in p2_p3_hsmm else None
+    gates = evaluate_pilar2_g1_g5_gates(
+        p1_comp_mean=p1_comp,
+        p2_comp=p2_comp,
+        p1_mean_p3_majmin=p1_mean_p3_majmin,
+        p2_lpo_p3_majmin=p2_lpo_p3_majmin,
+        g4_passed_flag=g4_passed_flag,
+        wilcoxon_res=wilcoxon_res,
+    )
 
     per_run_tel = {}
     for s in all_summaries:
@@ -767,10 +938,12 @@ def _run_07_training_stage(
         norm_mean = np.asarray(p2_norm["mean"], dtype=np.float32)
         norm_std = np.maximum(np.asarray(p2_norm["std"], dtype=np.float32), 1e-6)
 
+        run_rev = resolve_pilar2_run_rev()
+        hf_base = resolve_pilar2_hf_base(variant, rev=run_rev)
         any_safe_stopped = any(bool(s.get("safe_stopped")) for s in all_summaries)
         ckpt_resolved: tuple[Path, Path | None] | None = None
         try:
-            ckpt_resolved = _resolve_p2_checkpoint_for_eval(active_work, f"phase07_pilar2_v13/{variant}/p2_lpo_fold_00")
+            ckpt_resolved = _resolve_p2_checkpoint_for_eval(active_work, f"{hf_base}/p2_lpo_fold_00")
         except Exception as exc:
             if not any_safe_stopped:
                 raise
@@ -788,16 +961,17 @@ def _run_07_training_stage(
             eval_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
             if is_07b:
                 heldout_res = evaluate_heldout_multistem_songs(eval_model, heldout_dir, norm_mean, norm_std, priors_p2, lookahead=15, device=eval_dev)
-                g4_passed = None
+                g4_passed = bool(heldout_res.get("gates", {}).get("all_g4_passed", False))
             else:
                 heldout_res = evaluate_heldout_g4_acousticpro(eval_model, heldout_dir, norm_mean, norm_std, priors_p2, lookahead=2, device=eval_dev)
                 g4_passed = bool(heldout_res.get("gates", {}).get("all_g4_passed", False))
 
         locked_cfg = {
             "track": "B", "window_name": "hybrid_asym_vqt", "window_len": 32, "lookahead": lookahead, "target_pos": 31 - lookahead,
+            "pilar2_run_rev": run_rev, "hf_run_prefix_base": hf_base,
             "use_aux_chroma": True, "use_pilar2_loss": True, "mask_guitarset_aug_quality": True,
             "logit_adjust_tau": float(cfgs[0].logit_adjust_tau) if cfgs else 0.0,
-            "sus_strict_weight": float(cfgs[0].sus_strict_weight) if cfgs else 0.15,
+            "sus_strict_weight": float(cfgs[0].sus_strict_weight) if cfgs else 1.0,
             "synth_loss_weight": 0.5, "pilar2_loss_weight": 0.65, "aux_chroma_weight": 0.25, "labels_sha256": lbl_sha,
             "pilar2_scale": scale, "pilar2_shards": shard_stats,
         }
@@ -845,6 +1019,7 @@ def run_07c_export_pilar2_onnx_and_gates(
     bundle_dir: Path, shards_dir: Path, labels_dir: Path, out_dir: Path, hf_guard_info: dict[str, Any],
     work_root: Path | None = None, local_ckpt_sources: dict[str, Path] | None = None,
     upload_to_hf: bool | None = None, synthetic_dry_run: bool = False, batch_size: int = 256,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Stage 07C (CPU-only, 0.0 GPU-hrs): Exports both v1.3 ONNX variants, checks G6 parity, uploads to `v1.3/*`."""
     import numpy as np
@@ -853,7 +1028,8 @@ def run_07c_export_pilar2_onnx_and_gates(
     from train.eval.decoder_priors import estimate_guitarset_train_priors
     from train.export.export_onnx import (
         build_cdn_bundle_dir, convert_onnx_fp32_to_fp16_weights, evaluate_onnx_vs_pytorch_parity,
-        export_fp32_onnx, load_checkpoint_for_export, quantize_onnx_matmul_only_int8, upload_cdn_bundle_to_hf,
+        export_fp32_onnx, load_checkpoint_for_export, quantize_onnx_matmul_only_int8,
+        upload_cdn_bundle_to_hf, validate_v13_hf_target,
     )
 
     t0 = time.monotonic()
@@ -862,9 +1038,11 @@ def run_07c_export_pilar2_onnx_and_gates(
     active_work = Path(work_root) if work_root is not None else (Path(tempfile.gettempdir()) / "fretcraft_07c_work")
     shutil.rmtree(active_work, ignore_errors=True)
     active_work.mkdir(parents=True, exist_ok=True)
-    do_upload = (not _env_bool("FRETCRAFT_PILAR2_SKIP_HF_UPLOAD", False)) if upload_to_hf is None else bool(upload_to_hf)
+    requested_upload = (not _env_bool("FRETCRAFT_PILAR2_SKIP_HF_UPLOAD", False)) if upload_to_hf is None else bool(upload_to_hf)
+    do_upload = False if dry_run else requested_upload
+    run_rev = resolve_pilar2_run_rev()
     cuda_avail = bool(torch.cuda.is_available())
-    print(f"=== 07C_EXPORT_PILAR2_ONNX_AND_GATES (device=cpu | cuda_available={cuda_avail}) ===", flush=True)
+    print(f"=== 07C_EXPORT_PILAR2_ONNX_AND_GATES (device=cpu | rev={run_rev} | dry_run={bool(dry_run)} | cuda_available={cuda_avail}) ===", flush=True)
 
     try:
         manifest_p, vocab_p = bundle_dir / "shared" / "split_manifest.json", bundle_dir / "shared" / "chord_vocab.json"
@@ -887,14 +1065,19 @@ def run_07c_export_pilar2_onnx_and_gates(
         git_p = bundle_dir / "git_commit.txt"
         git_commit = git_p.read_text(encoding="utf-8").strip() if git_p.exists() else "unknown"
 
+        ap_base = resolve_pilar2_hf_base("acousticpro", rev=run_rev)
+        ss_base = resolve_pilar2_hf_base("studiosym", rev=run_rev)
+        ap_src_pref = os.environ.get("FRETCRAFT_07C_ACOUSTICPRO_PREFIX", "").strip() or f"{ap_base}/p2_lpo_fold_00"
+        ss_src_pref = os.environ.get("FRETCRAFT_07C_STUDIOSYM_PREFIX", "").strip() or f"{ss_base}/p2_lpo_fold_00"
         specs = [
-            ("acousticpro", "v1.3-acousticpro", "phase07_pilar2_v13/acousticpro/p2_lpo_fold_00", 2, False, "v1.3/acousticpro"),
-            ("studiosym", "v1.3-studiosym", "phase07_pilar2_v13/studiosym/p2_lpo_fold_00", 15, True, "v1.3/studiosym"),
+            ("acousticpro", "v1.3-acousticpro", ap_src_pref, 2, False, "v1.3/acousticpro"),
+            ("studiosym", "v1.3-studiosym", ss_src_pref, 15, True, "v1.3/studiosym"),
         ]
+        max_bytes = int(PILAR2_GATE_THRESHOLDS["g6_max_artifact_bytes"])
         variants_out: dict[str, Any] = {}
+        staged_uploads: list[tuple[str, str, str, Path]] = []
         for vkey, mvar, src_pref, la, is_sym, sub_repo in specs:
-            if sub_repo not in ALLOWED_V13_SUBFOLDERS:
-                raise ValueError(f"Refusing non-versioned HF path_in_repo={sub_repo!r}")
+            validated_sub = validate_v13_hf_target(HF_PUBLIC_ONNX_REPO, sub_repo)
             p2_ds = FretCraftShardDataset(
                 shards_dir=shards_dir, labels_dir=labels_dir, split_manifest=manifest_obj, norm_stats=norm_obj,
                 window_name="hybrid_asym_vqt", protocol="P2_LPO", fold_id="fold_00", split="test", window_len=32,
@@ -934,12 +1117,17 @@ def run_07c_export_pilar2_onnx_and_gates(
             parity = evaluate_onnx_vs_pytorch_parity(pt_model, onnx_paths, p2_ds, p3_ds, priors_p2, manifest_obj, batch_size=int(batch_size))
             cpu_bench = {vk: _benchmark_ort_cpu_latency(p, n_iters=16 if synthetic_dry_run else 48) for vk, p in onnx_paths.items()}
             pi8 = parity["parity_vs_pytorch"]["int8"]
-            g6 = {
-                "int8_size_lt_2mb": float(pi8["onnx_audit"]["size_mb"]) < PILAR2_GATE_THRESHOLDS["g6_int8_max_size_mb"],
-                "top1_agreement_ge_98_9pct": float(pi8["top1_agreement"]["min_head_agreement"]) >= PILAR2_GATE_THRESHOLDS["g6_min_top1_agreement"],
-                "delta_majmin_le_0_10pp": float(pi8["delta_majmin_pp"]["max_delta_pp"]) <= PILAR2_GATE_THRESHOLDS["g6_max_delta_majmin_pp"],
-                "cpu_rtf_p50_lt_1_0": float(cpu_bench["int8"]["cpu_rtf_p50"]) < PILAR2_GATE_THRESHOLDS["g6_max_cpu_rtf_p50"],
+            i8_size = _finite_float(pi8["onnx_audit"].get("size_mb"))
+            i8_top1 = _finite_float(pi8["top1_agreement"].get("min_head_agreement"))
+            i8_dmm = _finite_float(pi8["delta_majmin_pp"].get("max_delta_pp"))
+            i8_rtf = _finite_float(cpu_bench["int8"].get("cpu_rtf_p50"))
+            g6: dict[str, bool] = {
+                "int8_size_lt_2mb": bool(i8_size is not None and i8_size < PILAR2_GATE_THRESHOLDS["g6_int8_max_size_mb"]),
+                "top1_agreement_ge_98_9pct": bool(i8_top1 is not None and i8_top1 >= PILAR2_GATE_THRESHOLDS["g6_min_top1_agreement"]),
+                "delta_majmin_le_0_10pp": bool(i8_dmm is not None and i8_dmm <= PILAR2_GATE_THRESHOLDS["g6_max_delta_majmin_pp"]),
+                "cpu_rtf_p50_lt_1_0": bool(i8_rtf is not None and i8_rtf < PILAR2_GATE_THRESHOLDS["g6_max_cpu_rtf_p50"]),
                 "wasm_compatible": bool(pi8["onnx_audit"]["wasm_compatible"]) and len(pi8["onnx_audit"]["forbidden_int8_ops_present"]) == 0,
+                "all_files_lt_25mib": all(p.stat().st_size < max_bytes for p in (*onnx_paths.values(), vocab_p) if p.exists()),
             }
             g6["all_g6_passed"] = all(g6.values())
 
@@ -947,29 +1135,59 @@ def run_07c_export_pilar2_onnx_and_gates(
                 cdn_dir=cdn_dir, track="B", repo_id=HF_PUBLIC_ONNX_REPO, source_ckpt_prefix=src_pref,
                 onnx_paths=onnx_paths, chord_vocab_path=vocab_p, norm_stats_p2_hybrid_vqt=p2_norm,
                 priors_p2=priors_p2, calibrated_temps=temps, parity_report=parity,
-                benchmark_meta={"exported_at_stage": "07C_EXPORT_PILAR2_ONNX_AND_GATES", "git_commit": git_commit, "cpu_latency": cpu_bench, "g6_gates": g6},
+                benchmark_meta={"exported_at_stage": "07C_EXPORT_PILAR2_ONNX_AND_GATES", "git_commit": git_commit, "pilar2_run_rev": run_rev, "cpu_latency": cpu_bench, "g6_gates": g6},
                 lookahead=la, window_len=32, offline_symmetric=is_sym, model_variant=mvar,
             )
-            hf_rel: dict[str, Any] = {"uploaded": False, "repo_id": HF_PUBLIC_ONNX_REPO, "path_in_repo": sub_repo, "commit_sha": None}
-            if do_upload:
-                hf_rel = upload_cdn_bundle_to_hf(cdn_dir, HF_PUBLIC_ONNX_REPO, f"Publish {mvar} ONNX under {sub_repo} (Stage 07C, {git_commit[:7]})", path_in_repo=sub_repo)
-                hf_rel["uploaded"] = True
+            cdn_files_lt_25mib = all(f.stat().st_size < max_bytes for f in cdn_dir.rglob("*") if f.is_file())
+            if not cdn_files_lt_25mib:
+                g6["all_files_lt_25mib"] = False
+                g6["all_g6_passed"] = False
 
+            hf_rel: dict[str, Any] = {
+                "uploaded": False,
+                "status": "dry_run" if dry_run else ("skipped_upload_disabled" if not do_upload else "pending_g6_gate"),
+                "repo_id": HF_PUBLIC_ONNX_REPO,
+                "path_in_repo": validated_sub,
+                "commit_sha": None,
+            }
+            staged_uploads.append((vkey, mvar, validated_sub, cdn_dir))
             variants_out[vkey] = {
                 "model_variant": mvar, "lookahead": la, "offline_symmetric": is_sym, "source_ckpt_prefix": src_pref,
-                "path_in_repo": sub_repo, "calibrated_temperatures": temps, "models": cdn_man["models"],
+                "path_in_repo": validated_sub, "calibrated_temperatures": temps, "models": cdn_man["models"],
                 "cpu_latency": cpu_bench, "parity": parity, "g6_gates": g6, "hf_release": hf_rel,
             }
 
+        # Atomic all-variants G6 upload gate: never publish partial v1.3 release if either variant fails G6
         all_ok = all(v["g6_gates"]["all_g6_passed"] for v in variants_out.values())
+        if (not dry_run) and do_upload:
+            if all_ok:
+                for vkey, mvar, validated_sub, cdn_dir in staged_uploads:
+                    hf_rel = upload_cdn_bundle_to_hf(
+                        cdn_dir,
+                        HF_PUBLIC_ONNX_REPO,
+                        f"Publish {mvar} ONNX under {validated_sub} (Stage 07C, {git_commit[:7]})",
+                        path_in_repo=validated_sub,
+                        forbid_root_overwrite=True,
+                    )
+                    hf_rel["uploaded"] = True
+                    hf_rel["status"] = "uploaded"
+                    variants_out[vkey]["hf_release"] = hf_rel
+            else:
+                for vkey, _, _, _ in staged_uploads:
+                    variants_out[vkey]["hf_release"]["uploaded"] = False
+                    variants_out[vkey]["hf_release"]["status"] = "blocked_g6_failed"
+
         report = {
             "schema_version": "1.3.0", "stage": "07C_EXPORT_PILAR2_ONNX_AND_GATES", "git_commit": git_commit,
+            "pilar2_run_rev": run_rev,
+            "hf_run_prefix_base": {"acousticpro": ap_base, "studiosym": ss_base},
+            "dry_run": bool(dry_run),
             "hardware": {"device_used": "cpu", "cuda_available": cuda_avail, "gpu_hours_used": 0.0},
             "hf_guard": hf_guard_info, "labels_sha256": lbl_sha, "wall_sec_total": round(float(time.monotonic() - t0), 2),
             "v12_root_preserved": True, "all_g6_gates_passed": all_ok, "variants": variants_out,
         }
         (out_dir / "phase07c_pilar2_onnx_parity_report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        print(json.dumps({"stage": "07C_EXPORT_PILAR2_ONNX_AND_GATES", "wall_sec": report["wall_sec_total"], "all_g6_gates_passed": all_ok}, indent=2), flush=True)
+        print(json.dumps({"stage": "07C_EXPORT_PILAR2_ONNX_AND_GATES", "wall_sec": report["wall_sec_total"], "all_g6_gates_passed": all_ok, "dry_run": bool(dry_run)}, indent=2), flush=True)
         return report
     finally:
         shutil.rmtree(active_work, ignore_errors=True)
