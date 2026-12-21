@@ -812,6 +812,48 @@ def test_g6_directional_degradation_and_abs_divergence_gate() -> None:
     assert evaluate_g6_delta_majmin_gate({"max_delta_pp": -0.01, "max_degradation_pp": 0.0}) == (False, True, False)
 
 
+def test_archived_07c_parity_report_matches_published_v13_cdn_pins() -> None:
+    """Verifies archived 07C parity report matches `shared/model_cdn_pins.json` published v1.3 pins 1:1."""
+    rep_p = ROOT / "docs" / "paper" / "03_eval_reports" / "phase07c_pilar2_onnx_parity_report.json"
+    pins_p = ROOT / "shared" / "model_cdn_pins.json"
+    assert rep_p.is_file() and pins_p.is_file()
+
+    rep = json.loads(rep_p.read_text(encoding="utf-8"))
+    pins = json.loads(pins_p.read_text(encoding="utf-8"))
+    assert rep["all_g6_gates_passed"] is True
+    assert rep["v12_root_preserved"] is True
+    assert rep["hardware"]["device_used"] == "cpu"
+    assert rep["hardware"]["gpu_hours_used"] == 0.0
+
+    # v1.2 root tracks remain untouched
+    assert pins["tracks"]["B"]["hf_commit_sha"] == "a8a69a343e156ddd2557442330c398e3bf5876c1"
+    assert pins["tracks"]["A"]["hf_commit_sha"] == "bedfe78af0c5e07bc000164e74250a17b5a4e177"
+
+    v13 = pins["v13_dual_models"]
+    assert v13["status"] == "published"
+    assert v13["schema_version"] == "1.3.0"
+    assert v13["v12_root_preserved"] is True
+
+    for rkey, pkey, exp_la in (
+        ("acousticpro", "v1.3-acousticpro", 2),
+        ("studiosym", "v1.3-studiosym", 15),
+    ):
+        rv = rep["variants"][rkey]
+        pv = v13["variants"][pkey]
+        assert rv["g6_gates"]["all_g6_passed"] is True
+        assert rv["hf_release"]["uploaded"] is True
+        assert pv["hf_commit_sha"] == rv["hf_release"]["commit_sha"]
+        assert pv["dsp_contract"]["lookahead"] == exp_la
+        assert pv["dsp_contract"]["target_frame_index"] == 31 - exp_la
+        for prec, fname in (("int8", "fretnet-int8.onnx"), ("fp16", "fretnet-fp16.onnx"), ("fp32", "fretnet-fp32.onnx")):
+            assert pv["files"][fname]["sha256"] == rv["models"][prec]["sha256"]
+            assert pv["files"][fname]["size_bytes"] == rv["models"][prec]["size_bytes"]
+            assert pv["files"][fname]["size_bytes"] < MAX_CLOUDFLARE_ARTIFACT_BYTES
+            assert pv["files"][fname]["url"].startswith(
+                f"https://huggingface.co/{HF_PUBLIC_ONNX_REPO}/resolve/{pv['hf_commit_sha']}/{pv['hf_subfolder']}/"
+            )
+
+
 @pytest.mark.parametrize(
     "bad_rev",
     [

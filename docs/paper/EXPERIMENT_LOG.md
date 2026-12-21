@@ -444,6 +444,21 @@
   - **Wilcoxon Berpasangan vs `v1.2` (`G5: PASS`)**: `0` degradasi signifikan (`p_holm >= 0,15625`); `Triads` menang `6/6` fold (`+4,87 pp`, `p_wilcoxon = 0,03125`), `MajMin` `5/6` (`+1,36 pp`), `MIREX` `5/6` (`+2,24 pp`), `Sevenths` `5/6` (`+2,29 pp`), `Root` `4/6` (`+1,19 pp`).
   - **Gerbang `G1–G5`**: **`5/5 ALL PASSED` (`all_evaluated_passed: true`)** — lanjut ke **`07C` Ekspor ONNX CPU-Only (`0,0 jam` GPU)**.
 
+## Tahap 07C — Ekspor ONNX Dual-Model `v1.3` CPU-Only, Paritas Real-Data `G6`, Publikasi HF CDN, & Rollout Web (`RFC-0014`)
+- **Tanggal**: `2026-12-21`
+- **Hardware, Biaya GPU, & Artefak** ([`phase07c_pilar2_onnx_parity_report.json`](03_eval_reports/phase07c_pilar2_onnx_parity_report.json), [`shared/model_cdn_pins.json`](../../shared/model_cdn_pins.json)):
+  - Bundle commit **`f2e2197`** (`device = cpu`, `cuda_available = false`, **`gpu_hours_used = 0,0`**, `wall = 2.553,6s` / `42,56 menit`), `v12_root_preserved = true`, **`all_g6_gates_passed = true`**.
+  - **Publikasi Dual-Model `v1.3` pada `Jamaludinnnnm/fretcraft-onnx` (`private = false`, lisensi `MIT`, 100% bebas `BTC-ISMIR19`; akar `v1.2` `a8a69a343e156ddd2557442330c398e3bf5876c1` utuh)**:
+    1. **`v1.3-AcousticPro` (`L_a = 2`, subfolder `v1.3/acousticpro`, commit `3e3dc502378728787a20836637940721eff11bb6`)**:
+       - `fretnet-int8.onnx`: **`1,3825 MB`** (`1.449.659 B`, `45` node `MatMulInteger`, `0` op terlarang, `WASM-compatible`), SHA-256 `70939ee439c405c29ce79f34b371c98444574036501a24b38f90afb721f832bc`, `Top-1 min = 99,1637%`, **`max_degradation_pp = 0,0000 pp`** (`P2 HSMM +0,2427 pp`, `P2 Live Lv2 +0,0575 pp`, `P3 HSMM +0,1410 pp`, `|Δ| = 0,2427 pp < 1,00 pp`), **`CPU p50 = 3,172 ms` (`RTF = 0,0683×`)**.
+       - `fretnet-fp16.onnx`: `2,359 MB` (`Top-1 = 99,9665%`, `max_deg = 0,0341 pp`, `RTF = 0,0747×`); `fretnet-fp32.onnx`: `4,5569 MB` (`Top-1 = 100,00%`).
+    2. **`v1.3-StudioSym` (`L_a = 15`, subfolder `v1.3/studiosym`, commit `535e5a8a0e26ec50fc7d63c6b37ef669d1c4a2ba`)**:
+       - `fretnet-int8.onnx`: **`1,3825 MB`** (`1.449.655 B`, `45` node `MatMulInteger`, `0` op terlarang, `WASM-compatible`), SHA-256 `82711a9c701d3839ce2b11e3b094dc5e8e5a5ea511aae6b9331a07fa52574599`, `Top-1 min = 98,9403%`, **`max_degradation_pp = 0,0504 pp`** (`P2 HSMM -0,0504 pp`, `P2 Live Lv2 -0,0120 pp`, `P3 HSMM +0,0470 pp`), **`CPU p50 = 3,153 ms` (`RTF = 0,0679×`)**.
+       - `fretnet-fp16.onnx`: `2,359 MB` (`Top-1 = 99,9061%`, `max_deg = 0,0000 pp`, `RTF = 0,0751×`); `fretnet-fp32.onnx`: `4,5569 MB` (`Top-1 = 100,00%`).
+- **Verifikasi CDN Anonim & Integrasi Web Rollout (`status: "published"`, `default_active: false` hingga validasi lapangan `G7`)**:
+  - **HF Public CDN Anonim (tanpa token)**: `10/10` berkas `v1.3` (`manifest`, `vocab`, `INT8`, `FP16`, `FP32` × 2 varian) + akar `v1.2` (`a8a69a34...`) mengembalikan **`HTTP 200 OK`**, CORS valid, dan **`SHA-256` cocok 100%**.
+  - **Web App & Suite Regresi Penuh**: `tsc --noEmit` (`0` galat); Vitest **`15/15` berkas (`65/65` lulus)**; `pnpm --dir web run build` + `audit_web_dist.py` **`CLOUDFLARE_DIST_AUDIT=PASS`** (`11` berkas, **`15,47 MiB`**, maks `14,16 MiB < 25 MiB`, `COOP_COEP=OFF`, `numThreads=1`, `proxy=false`); Playwright Chromium E2E Skenario 1, 2, & **Skenario 17 (`v1.3 Dual` live CDN download + WebCrypto SHA-256 + `v1.3-StudioSym L_a=15` File Studio inference, `0` error konsol/halaman)** **`3/3 PASS`**; `verify_locks.py` **`13/13`**; serta **`pytest -v` `140/140` lulus** (termasuk `300/300` *Golden Vectors* PyO3 & Node-WASM). Siap uji lapangan `G7` (gitar asli Live Mic + lagu nyata File Studio) dan deploy Cloudflare Pages.
+
 
 
 

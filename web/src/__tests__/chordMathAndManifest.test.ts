@@ -57,11 +57,11 @@ describe('RFC-0005 model CDN pins & DSP contract', () => {
     expect(computeAlgorithmicLatencyMs(0)).toBeCloseTo(156.7, 1);
   });
 
-  it('preserves v1.2 Track B/A pins intact while adding pending v13_dual_models metadata', () => {
+  it('preserves v1.2 Track B/A pins intact while publishing v13_dual_models metadata', () => {
     expect(MODEL_CDN_PINS.default_production_track).toBe('B');
     expect(MODEL_CDN_PINS.locked_stage2_unchanged).toBe(true);
     expect(MODEL_CDN_PINS.v13_dual_models).toBeDefined();
-    expect(MODEL_CDN_PINS.v13_dual_models?.status).toBe('pending_07c_export');
+    expect(MODEL_CDN_PINS.v13_dual_models?.status).toBe('published');
     expect(MODEL_CDN_PINS.v13_dual_models?.v12_root_preserved).toBe(true);
   });
 });

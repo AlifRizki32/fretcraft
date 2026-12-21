@@ -1,6 +1,6 @@
 # RFC-0014: Pilar 2 Dual-Model `v1.3` Cleanroom Training (`v1.3-AcousticPro` + Offline Symmetric `v1.3-StudioSym`) & Promotion Gates `G1–G7`
 
-- **Status**: **Sesi `07A v1` (`4.56h`), `07B v1` (`6.40h`), `07A v2` (`5.65h`, `5397dbc`, `G1/G3/G5 PASS`, `P1 MajMin=80.01%`, `G4 N=100% / 11/11 qual>=90.1%`), & `07B v2` (`6.06h`, `5b1a62f`, `5/5 G1–G5 ALL PASS`, `P1 MajMin=81.34%`, `Triads=72.93%`, `P2 MajMin=83.68%`, `P2->P3=67.22%`, `G4 99.58% / 0.00 Spur/m`) Selesai** · **Sesi `07C` (CPU-Only, `0.0h` GPU): Siap Diluncurkan**.
+- **Status**: **Selesai & Terbit (`07A v2` `5.65h`, `07B v2` `6.06h` `5/5 G1–G5 ALL PASS`, `07C` CPU `0.0h GPU` `all_g6_gates_passed=true`, `10/10` berkas `v1.3/*` terverifikasi anonim di `Jamaludinnnnm/fretcraft-onnx`, `v1.2` root utuh, & pin `shared/model_cdn_pins.json` berstatus `"published"` teruji E2E Skenario 17)** · **Siap Uji Lapangan `G7` & Deploy Cloudflare Pages**.
 - **Terhubung ke**: [`RFC-0003`](RFC-0003-five-zone-kaggle-orchestration-and-corpus-audit.md), [`RFC-0005`](RFC-0005-winning-model-onnx-quantization-and-hf-cdn-pins.md), [`RFC-0013`](RFC-0013-probabilistic-fusion-and-acousticpro-roadmap.md)
 - **Prinsip Penguncian & Kompatibilitas Mundur**:
   - **Jalur `v1.2` Beku Total**: Pin produksi `v1.2` pada [`shared/model_cdn_pins.json`](../../shared/model_cdn_pins.json) (`a8a69a343e156ddd2557442330c398e3bf5876c1`), seluruh `13/13` SHA-256 [`shared/LOCKS.json`](../../shared/LOCKS.json), `300/300` *Golden Vectors* Rust/WASM, dan seluruh tabel benchmark paper Tahap `02–06` tidak diubah.

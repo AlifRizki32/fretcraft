@@ -3598,4 +3598,63 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
     expect(allConsoleErrors).toEqual([]);
     expect(allPageErrors).toEqual([]);
   });
+
+  test('Scenario 17: Stage 07C v1.3 Dual-Model CDN Switch (AcousticPro L_a=2 + StudioSym L_a=15) E2E', async ({
+    page,
+  }) => {
+    const { consoleErrors, pageErrors } = attachErrorGuards(page);
+    const v13OnnxRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes('/v1.3/') && req.url().endsWith('.onnx')) {
+        v13OnnxRequests.push(req.url());
+      }
+    });
+
+    await page.goto('/studio');
+    await waitForModelReady(page);
+
+    // Open AI Settings Drawer & switch to v1.3 Dual (AcousticPro L_a=2 + StudioSym L_a=15)
+    await page.getByTestId('ai-settings-toggle').click();
+    await expect(page.getByTestId('model-gen-v13-dual')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('model-gen-v13-dual').click();
+
+    // Wait for BOTH v1.3 slots to download, pass WebCrypto SHA-256 verification, and report ready
+    await expect(page.getByTestId('model-live-slot-badge')).toContainText(
+      'v1.3-acousticpro (L_a=2)',
+      { timeout: 120_000 }
+    );
+    await expect(page.getByTestId('model-studio-slot-badge')).toContainText(
+      'v1.3-studiosym (L_a=15)',
+      { timeout: 120_000 }
+    );
+    await expect(page.getByTestId('model-sha-badge')).toBeVisible({ timeout: 120_000 });
+    await expect(page.getByTestId('model-v13-fallback-badge')).toHaveCount(0);
+
+    const snapV13 = await page.evaluate(
+      () => window.__FRETCRAFT_TELEMETRY__ as TelemetrySnapshot & Record<string, unknown>
+    );
+    expect(snapV13.crossOriginIsolated).toBe(false);
+    expect(snapV13.ortNumThreads).toBe(1);
+    expect(snapV13.ortProxy).toBe(false);
+    expect(snapV13.generation).toBe('v1.3-dual');
+    expect(snapV13.liveVariant).toBe('v1.3-acousticpro');
+    expect(snapV13.studioVariant).toBe('v1.3-studiosym');
+    expect(snapV13.liveLookahead).toBe(2);
+    expect(snapV13.studioLookahead).toBe(15);
+    expect(snapV13.commitSha).toBe('3e3dc502378728787a20836637940721eff11bb6');
+    expect(v13OnnxRequests.some((u) => u.includes('/v1.3/acousticpro/fretnet-int8.onnx'))).toBe(true);
+    expect(v13OnnxRequests.some((u) => u.includes('/v1.3/studiosym/fretnet-int8.onnx'))).toBe(true);
+
+    // Run real File Studio inference using v1.3-StudioSym (L_a=15) on synthetic C -> G -> Am -> F WAV
+    await page.getByTestId('studio-file-input').setInputFiles(wavHandle.wavPath);
+    await expect(page.getByTestId('studio-export-lab')).toBeVisible({ timeout: 90_000 });
+    const segCount = await page.locator('.segment-chip').count();
+    expect(segCount).toBeGreaterThanOrEqual(4);
+    await expect(page.getByTestId('composition-tones')).toContainText('C');
+    await expect(page.getByTestId('composition-tones')).toContainText('E');
+    await expect(page.getByTestId('composition-tones')).toContainText('G');
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
 });

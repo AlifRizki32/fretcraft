@@ -26,6 +26,13 @@ export interface V13VariantPinEntry {
   label: string;
   hf_subfolder: string;
   hf_commit_sha: string | null;
+  source_checkpoint?: string;
+  calibrated_temperatures?: {
+    root: number;
+    quality: number;
+    bass: number;
+    boundary: number;
+  };
   license: string;
   btc_free: boolean;
   allowed_modes: ModelSlotKind[];
@@ -38,6 +45,7 @@ export interface V13VariantPinEntry {
   };
   files: {
     'model-manifest.json': V13PinnedFileEntry;
+    'chord_vocab.json'?: V13PinnedFileEntry;
     'fretnet-int8.onnx': V13PinnedFileEntry;
     'fretnet-fp16.onnx': V13PinnedFileEntry;
     'fretnet-fp32.onnx': V13PinnedFileEntry;

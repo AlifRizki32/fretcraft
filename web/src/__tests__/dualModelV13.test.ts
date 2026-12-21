@@ -32,6 +32,23 @@ const FAKE_SHA256_B = 'b'.repeat(64);
 const FAKE_SHA256_C = 'c'.repeat(64);
 const FAKE_SHA256_D = 'd'.repeat(64);
 
+function makeUnpublishedPinsFixture(): ModelCdnPinsJson {
+  const cloned = structuredClone(MODEL_CDN_PINS);
+  const v13 = cloned.v13_dual_models!;
+  v13.status = 'pending_07c_export';
+  for (const key of ['v1.3-acousticpro', 'v1.3-studiosym'] as const) {
+    v13.variants[key].hf_commit_sha = null;
+    for (const f of Object.values(v13.variants[key].files)) {
+      if (f) {
+        f.url = null;
+        f.sha256 = null;
+        f.size_bytes = null;
+      }
+    }
+  }
+  return cloned;
+}
+
 function makePublishedPinsFixture(): ModelCdnPinsJson {
   const cloned = structuredClone(MODEL_CDN_PINS);
   const v13 = cloned.v13_dual_models!;
@@ -107,13 +124,14 @@ function makeBaseManifest(overrides: Partial<ModelManifestJson> = {}): ModelMani
 }
 
 describe('v1.3 Dual-Model CDN Pins & Resolution', () => {
-  it('keeps v1.2 tracks intact and defines pending_07c_export v13_dual_models with zero fabricated SHAs', () => {
-    expect(MODEL_CDN_PINS.tracks.B.hf_commit_sha).toMatch(/^[0-9a-f]{40}$/);
-    expect(MODEL_CDN_PINS.tracks.A.hf_commit_sha).toMatch(/^[0-9a-f]{40}$/);
+  it('keeps v1.2 tracks intact and publishes verified 07C v13_dual_models pins under v1.3/* subfolders', () => {
+    expect(MODEL_CDN_PINS.tracks.B.hf_commit_sha).toBe('a8a69a343e156ddd2557442330c398e3bf5876c1');
+    expect(MODEL_CDN_PINS.tracks.A.hf_commit_sha).toBe('bedfe78af0c5e07bc000164e74250a17b5a4e177');
     expect(MODEL_CDN_PINS.default_production_track).toBe('B');
 
     const v13 = MODEL_CDN_PINS.v13_dual_models!;
-    expect(v13.status).toBe('pending_07c_export');
+    expect(v13.status).toBe('published');
+    expect(v13.schema_version).toBe('1.3.0');
     expect(v13.default_active).toBe(false);
     expect(v13.fallback_track).toBe('B');
     expect(v13.hf_repo_id).toBe('Jamaludinnnnm/fretcraft-onnx');
@@ -121,31 +139,39 @@ describe('v1.3 Dual-Model CDN Pins & Resolution', () => {
 
     const ap = v13.variants['v1.3-acousticpro'];
     expect(ap.hf_subfolder).toBe('v1.3/acousticpro');
-    expect(ap.hf_commit_sha).toBeNull();
+    expect(ap.hf_commit_sha).toMatch(/^[0-9a-f]{40}$/);
     expect(ap.allowed_modes).toEqual(['live', 'studio']);
     expect(ap.dsp_contract.lookahead).toBe(2);
     expect(ap.dsp_contract.target_frame_index).toBe(29);
     expect(ap.dsp_contract.offline_symmetric).toBe(false);
     for (const f of Object.values(ap.files)) {
-      expect(f.sha256).toBeNull();
+      expect(f?.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(f?.size_bytes).toBeGreaterThan(0);
+      expect(f?.url).toBeTruthy();
+      validateV13PinUrl(f!.url!, 'v1.3-acousticpro');
     }
 
     const ss = v13.variants['v1.3-studiosym'];
     expect(ss.hf_subfolder).toBe('v1.3/studiosym');
-    expect(ss.hf_commit_sha).toBeNull();
+    expect(ss.hf_commit_sha).toMatch(/^[0-9a-f]{40}$/);
     expect(ss.allowed_modes).toEqual(['studio']);
     expect(ss.dsp_contract.lookahead).toBe(15);
     expect(ss.dsp_contract.target_frame_index).toBe(16);
     expect(ss.dsp_contract.offline_symmetric).toBe(true);
     for (const f of Object.values(ss.files)) {
-      expect(f.sha256).toBeNull();
+      expect(f?.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(f?.size_bytes).toBeGreaterThan(0);
+      expect(f?.url).toBeTruthy();
+      validateV13PinUrl(f!.url!, 'v1.3-studiosym');
     }
 
-    expect(isV13VariantPublished('v1.3-acousticpro')).toBe(false);
-    expect(isV13VariantPublished('v1.3-studiosym')).toBe(false);
+    expect(isV13VariantPublished('v1.3-acousticpro', 'int8')).toBe(true);
+    expect(isV13VariantPublished('v1.3-acousticpro', 'fp16')).toBe(true);
+    expect(isV13VariantPublished('v1.3-studiosym', 'int8')).toBe(true);
+    expect(isV13VariantPublished('v1.3-studiosym', 'fp16')).toBe(true);
   });
 
-  it('resolves v1.2 directly, falls back unpublished v1.3-dual to Track B, and resolves published v1.3 fixture cleanly', () => {
+  it('resolves v1.2 directly, resolves live published v1.3-dual pins, and falls back unpublished fixtures cleanly', () => {
     const v12Live = resolveModelPinForMode('live', 'v1.2', 'B', 'int8');
     expect(v12Live.effectiveGeneration).toBe('v1.2');
     expect(v12Live.variant).toBe('v1.2-track-b');
@@ -154,9 +180,31 @@ describe('v1.3 Dual-Model CDN Pins & Resolution', () => {
     expect(v12Live.cacheName).toMatch(/^fretcraft-cdn-v1-/);
     expect(v12Live.fallbackReason).toBeNull();
 
-    // Unpublished v1.3-dual cleanly falls back to Track B with explicit pending reason
+    // Live published v1.3-dual pins route live -> v1.3-acousticpro (L_a=2) and studio -> v1.3-studiosym (L_a=15)
+    const liveRealV13 = resolveModelPinForMode('live', 'v1.3-dual', 'B', 'int8');
+    expect(liveRealV13.effectiveGeneration).toBe('v1.3-dual');
+    expect(liveRealV13.variant).toBe('v1.3-acousticpro');
+    expect(liveRealV13.lookahead).toBe(2);
+    expect(liveRealV13.targetFrameIndex).toBe(29);
+    expect(liveRealV13.offlineSymmetric).toBe(false);
+    expect(liveRealV13.published).toBe(true);
+    expect(liveRealV13.fallbackReason).toBeNull();
+    expect(liveRealV13.commitSha).toBe('3e3dc502378728787a20836637940721eff11bb6');
+
+    const studioRealV13 = resolveModelPinForMode('studio', 'v1.3-dual', 'B', 'int8');
+    expect(studioRealV13.effectiveGeneration).toBe('v1.3-dual');
+    expect(studioRealV13.variant).toBe('v1.3-studiosym');
+    expect(studioRealV13.lookahead).toBe(15);
+    expect(studioRealV13.targetFrameIndex).toBe(16);
+    expect(studioRealV13.offlineSymmetric).toBe(true);
+    expect(studioRealV13.published).toBe(true);
+    expect(studioRealV13.fallbackReason).toBeNull();
+    expect(studioRealV13.commitSha).toBe('535e5a8a0e26ec50fc7d63c6b37ef669d1c4a2ba');
+
+    // Unpublished v1.3-dual fixture still cleanly falls back to Track B with explicit pending reason
+    const unpubPins = makeUnpublishedPinsFixture();
     for (const slot of ['live', 'studio'] as const) {
-      const fb = resolveModelPinForMode(slot, 'v1.3-dual', 'A', 'int8');
+      const fb = resolveModelPinForMode(slot, 'v1.3-dual', 'A', 'int8', unpubPins);
       expect(fb.requestedGeneration).toBe('v1.3-dual');
       expect(fb.effectiveGeneration).toBe('v1.2');
       expect(fb.variant).toBe('v1.2-track-b');
@@ -165,7 +213,7 @@ describe('v1.3 Dual-Model CDN Pins & Resolution', () => {
       expect(fb.fallbackReason).toBe(V13_FALLBACK_REASON_PENDING);
     }
 
-    // Published v1.3 fixture routes live -> v1.3/acousticpro (L_a=2) and studio -> v1.3/studiosym (L_a=15)
+    // Synthetic published fixture still resolves cleanly
     const pubPins = makePublishedPinsFixture();
     expect(isV13VariantPublished('v1.3-acousticpro', 'int8', pubPins)).toBe(true);
     expect(isV13VariantPublished('v1.3-studiosym', 'int8', pubPins)).toBe(true);
