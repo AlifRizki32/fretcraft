@@ -32,6 +32,7 @@ from train.kaggle.dispatch_pilar2 import (
     build_pilar2_configs,
     dispatch_pilar2_mode,
     evaluate_g3_p3_zeroshot,
+    evaluate_g6_delta_majmin_gate,
     evaluate_heldout_g4_acousticpro,
     evaluate_heldout_multistem_songs,
     evaluate_pilar2_g1_g5_gates,
@@ -788,6 +789,27 @@ def test_07c_dry_run_and_atomic_g6_upload_gate(tmp_path: Path, monkeypatch: pyte
     assert rep_up["all_g6_gates_passed"] is True
     assert [c["path_in_repo"] for c in upload_calls] == ["v1.3/acousticpro", "v1.3/studiosym"]
     assert all(c["repo_id"] == HF_PUBLIC_ONNX_REPO and c["forbid_root_overwrite"] is True for c in upload_calls)
+
+
+def test_g6_directional_degradation_and_abs_divergence_gate() -> None:
+    """Verifies G6 requires BOTH directional degradation <= 0.10 pp AND RFC-0005 |delta| < 1.00 pp (fail-closed)."""
+    # 1. Observed 07C v1.3-acousticpro INT8: +0.2427 pp improvement, 0.0000 pp degradation, |delta|=0.2427 < 1.0 -> PASS
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": 0.2427, "max_degradation_pp": 0.0}) == (True, True, True)
+    # 2. Observed 07C v1.3-studiosym INT8: -0.0504 pp degradation <= 0.10, |delta|=0.0504 < 1.0 -> PASS
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": 0.0504, "max_degradation_pp": 0.0504}) == (True, True, True)
+    # 3. Genuine degradation > 0.10 pp -> FAIL
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": 0.11, "max_degradation_pp": 0.11}) == (False, False, True)
+    # 4. Large unsigned divergence >= 1.00 pp even without drop -> FAIL (RFC-0005 cap preserved)
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": 1.00, "max_degradation_pp": 0.0}) == (False, True, False)
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": 1.05, "max_degradation_pp": 0.0}) == (False, True, False)
+    # 5. Legacy caller omitting max_degradation_pp falls back conservatively to max_delta_pp
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": 0.15}) == (False, False, True)
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": 0.08}) == (True, True, True)
+    # 6. Non-finite / missing / negative values fail closed
+    assert evaluate_g6_delta_majmin_gate(None) == (False, False, False)
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": float("nan"), "max_degradation_pp": 0.0}) == (False, True, False)
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": 0.05, "max_degradation_pp": float("inf")}) == (False, False, True)
+    assert evaluate_g6_delta_majmin_gate({"max_delta_pp": -0.01, "max_degradation_pp": 0.0}) == (False, True, False)
 
 
 @pytest.mark.parametrize(

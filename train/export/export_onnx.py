@@ -578,10 +578,14 @@ def evaluate_onnx_vs_pytorch_parity(
         v_p2_lv2_maj = float(summary_variants[vk]["p2"]["live_lv2"]["comp"].get("majmin", 0.0))
         v_p3_hsmm_maj = float(summary_variants[vk]["p3"].get("mode_b_hsmm", {}).get("majmin", 0.0))
 
-        d_p2_hsmm_pp = abs(v_p2_hsmm_maj - pt_p2_hsmm_maj) * 100.0
-        d_p2_lv2_pp = abs(v_p2_lv2_maj - pt_p2_lv2_maj) * 100.0
-        d_p3_hsmm_pp = abs(v_p3_hsmm_maj - pt_p3_hsmm_maj) * 100.0
+        s_p2_hsmm_pp = (v_p2_hsmm_maj - pt_p2_hsmm_maj) * 100.0
+        s_p2_lv2_pp = (v_p2_lv2_maj - pt_p2_lv2_maj) * 100.0
+        s_p3_hsmm_pp = (v_p3_hsmm_maj - pt_p3_hsmm_maj) * 100.0
+        d_p2_hsmm_pp = abs(s_p2_hsmm_pp)
+        d_p2_lv2_pp = abs(s_p2_lv2_pp)
+        d_p3_hsmm_pp = abs(s_p3_hsmm_pp)
         max_delta_majmin_pp = max(d_p2_hsmm_pp, d_p2_lv2_pp, d_p3_hsmm_pp)
+        max_degradation_pp = max(0.0, -s_p2_hsmm_pp, -s_p2_lv2_pp, -s_p3_hsmm_pp)
 
         graph_audit = audit_onnx_graph(onnx_p)
         size_ok = float(graph_audit["size_mb"]) < 8.0
@@ -608,6 +612,10 @@ def evaluate_onnx_vs_pytorch_parity(
                 "p2_comp_live_lv2_pp": round(d_p2_lv2_pp, 4),
                 "p3_mode_b_hsmm_pp": round(d_p3_hsmm_pp, 4),
                 "max_delta_pp": round(max_delta_majmin_pp, 4),
+                "signed_p2_comp_mode_b_hsmm_pp": round(s_p2_hsmm_pp, 4),
+                "signed_p2_comp_live_lv2_pp": round(s_p2_lv2_pp, 4),
+                "signed_p3_mode_b_hsmm_pp": round(s_p3_hsmm_pp, 4),
+                "max_degradation_pp": round(max_degradation_pp, 4),
             },
             "onnx_audit": graph_audit,
             "gates": {

@@ -76,6 +76,7 @@ PILAR2_GATE_THRESHOLDS: dict[str, float] = {
     "g6_int8_max_size_mb": 2.0,
     "g6_min_top1_agreement": 0.989,
     "g6_max_delta_majmin_pp": 0.10,
+    "g6_max_abs_divergence_pp": 1.0,
     "g6_max_cpu_rtf_p50": 1.0,
     # Additive v1.3 thresholds (apples-to-apples G3, 07B G4 multistem, N diagnostic, 25 MiB cap)
     "g3_p1_mean_p3_majmin_min": 0.6160,
@@ -190,6 +191,21 @@ def evaluate_g3_p3_zeroshot(
         "p2_lpo_passed": p2_ok,
     }
     return passed, details
+
+
+def evaluate_g6_delta_majmin_gate(delta_majmin: dict[str, Any] | None) -> tuple[bool, bool, bool]:
+    """Evaluates G6 quantization accuracy parity: directional drop <= 0.10 pp AND RFC-0005 unsigned |delta| < 1.00 pp.
+
+    Fail-closed on missing/non-finite fields; falls back to `max_delta_pp` when legacy callers omit `max_degradation_pp`.
+    Returns `(combined_ok, degradation_le_0_10pp, abs_divergence_lt_1_00pp)`.
+    """
+    d = delta_majmin or {}
+    max_abs = _finite_float(d.get("max_delta_pp"))
+    raw_deg = d.get("max_degradation_pp")
+    max_deg = max_abs if raw_deg is None else _finite_float(raw_deg)
+    deg_ok = bool(max_deg is not None and max_deg >= 0.0 and max_deg <= PILAR2_GATE_THRESHOLDS["g6_max_delta_majmin_pp"])
+    div_ok = bool(max_abs is not None and max_abs >= 0.0 and max_abs < PILAR2_GATE_THRESHOLDS["g6_max_abs_divergence_pp"])
+    return bool(deg_ok and div_ok), deg_ok, div_ok
 
 
 def evaluate_pilar2_g1_g5_gates(
@@ -1119,12 +1135,14 @@ def run_07c_export_pilar2_onnx_and_gates(
             pi8 = parity["parity_vs_pytorch"]["int8"]
             i8_size = _finite_float(pi8["onnx_audit"].get("size_mb"))
             i8_top1 = _finite_float(pi8["top1_agreement"].get("min_head_agreement"))
-            i8_dmm = _finite_float(pi8["delta_majmin_pp"].get("max_delta_pp"))
+            i8_dmm_ok, i8_deg_ok, i8_div_ok = evaluate_g6_delta_majmin_gate(pi8.get("delta_majmin_pp"))
             i8_rtf = _finite_float(cpu_bench["int8"].get("cpu_rtf_p50"))
             g6: dict[str, bool] = {
                 "int8_size_lt_2mb": bool(i8_size is not None and i8_size < PILAR2_GATE_THRESHOLDS["g6_int8_max_size_mb"]),
                 "top1_agreement_ge_98_9pct": bool(i8_top1 is not None and i8_top1 >= PILAR2_GATE_THRESHOLDS["g6_min_top1_agreement"]),
-                "delta_majmin_le_0_10pp": bool(i8_dmm is not None and i8_dmm <= PILAR2_GATE_THRESHOLDS["g6_max_delta_majmin_pp"]),
+                "delta_majmin_le_0_10pp": i8_dmm_ok,
+                "max_degradation_le_0_10pp": i8_deg_ok,
+                "abs_divergence_lt_1_00pp": i8_div_ok,
                 "cpu_rtf_p50_lt_1_0": bool(i8_rtf is not None and i8_rtf < PILAR2_GATE_THRESHOLDS["g6_max_cpu_rtf_p50"]),
                 "wasm_compatible": bool(pi8["onnx_audit"]["wasm_compatible"]) and len(pi8["onnx_audit"]["forbidden_int8_ops_present"]) == 0,
                 "all_files_lt_25mib": all(p.stat().st_size < max_bytes for p in (*onnx_paths.values(), vocab_p) if p.exists()),
