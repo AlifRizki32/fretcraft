@@ -698,8 +698,11 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                   {formatClock(currentTimeSec)} / {formatClock(durationSec)}
                 </span>
               </div>
+            </div>
 
-              <div className="zone-section">
+            {/* Right Column: Original Trapezoidal Chord Flow + Guitar Fingering + Flat Chord Notes */}
+            <div className="workbench-secondary">
+              <div className="history-zone">
                 <h2 className="section-title">{t('studio.tileWindow')}</h2>
                 <div className="prog-tiles-grid">
                   {[0, 1, 2, 3].map((idx) => {
@@ -717,28 +720,27 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                           seekTo(seg.startSec);
                         }}
                       >
-                        <span className="prog-tile">{seg ? seg.symbol : '—'}</span>
-                        <span className="prog-tile-caption mono">
-                          {seg ? formatClock(seg.startSec) : `${idx + 1}`}
+                        <div className="prog-tile">{seg ? seg.symbol : '—'}</div>
+                        <span className="prog-tile-caption">
+                          {seg ? formatClock(seg.startSec) : `${t('live.stepLabel')} ${idx + 1}`}
                         </span>
                       </button>
                     );
                   })}
                 </div>
               </div>
-            </div>
 
-            {/* Right Column: Guitar Fingering Above the Fold + Flat Chord Notes */}
-            <div className="workbench-secondary">
-              <FretboardSvg
-                voicing={activeSegment?.voicing ?? null}
-                chordSymbol={activeSegment?.symbol ?? 'N'}
-                harteLabel={activeSegment?.harte}
-                tuning={studioResult.tuning}
-                capo={studioResult.activeCapo}
-                labelMode={labelMode}
-                onChangeLabelMode={(next) => onUpdateUserPrefs({ labelMode: next })}
-              />
+              <div className="zone-section">
+                <FretboardSvg
+                  voicing={activeSegment?.voicing ?? null}
+                  chordSymbol={activeSegment?.symbol ?? 'N'}
+                  harteLabel={activeSegment?.harte}
+                  tuning={studioResult.tuning}
+                  capo={studioResult.activeCapo}
+                  labelMode={labelMode}
+                  onChangeLabelMode={(next) => onUpdateUserPrefs({ labelMode: next })}
+                />
+              </div>
 
               <div className="zone-section">
                 <ChordCompositionPanel

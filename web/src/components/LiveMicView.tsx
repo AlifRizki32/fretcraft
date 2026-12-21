@@ -1456,9 +1456,11 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
               active={Boolean(micActive && latestUpdate?.tuningActive)}
             />
           </div>
+        </div>
 
-          {/* Clean Recent Chords History (no narrated "click tile" instruction or repeated tuning) */}
-          <div className="zone-section">
+        {/* Right Column: Original Trapezoidal Recent Chords + Fretboard + Flat Notes Table + Guitar Setup */}
+        <div className="workbench-secondary">
+          <div className="history-zone">
             <h2 className="section-title">{t('live.recentTiles')}</h2>
             <div className="prog-tiles-grid" data-testid="recent-chords-strip">
               {[0, 1, 2, 3].map((idx) => {
@@ -1475,28 +1477,29 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
                     className={`prog-tile-wrap ${isAct ? 'active' : ''}`}
                     data-testid={`recent-chord-tile-${idx}`}
                   >
-                    <span className="prog-tile" data-testid={`recent-chord-symbol-${idx}`}>
+                    <div className="prog-tile" data-testid={`recent-chord-symbol-${idx}`}>
                       {entry ? entry.symbol : '—'}
+                    </div>
+                    <span className="prog-tile-caption">
+                      {t('live.stepLabel')} {idx + 1}
                     </span>
-                    <span className="prog-tile-caption mono">{idx + 1}</span>
                   </button>
                 );
               })}
             </div>
           </div>
-        </div>
 
-        {/* Right Column: Guitar Fingering Promoted Above the Fold + Flat Notes Table + Guitar Setup */}
-        <div className="workbench-secondary">
-          <FretboardSvg
-            voicing={displayedVoicing}
-            chordSymbol={displayedSymbol === '—' ? tentativeSymbol : displayedSymbol}
-            harteLabel={displayedHarte}
-            tuning={tuning}
-            capo={capo}
-            labelMode={labelMode}
-            onChangeLabelMode={(next) => onUpdateUserPrefs({ labelMode: next })}
-          />
+          <div className="zone-section">
+            <FretboardSvg
+              voicing={displayedVoicing}
+              chordSymbol={displayedSymbol === '—' ? tentativeSymbol : displayedSymbol}
+              harteLabel={displayedHarte}
+              tuning={tuning}
+              capo={capo}
+              labelMode={labelMode}
+              onChangeLabelMode={(next) => onUpdateUserPrefs({ labelMode: next })}
+            />
+          </div>
 
           <div className="zone-section">
             <ChordCompositionPanel

@@ -1,8 +1,8 @@
 /* ==========================================================================
    FretCraft Studio — Luthier's Bench Materiality Layer
    Honest acoustic guitar materials: ebony/rosewood grain, nickel-silver fret
-   wire, bone nut, warm tobacco sunburst primary CTA, and subtle motion.
-   Zero decorative dots/hairlines on headings, zero floating ornaments.
+   wire, bone nut, pointer-driven 3D vinyl tilt, tilted fret-inlay history
+   tiles, warm tobacco sunburst CTA, and zero decorative heading dots.
    ========================================================================== */
 
 :root {
@@ -189,23 +189,110 @@
 }
 
 /* --------------------------------------------------------------------------
-   4. Chord Monitor: restrained pointer tilt & strum sheen
+   4. Vinyl: pointer-driven 3D tilt, specular glint, medallion parallax, strum ripple
    -------------------------------------------------------------------------- */
-.chord-monitor {
+.vinyl-plinth {
+  perspective: 1100px;
   background:
     var(--grain-fine),
-    radial-gradient(ellipse 85% 60% at 50% 0%, rgba(215, 180, 110, 0.08) 0%, transparent 72%),
-    linear-gradient(180deg, #17120E 0%, #0D0A08 100%);
-  transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
-  transition: transform 650ms cubic-bezier(0.2, 0.8, 0.2, 1), border-color 180ms ease;
+    radial-gradient(circle at 50% 25%, rgba(224, 191, 120, 0.08) 0%, transparent 70%),
+    linear-gradient(180deg, #17120F 0%, #0D0A08 100%);
 }
 
-.chord-monitor[data-tilting] {
+.vinyl-stage {
+  transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  transition: transform 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.vinyl-stage[data-tilting] {
   transition-duration: 140ms;
 }
 
+.vinyl-specular {
+  position: absolute;
+  inset: 9px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  background: radial-gradient(
+    circle at var(--spec-x, 50%) var(--spec-y, 30%),
+    rgba(255, 244, 214, 0.17) 0%,
+    rgba(255, 244, 214, 0.05) 22%,
+    transparent 46%
+  );
+  transition: opacity 420ms ease;
+}
+
+.vinyl-stage[data-tilting] .vinyl-specular {
+  opacity: 1;
+}
+
+.vinyl-center-label {
+  translate: var(--par-x, 0px) var(--par-y, 0px);
+  transition: translate 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.vinyl-stage[data-tilting] .vinyl-center-label {
+  transition-duration: 140ms;
+}
+
+.strum-ripple {
+  position: absolute;
+  inset: 22%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0;
+  border: 1.5px solid rgba(247, 231, 189, 0.6);
+}
+
+.strum-ripple::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1px solid rgba(239, 230, 210, 0.45);
+  opacity: 0;
+}
+
 /* --------------------------------------------------------------------------
-   5. Primary CTA: warm sunburst lacquer + tactile press
+   5. Recent-chord tiles as tilted fret-inlay blocks
+   -------------------------------------------------------------------------- */
+.prog-tiles-grid {
+  perspective: 720px;
+}
+
+.prog-tile-wrap {
+  position: relative;
+  transform-origin: 50% 100%;
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 150ms ease,
+    background 150ms ease,
+    box-shadow 220ms ease;
+}
+
+.prog-tile-wrap.active::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pearl);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 8px rgba(239, 230, 210, 0.5);
+}
+
+.prog-tile {
+  background:
+    repeating-linear-gradient(90.5deg, rgba(255, 214, 160, 0.03) 0 2px, transparent 2px 8px),
+    linear-gradient(180deg, #2A1C13 0%, #180F0A 100%);
+}
+
+/* --------------------------------------------------------------------------
+   6. Primary CTA: warm sunburst lacquer + tactile press
    -------------------------------------------------------------------------- */
 .brass-cta-btn:not(.danger) {
   background: var(--sunburst);
@@ -226,7 +313,7 @@
 }
 
 /* --------------------------------------------------------------------------
-   6. Restrained Motion (honors prefers-reduced-motion)
+   7. Restrained Motion (honors prefers-reduced-motion)
    -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: no-preference) {
   .sf-vibe {
@@ -238,8 +325,12 @@
     transition: left 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
-  .monitor-strum-sheen {
-    animation: monitorSheen 680ms ease-out both;
+  .strum-ripple {
+    animation: strumRipple 1000ms cubic-bezier(0.15, 0.7, 0.3, 1) both;
+  }
+
+  .strum-ripple::after {
+    animation: strumRipple 1150ms cubic-bezier(0.15, 0.7, 0.3, 1) 150ms both;
   }
 }
 
@@ -257,22 +348,34 @@
   to { opacity: 1; scale: 1; }
 }
 
-@keyframes monitorSheen {
-  0% { opacity: 0.85; transform: scale(0.92); }
-  100% { opacity: 0; transform: scale(1.08); }
+@keyframes strumRipple {
+  0% { opacity: 0.75; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.72); }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .prog-tile-wrap:hover:not(:disabled),
+  .prog-tile-wrap:focus-visible {
+    transform: rotateX(8deg) translateY(-2px);
+    box-shadow: 0 14px 22px -14px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(224, 191, 120, 0.18);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chord-monitor {
+  .vinyl-stage,
+  .vinyl-center-label {
     transform: none;
+    translate: none;
     transition: none;
   }
 
-  .monitor-strum-sheen,
+  .vinyl-specular,
+  .strum-ripple,
   .sf-vibe {
     display: none;
   }
 
+  .prog-tile-wrap,
   .sf-string,
   .sf-finger {
     transition: none;

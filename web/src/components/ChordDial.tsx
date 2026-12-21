@@ -20,10 +20,9 @@ interface ChordDialProps {
 }
 
 /**
- * Compact Guitar Studio Chord Monitor (boutique tuner-pedal / tube-amp display aesthetic).
- * Replaces the oversized vinyl turntable platter so the fretboard diagram fits directly
- * beside the active chord readout above the fold, while guaranteeing zero truncation on
- * long symbols (`F#maj7/C#`) via `chordFontScale` + `ResizeObserver`.
+ * Luxury Analog Vinyl & Satin Champagne Brass Chord Dial centerpiece.
+ * Scales dynamically via `--dial-size` and guarantees any chord symbol (up to 9+ chars)
+ * fits cleanly inside the center medallion without truncation or ellipsis.
  */
 export const ChordDial: React.FC<ChordDialProps> = memo(({
   chordSymbol,
@@ -41,11 +40,10 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
   symbolTestId,
   cardTestId,
 }) => {
-  const frameRef = useRef<HTMLDivElement | null>(null);
+  const labelRef = useRef<HTMLDivElement | null>(null);
   const symbolRef = useRef<HTMLDivElement | null>(null);
-  const stageRef = useTilt3D<HTMLDivElement>(3);
-  const isMusicalChord = chordSymbol !== 'N' && chordSymbol !== '—';
-  const showStrumWave = active && isMusicalChord;
+  const stageRef = useTilt3D<HTMLDivElement>(6);
+  const showStrumRipple = active && chordSymbol !== 'N' && chordSymbol !== '—';
 
   const fitSymbol = useCallback(() => {
     const el = symbolRef.current;
@@ -64,12 +62,12 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
   }, []);
 
   useEffect(() => {
-    const container = frameRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return;
+    const labelEl = labelRef.current;
+    if (!labelEl || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       fitSymbol();
     });
-    observer.observe(container);
+    observer.observe(labelEl);
     return () => observer.disconnect();
   }, [fitSymbol]);
 
@@ -91,56 +89,92 @@ export const ChordDial: React.FC<ChordDialProps> = memo(({
     statusTone === 'emerald' ? 'tone-sage' : statusTone === 'brass' ? 'tone-brass' : 'tone-muted';
 
   return (
-    <div className="chord-monitor-wrap">
+    <div className="vinyl-plinth">
       <div
         ref={stageRef}
-        className={`chord-monitor ${active ? 'active' : ''} ${spinning ? 'is-live' : ''} ${analyzing ? 'analyzing' : ''}`}
+        className={`vinyl-stage ${active ? 'active' : ''} ${spinning ? 'spinning' : ''} ${analyzing ? 'analyzing' : ''}`}
         data-testid={cardTestId}
       >
-        <div className="chord-monitor-top">
-          <span className="chord-monitor-mode">
-            {spinning && <span className="live-pulse-dot" aria-hidden="true" />}
-            <span>{eyebrow}</span>
-          </span>
-
-          <div className="chord-monitor-flags">
-            {statusTag && (
-              <span
-                className={`monitor-status-text ${statusToneClass}`}
-                data-testid={
-                  analyzing
-                    ? 'analyzing-status-badge'
-                    : latched
-                      ? 'latched-chord-badge'
-                      : 'dial-status-badge'
-                }
-              >
-                {statusTag}
-              </span>
-            )}
-            {micQuietNote && (
-              <span className="monitor-status-text tone-muted mono" data-testid="mic-quiet-indicator">
-                {micQuietNote}
-              </span>
-            )}
-          </div>
+        <div className="vinyl-platter-ring" aria-hidden="true" />
+        <div className="vinyl-strobe-ring" aria-hidden="true">
+          <div className="vinyl-disc" />
         </div>
+        <div className="vinyl-sheen" aria-hidden="true" />
+        <div className="vinyl-specular" aria-hidden="true" />
+        {showStrumRipple && <span key={chordSymbol} className="strum-ripple" aria-hidden="true" />}
 
-        <div ref={frameRef} className="chord-monitor-body">
-          {showStrumWave && (
-            <span key={chordSymbol} className="monitor-strum-sheen" aria-hidden="true" />
-          )}
+        {/* Subtle Satin Champagne Pivot Tonearm Accent */}
+        <svg className="vinyl-tonearm" viewBox="0 0 80 170" aria-hidden="true">
+          <circle cx="58" cy="18" r="11.5" fill="#1F1711" stroke="#E5C682" strokeWidth="2.2" />
+          <circle cx="58" cy="18" r="4.5" fill="#F5E3B3" />
+          <path
+            d="M58 22 L46 112 L34 134"
+            fill="none"
+            stroke="url(#brassArmGrad)"
+            strokeWidth="4.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <rect
+            x="25"
+            y="130"
+            width="13"
+            height="19"
+            rx="3"
+            transform="rotate(24 32 140)"
+            fill="#1A130F"
+            stroke="#E5C682"
+            strokeWidth="1.5"
+          />
+          <circle cx="30" cy="145" r="2.2" fill="#8DA878" />
+          <defs>
+            <linearGradient id="brassArmGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#FAF0CE" />
+              <stop offset="50%" stopColor="#DFBC74" />
+              <stop offset="100%" stopColor="#8F6E2E" />
+            </linearGradient>
+          </defs>
+        </svg>
+
+        {/* Satin Champagne Brass Center Medallion */}
+        <div ref={labelRef} className="vinyl-center-label">
+          <div className="vinyl-spindle" aria-hidden="true" />
+          <span className="vinyl-label-eyebrow">{eyebrow}</span>
           <div
             ref={symbolRef}
-            className={`chord-monitor-symbol ${isMusicalChord ? '' : 'is-empty'}`}
-            style={{ fontSize: `calc(var(--monitor-symbol-base) * ${fontScale})` }}
+            className="vinyl-chord-big"
+            style={{ fontSize: `calc(var(--dial-size) * 0.2 * ${fontScale})` }}
             data-testid={symbolTestId}
           >
             {chordSymbol}
           </div>
-          <div className="chord-monitor-subtitle">{subtitle}</div>
+          <span className="vinyl-chord-sub">{subtitle}</span>
         </div>
       </div>
+
+      {(statusTag || micQuietNote || latched) && (
+        <div className="vinyl-status-strip">
+          {statusTag && (
+            <span
+              className={`monitor-status-text ${statusToneClass}`}
+              data-testid={
+                analyzing
+                  ? 'analyzing-status-badge'
+                  : latched
+                    ? 'latched-chord-badge'
+                    : 'dial-status-badge'
+              }
+            >
+              {statusTag}
+            </span>
+          )}
+          {micQuietNote && (
+            <span className="monitor-status-text tone-muted mono" data-testid="mic-quiet-indicator">
+              {micQuietNote}
+            </span>
+          )}
+        </div>
+      )}
 
       {twoStageStatusText && (
         <p className="ts-status-line" data-testid="two-stage-status-line">
