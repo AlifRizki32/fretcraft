@@ -41,7 +41,11 @@ export const Navbar: React.FC<NavbarProps> = ({
         ? `${t('app.aiLoading')} ${pct}%`
         : t('app.aiLoading');
 
-  const dotClass = modelStatus.error ? 'error' : activeSlotReady ? '' : 'loading';
+  const statusToneClass = modelStatus.error
+    ? 'is-error'
+    : activeSlotReady
+      ? 'is-ready'
+      : 'is-loading';
 
   return (
     <header className="studio-navbar">
@@ -51,7 +55,6 @@ export const Navbar: React.FC<NavbarProps> = ({
         onClick={() => onNavigate('live')}
         aria-label={t('app.brand')}
       >
-        <span className="brand-eyebrow">{t('app.eyebrow')}</span>
         <div className="brand-title-row">
           <img src="/favicon.svg" alt="FretCraft" className="brand-logo" />
           <h1 className="brand-serif-title">{t('app.brand')}</h1>
@@ -85,24 +88,23 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         <button
           type="button"
-          className={`ai-status-pill ${aiDrawerOpen ? 'open' : ''}`}
+          className={`ai-status-btn ${statusToneClass} ${aiDrawerOpen ? 'open' : ''}`}
           onClick={onToggleAiDrawer}
           aria-expanded={aiDrawerOpen}
           title={t('app.aiSettings')}
           data-testid="ai-settings-toggle"
         >
-          <span className={`status-dot ${dotClass}`} aria-hidden="true" />
           <span>{statusText}</span>
           {activeSlotReady && modelStatus.sha256Verified && (
             <span
-              className="status-chip-mini"
+              className="status-verified-mark"
               data-testid="model-sha-badge"
               title={t('model.shaVerified')}
             >
               ✓
             </span>
           )}
-          <span style={{ opacity: 0.6, fontSize: '0.68rem' }} aria-hidden="true">
+          <span className="nav-caret" aria-hidden="true">
             {aiDrawerOpen ? '▴' : '▾'}
           </span>
         </button>

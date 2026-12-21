@@ -15,8 +15,9 @@ interface FretboardSvgProps {
 }
 
 /**
- * Interactive Rosewood & Satin Brass SVG Guitar Fretboard rendering 6 strings (`low -> high`),
- * Capo indicator, open/muted markers, note/finger/interval dot overlays, and barre arcs.
+ * Rosewood & Satin Brass SVG Guitar Fretboard rendering 6 strings (`low -> high`),
+ * Capo bar, warm sage open rings, terracotta muted markers, note/finger/interval overlays,
+ * and plain calm metadata without excessive pill badges.
  */
 export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
   voicing,
@@ -57,12 +58,12 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
   const barreStartStr = hasBarreBar ? Math.min(...barreStrings) : 0;
   const barreEndStr = hasBarreBar ? Math.max(...barreStrings) : 0;
 
-  const width = 292;
-  const height = 278;
+  const width = 296;
+  const height = 274;
   const leftPad = 48;
   const rightPad = 24;
-  const topPad = 48;
-  const bottomPad = 36;
+  const topPad = 46;
+  const bottomPad = 34;
   const gridWidth = width - leftPad - rightPad;
   const gridHeight = height - topPad - bottomPad;
   const stringGap = gridWidth / 5;
@@ -82,68 +83,63 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
     }
   };
 
+  const barreText = voicing
+    ? voicing.barre === 'full'
+      ? t('fretboard.barreFull')
+      : voicing.barre === 'partial'
+        ? t('fretboard.barrePartial')
+        : t('fretboard.noBarre')
+    : '';
+
   return (
     <div className="fretboard-card">
-      <div className="conf-row" style={{ marginBottom: 0, flexWrap: 'wrap' }}>
-        <span className="micro-label">{t('fretboard.title')}</span>
-        <div className="pill-group">
-          <button
-            type="button"
-            className="dark-btn"
-            style={{ padding: '3px 9px', fontSize: '0.71rem' }}
-            onClick={cycleLabelMode}
-            data-testid="fretboard-label-toggle"
-          >
-            {labelMode === 'notes'
-              ? t('fretboard.labelNotes')
-              : labelMode === 'fingers'
-                ? t('fretboard.labelFingers')
-                : t('fretboard.labelIntervals')}
-          </button>
-          <span className="badge badge-blue mono">
+      <div className="fretboard-head">
+        <div className="fretboard-title-row">
+          <h2 className="section-title">{t('fretboard.title')}</h2>
+          <span className="fretboard-tuning-text mono">
             {tuningInfo.notes.join('-')}
-            {activeCapo > 0 ? ` · ${t('fretboard.capoFret')} ${activeCapo}` : ''}
+            {activeCapo > 0 ? `, ${t('fretboard.capoFret')} ${activeCapo}` : ''}
           </span>
         </div>
+
+        <button
+          type="button"
+          className="subtle-inline-btn"
+          onClick={cycleLabelMode}
+          data-testid="fretboard-label-toggle"
+        >
+          {labelMode === 'notes'
+            ? t('fretboard.labelNotes')
+            : labelMode === 'fingers'
+              ? t('fretboard.labelFingers')
+              : t('fretboard.labelIntervals')}
+        </button>
       </div>
 
       <div className="fretboard-svg-wrap">
         {!voicing || chordSymbol === 'N' ? (
-          <div
-            style={{
-              height: 236,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              textAlign: 'center',
-              color: 'var(--ivory-muted)',
-              padding: '0 18px',
-              fontSize: '0.82rem',
-            }}
-          >
-            {t('fretboard.empty')}
-          </div>
+          <div className="fretboard-empty-state">{t('fretboard.empty')}</div>
         ) : (
           <svg
             viewBox={`0 0 ${width} ${height}`}
             width="100%"
-            style={{ maxWidth: 292, height: 'auto' }}
+            style={{ maxWidth: 304, height: 'auto' }}
             role="img"
             aria-label={`${chordSymbol} fretboard diagram`}
           >
-            {/* Rosewood Fingerboard Backdrop */}
             <defs>
               <linearGradient id={`fbRose-${gradId}`} x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="#1C120C" />
-                <stop offset="50%" stopColor="#2C1C13" />
-                <stop offset="100%" stopColor="#1C120C" />
+                <stop offset="0%" stopColor="#1B120C" />
+                <stop offset="50%" stopColor="#2A1B12" />
+                <stop offset="100%" stopColor="#1B120C" />
               </linearGradient>
               <radialGradient id={`fbPearl-${gradId}`} cx="0.35" cy="0.3" r="0.75">
-                <stop offset="0%" stopColor="#FFFDF6" />
-                <stop offset="45%" stopColor="#E3E0D6" />
-                <stop offset="100%" stopColor="#A9A194" />
+                <stop offset="0%" stopColor="#FBF8F0" />
+                <stop offset="48%" stopColor="#DDD8CC" />
+                <stop offset="100%" stopColor="#A2998A" />
               </radialGradient>
             </defs>
+
             <rect
               x={leftPad - 8}
               y={topPad}
@@ -151,11 +147,10 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
               height={gridHeight}
               rx={5}
               fill={`url(#fbRose-${gradId})`}
-              stroke="#3E2D20"
-              strokeWidth={1.2}
+              stroke="#3B2B1F"
+              strokeWidth={1.1}
             />
 
-            {/* Decorative mother-of-pearl position inlays (frets 3/5/7/9/12) */}
             {Array.from({ length: numVisibleFrets }, (_, i) => {
               const absFret = startFret + i + activeCapo;
               if (![3, 5, 7, 9, 12, 15].includes(absFret)) return null;
@@ -164,15 +159,14 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                   key={`inlay-${i}`}
                   cx={leftPad + gridWidth / 2}
                   cy={topPad + (i + 0.5) * fretGap}
-                  r={5}
+                  r={4.8}
                   fill={`url(#fbPearl-${gradId})`}
-                  opacity={0.32}
+                  opacity={0.3}
                   aria-hidden="true"
                 />
               );
             })}
 
-            {/* Ivory Bone Nut or Satin Brass Capo Bar */}
             {startFret === 1 ? (
               <rect
                 x={leftPad - 4}
@@ -180,7 +174,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                 width={gridWidth + 8}
                 height={activeCapo > 0 ? 10 : 6}
                 rx={3}
-                fill={activeCapo > 0 ? '#DDBB74' : '#F6EFE2'}
+                fill={activeCapo > 0 ? '#D7B46E' : '#EFE7D8'}
               />
             ) : (
               <text
@@ -189,13 +183,12 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                 textAnchor="end"
                 fontSize="12"
                 fontWeight="800"
-                fill="#DDBB74"
+                fill="#D7B46E"
               >
                 {startFret + activeCapo}fr
               </text>
             )}
 
-            {/* Satin Brass Fret Wires */}
             {Array.from({ length: numVisibleFrets + 1 }, (_, i) => (
               <line
                 key={`fret-${i}`}
@@ -203,12 +196,11 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                 y1={fretLineY(i)}
                 x2={leftPad + gridWidth + 2}
                 y2={fretLineY(i)}
-                stroke={i === 0 ? '#DDBB74' : '#AEB3BA'}
-                strokeWidth={i === 0 ? 2 : 1.6}
+                stroke={i === 0 ? '#D7B46E' : '#A6ACB3'}
+                strokeWidth={i === 0 ? 2 : 1.5}
               />
             ))}
 
-            {/* Fret Numbers on Left Margin */}
             {Array.from({ length: numVisibleFrets }, (_, i) => {
               const absFret = startFret + i + activeCapo;
               return (
@@ -218,14 +210,13 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                   y={topPad + (i + 0.58) * fretGap}
                   fontSize="10"
                   fontWeight="700"
-                  fill="#A68D64"
+                  fill="#9E8968"
                 >
                   {absFret}
                 </text>
               );
             })}
 
-            {/* 6 Wound Brass / Silver Guitar Strings */}
             {Array.from({ length: 6 }, (_, s) => (
               <line
                 key={`str-${s}`}
@@ -233,12 +224,11 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                 y1={topPad}
                 x2={stringX(s)}
                 y2={topPad + gridHeight}
-                stroke={s < 3 ? '#B99254' : '#CFD3D8'}
+                stroke={s < 3 ? '#B48D52' : '#C8CCD1'}
                 strokeWidth={2.4 - s * 0.26}
               />
             ))}
 
-            {/* Satin Gold Barre Arc */}
             {hasBarreBar && minPosFret >= startFret && minPosFret < startFret + numVisibleFrets && (
               <rect
                 x={stringX(barreStartStr) - 11}
@@ -246,13 +236,12 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                 width={stringX(barreEndStr) - stringX(barreStartStr) + 22}
                 height={22}
                 rx={11}
-                fill="rgba(221, 187, 116, 0.24)"
-                stroke="#F3DFAC"
-                strokeWidth={1.6}
+                fill="rgba(215, 180, 110, 0.24)"
+                stroke="#EDD9AA"
+                strokeWidth={1.5}
               />
             )}
 
-            {/* Open (O), Muted (X), and Fretted Gold Dots */}
             {voicing.frets.map((fret, s) => {
               const x = stringX(s);
               const sn = stringNotes[s];
@@ -260,21 +249,21 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                 return (
                   <g key={`m-${s}`}>
                     <line
-                      x1={x - 5}
-                      y1={topPad - 24}
-                      x2={x + 5}
-                      y2={topPad - 14}
-                      stroke="#E86876"
-                      strokeWidth={2}
+                      x1={x - 4.8}
+                      y1={topPad - 23}
+                      x2={x + 4.8}
+                      y2={topPad - 13.4}
+                      stroke="#C96B5B"
+                      strokeWidth={1.9}
                       strokeLinecap="round"
                     />
                     <line
-                      x1={x + 5}
-                      y1={topPad - 24}
-                      x2={x - 5}
-                      y2={topPad - 14}
-                      stroke="#E86876"
-                      strokeWidth={2}
+                      x1={x + 4.8}
+                      y1={topPad - 23}
+                      x2={x - 4.8}
+                      y2={topPad - 13.4}
+                      stroke="#C96B5B"
+                      strokeWidth={1.9}
                       strokeLinecap="round"
                     />
                   </g>
@@ -285,20 +274,20 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                   <g key={`o-${s}`}>
                     <circle
                       cx={x}
-                      cy={topPad - 19}
-                      r={6.2}
-                      fill={sn?.isRoot ? '#38CFA0' : 'none'}
-                      stroke="#38CFA0"
-                      strokeWidth={2.1}
+                      cy={topPad - 18.5}
+                      r={6}
+                      fill={sn?.isRoot ? '#8DA878' : 'none'}
+                      stroke="#8DA878"
+                      strokeWidth={2}
                     />
                     {labelMode !== 'fingers' && sn?.note && (
                       <text
                         x={x}
-                        y={topPad - 30}
+                        y={topPad - 29}
                         textAnchor="middle"
                         fontSize="9"
                         fontWeight="800"
-                        fill="#F6EFE2"
+                        fill="#EFE7D8"
                       >
                         {labelMode === 'notes' ? sn.note : (sn.interval ?? '')}
                       </text>
@@ -325,7 +314,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                     cx={x}
                     cy={y}
                     r={11.5}
-                    fill={sn?.isRoot ? '#F3DFAC' : '#DDBB74'}
+                    fill={sn?.isRoot ? '#F3DFB0' : '#D7B46E'}
                     stroke="#18120C"
                     strokeWidth={1.6}
                   />
@@ -345,7 +334,6 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
               );
             })}
 
-            {/* String Tuning Names Along Bottom */}
             {tuningInfo.notes.map((note, s) => (
               <text
                 key={`tn-${s}`}
@@ -354,7 +342,7 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
                 textAnchor="middle"
                 fontSize="11"
                 fontWeight="700"
-                fill="#DDBB74"
+                fill="#D7B46E"
               >
                 {note}
               </text>
@@ -364,17 +352,12 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
       </div>
 
       {voicing && chordSymbol !== 'N' && (
-        <div className="fretboard-meta">
-          <span className={`badge ${voicing.is_open_anchor ? 'badge-teal' : 'badge-neutral'}`}>
+        <div className="fretboard-meta-line">
+          <span>
             {voicing.is_open_anchor ? t('fretboard.openAnchor') : t('fretboard.algorithmic')}
           </span>
-          <span className="badge badge-neutral">
-            {voicing.barre === 'full'
-              ? t('fretboard.barreFull')
-              : voicing.barre === 'partial'
-                ? t('fretboard.barrePartial')
-                : t('fretboard.noBarre')}
-          </span>
+          <span className="meta-sep" aria-hidden="true">/</span>
+          <span>{barreText}</span>
         </div>
       )}
     </div>

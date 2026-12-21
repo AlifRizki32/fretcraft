@@ -22,21 +22,21 @@ export const VuMeter: React.FC<VuMeterProps> = ({
   const litCount = Math.round(normalized * segments);
 
   const statusInfo = (() => {
-    if (!active) return { cls: 'badge-neutral', text: t('live.vuIdle') };
-    if (clipped || dbfs >= -1.5) return { cls: 'badge-red', text: t('live.vuClipping') };
-    if (dbfs < -45) return { cls: 'badge-amber', text: t('live.vuTooQuiet') };
-    return { cls: 'badge-teal', text: t('live.vuOptimal') };
+    if (!active) return { cls: 'tone-muted', text: t('live.vuIdle') };
+    if (clipped || dbfs >= -1.5) return { cls: 'tone-brick', text: t('live.vuClipping') };
+    if (dbfs < -45) return { cls: 'tone-amber', text: t('live.vuTooQuiet') };
+    return { cls: 'tone-sage', text: t('live.vuOptimal') };
   })();
 
   return (
-    <div className="console-bay-compact" title={active ? `${dbfs.toFixed(1)} dBFS` : undefined}>
-      <div className="conf-row" style={{ flexWrap: 'wrap', gap: 5 }}>
-        <span className="micro-label">{t('live.vuTitle')}</span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-          <span className={`badge ${statusInfo.cls}`}>{statusInfo.text}</span>
+    <div className="instrument-meter-row" title={active ? `${dbfs.toFixed(1)} dBFS` : undefined}>
+      <div className="meter-head">
+        <span className="meter-label">{t('live.vuTitle')}</span>
+        <div className="meter-status-group">
+          <span className={`meter-status-text ${statusInfo.cls}`}>{statusInfo.text}</span>
           {active && (
             <span
-              className={`badge ${!gateEnabled || gateOpen ? 'badge-teal' : 'badge-amber'}`}
+              className={`meter-status-text ${!gateEnabled || gateOpen ? 'tone-sage' : 'tone-amber'}`}
               data-testid="gate-status-badge"
             >
               {!gateEnabled || gateOpen ? t('live.gateOpen') : t('live.gateClosed')}

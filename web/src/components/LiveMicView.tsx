@@ -1326,167 +1326,179 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
         </div>
       )}
 
-      {/* Main Musical Stage: Balanced 2-Column Hero */}
-      <div className="console-bay">
-        <StringField active={micActive} pluckKey={displayedSymbol} voicing={displayedVoicing} />
-        <div className="studio-hero-grid">
-          {/* Left Column: Minimalist Vinyl Dial + Zero-Click Start Mic + Live Gauges */}
-          <div className="dial-column">
-            <ChordDial
-              chordSymbol={displayedSymbol}
-              eyebrow="LIVE MIC"
-              subtitle={dialSubtitle}
-              active={micActive || isLatchedDisplay}
-              spinning={Boolean(
-                micActive &&
-                  displayedSymbol !== 'N' &&
-                  displayedSymbol !== '—' &&
-                  (isTwoStage ? latestUpdate?.gateOpen : true)
-              )}
-              analyzing={isAnalyzing}
-              latched={isLatchedDisplay}
-              statusTag={dialStatusTag}
-              statusTone={dialStatusTone}
-              micQuietNote={micQuietNote}
-              twoStageStatusText={twoStageStatusText}
-              twoStageRejectHint={twoStageRejectHintText}
-              symbolTestId="committed-chord-symbol"
-              cardTestId="committed-chord-card"
-            />
+      {/* Open 2-Column Luthier Workbench (no giant outer card-in-card nesting) */}
+      <StringField active={micActive} pluckKey={displayedSymbol} voicing={displayedVoicing} />
 
-            <div className="transport-console">
-              {/* Zero-Click Primary Action Row: Start/Stop Mic + Conditional Reset ONLY */}
-              <div className="primary-action-row">
-                <button
-                  type="button"
-                  className={`brass-cta-btn ${micActive ? 'danger' : ''}`}
-                  onClick={micActive ? stopMicPipeline : () => void startMicPipeline()}
-                  disabled={!modelReady && !micActive}
-                  data-testid="live-mic-toggle"
+      <div className="workbench-grid">
+        {/* Left Column: Guitar Chord Monitor + Mic CTA + Aligned Meters + Chord History */}
+        <div className="workbench-primary">
+          <ChordDial
+            chordSymbol={displayedSymbol}
+            eyebrow={t('nav.live')}
+            subtitle={dialSubtitle}
+            active={micActive || isLatchedDisplay}
+            spinning={Boolean(
+              micActive &&
+                displayedSymbol !== 'N' &&
+                displayedSymbol !== '—' &&
+                (isTwoStage ? latestUpdate?.gateOpen : true)
+            )}
+            analyzing={isAnalyzing}
+            latched={isLatchedDisplay}
+            statusTag={dialStatusTag}
+            statusTone={dialStatusTone}
+            micQuietNote={micQuietNote}
+            twoStageStatusText={twoStageStatusText}
+            twoStageRejectHint={twoStageRejectHintText}
+            symbolTestId="committed-chord-symbol"
+            cardTestId="committed-chord-card"
+          />
+
+          <div className="primary-action-row">
+            <button
+              type="button"
+              className={`brass-cta-btn ${micActive ? 'danger' : ''}`}
+              onClick={micActive ? stopMicPipeline : () => void startMicPipeline()}
+              disabled={!modelReady && !micActive}
+              data-testid="live-mic-toggle"
+            >
+              {micActive ? (
+                <span className="live-btn-dot" aria-hidden="true" />
+              ) : (
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
                 >
-                  <span aria-hidden="true">{micActive ? '■' : '●'}</span>
-                  <span>{micActive ? t('live.stopMic') : t('live.startMic')}</span>
-                </button>
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 10a7 7 0 0 0 14 0" />
+                  <line x1="12" y1="17" x2="12" y2="22" />
+                  <line x1="8" y1="22" x2="16" y2="22" />
+                </svg>
+              )}
+              <span>{micActive ? t('live.stopMic') : t('live.startMic')}</span>
+            </button>
 
-                {(isLatchedDisplay || recentChords.length > 0) && (
-                  <button
-                    type="button"
-                    className="dark-btn"
-                    onClick={handleResetLatch}
-                    data-testid="reset-latch-btn"
-                  >
-                    {t('live.resetLatch')}
-                  </button>
-                )}
-              </div>
-
-              {/* Quiet Detection Readout + Confidence */}
-              <div className="quiet-readout" data-testid="tentative-chord-card">
-                <div className="quiet-readout-row">
-                  <span>
-                    {t('live.tentative')}:{' '}
-                    <strong data-testid="tentative-chord-symbol">{tentativeSymbol}</strong>
-                    {confAlt.showAlt ? (
-                      <span
-                        data-testid="tentative-alt-hint"
-                        style={{ color: 'var(--ivory-muted)', marginLeft: 10 }}
-                      >
-                        {t('live.top2Hint')}: {confAlt.altSymbol}
-                      </span>
-                    ) : confAlt.isWaiting ? (
-                      <span style={{ color: 'var(--ivory-muted)', marginLeft: 10 }}>
-                        {t('live.waitingForStrum')}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span
-                    className="mono"
-                    data-testid="tentative-confidence-pct"
-                    style={{
-                      fontWeight: 700,
-                      color: confAlt.isWaiting ? 'var(--ivory-muted)' : 'var(--brass-light)',
-                    }}
-                  >
-                    {confAlt.barPercent}%
-                  </span>
-                </div>
-                <div className="conf-bar-bg">
-                  <div
-                    className="conf-bar-fill"
-                    style={{
-                      width: `${confAlt.barPercent}%`,
-                      opacity: confAlt.barPercent === 0 ? 0.25 : 1,
-                    }}
-                  />
-                </div>
-                {latestUpdate?.soloLikely && micActive && (
-                  <span className="badge badge-amber" style={{ alignSelf: 'flex-start' }}>
-                    {t('live.soloBadge')}
-                  </span>
-                )}
-              </div>
-
-              {/* Compact Side-by-Side Volume & Tuner */}
-              <div className="sub-grid-2">
-                <VuMeter
-                  dbfs={vuState.dbfs}
-                  clipped={vuState.clipped}
-                  active={micActive}
-                  gateOpen={latestUpdate?.gateOpen ?? false}
-                  gateEnabled={noiseGate.gateEnabled}
-                />
-                <LiveTunerBadge
-                  cents={latestUpdate?.tuningCents ?? 0}
-                  confidence={latestUpdate?.tuningConfidence ?? 0}
-                  active={Boolean(micActive && latestUpdate?.tuningActive)}
-                />
-              </div>
-            </div>
+            {(isLatchedDisplay || recentChords.length > 0) && (
+              <button
+                type="button"
+                className="dark-btn"
+                onClick={handleResetLatch}
+                data-testid="reset-latch-btn"
+              >
+                {t('live.resetLatch')}
+              </button>
+            )}
           </div>
 
-          {/* Right Column: Recent Chords + Chord Notes + Streamlined 4-Control Guitar Setup */}
-          <div className="controls-column">
-            <div className="calm-card">
-              <div className="conf-row" style={{ marginBottom: 10, flexWrap: 'wrap' }}>
-                <span className="micro-label">
-                  {t('live.recentTiles')}
-                  {recentChords.length > 0 ? ` · ${t('live.clickTileHint')}` : ''}
-                </span>
-                <span
-                  className="mono"
-                  style={{ fontSize: '0.72rem', color: 'var(--ivory-muted)', whiteSpace: 'nowrap' }}
-                >
-                  {TUNING_META[tuning].notes.join('-')}
-                  {capo > 0 ? ` · Capo\u00A0${capo}` : ''}
-                </span>
-              </div>
-              <div className="prog-tiles-grid" data-testid="recent-chords-strip">
-                {[0, 1, 2, 3].map((idx) => {
-                  const entry = recentChords[idx];
-                  const isAct = idx === activeTileIdx && activeTileIdx >= 0;
-                  return (
-                    <button
-                      type="button"
-                      key={idx}
-                      disabled={!entry}
-                      onClick={() =>
-                        entry && setSelectedHistoryIdx((prev) => (prev === idx ? null : idx))
-                      }
-                      className={`prog-tile-wrap ${isAct ? 'active' : ''}`}
-                      data-testid={`recent-chord-tile-${idx}`}
-                    >
-                      <div className="prog-tile" data-testid={`recent-chord-symbol-${idx}`}>
-                        {entry ? entry.symbol : '—'}
-                      </div>
-                      <span className="prog-tile-caption">
-                        {t('live.stepLabel')} {idx + 1}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+          {/* Flat Detection Readout & Confidence Bar */}
+          <div className="inline-readout-block" data-testid="tentative-chord-card">
+            <div className="quiet-readout-row">
+              <span>
+                {t('live.tentative')}:{' '}
+                <strong data-testid="tentative-chord-symbol">{tentativeSymbol}</strong>
+                {confAlt.showAlt ? (
+                  <span
+                    data-testid="tentative-alt-hint"
+                    style={{ color: 'var(--ivory-muted)', marginLeft: 10 }}
+                  >
+                    {t('live.top2Hint')}: {confAlt.altSymbol}
+                  </span>
+                ) : confAlt.isWaiting ? (
+                  <span style={{ color: 'var(--ivory-muted)', marginLeft: 10 }}>
+                    {t('live.waitingForStrum')}
+                  </span>
+                ) : null}
+              </span>
+              <span
+                className="mono"
+                data-testid="tentative-confidence-pct"
+                style={{
+                  fontWeight: 700,
+                  color: confAlt.isWaiting ? 'var(--ivory-muted)' : 'var(--brass-light)',
+                }}
+              >
+                {confAlt.barPercent}%
+              </span>
             </div>
+            <div className="conf-bar-bg">
+              <div
+                className="conf-bar-fill"
+                style={{
+                  width: `${confAlt.barPercent}%`,
+                  opacity: confAlt.barPercent === 0 ? 0.25 : 1,
+                }}
+              />
+            </div>
+            {latestUpdate?.soloLikely && micActive && (
+              <span className="meter-status-text tone-amber">{t('live.soloBadge')}</span>
+            )}
+          </div>
 
+          {/* Clean Full-Width Aligned Volume & Tuner Strip (never wraps onto 2 lines) */}
+          <div className="meters-stack">
+            <VuMeter
+              dbfs={vuState.dbfs}
+              clipped={vuState.clipped}
+              active={micActive}
+              gateOpen={latestUpdate?.gateOpen ?? false}
+              gateEnabled={noiseGate.gateEnabled}
+            />
+            <LiveTunerBadge
+              cents={latestUpdate?.tuningCents ?? 0}
+              confidence={latestUpdate?.tuningConfidence ?? 0}
+              active={Boolean(micActive && latestUpdate?.tuningActive)}
+            />
+          </div>
+
+          {/* Clean Recent Chords History (no narrated "click tile" instruction or repeated tuning) */}
+          <div className="zone-section">
+            <h2 className="section-title">{t('live.recentTiles')}</h2>
+            <div className="prog-tiles-grid" data-testid="recent-chords-strip">
+              {[0, 1, 2, 3].map((idx) => {
+                const entry = recentChords[idx];
+                const isAct = idx === activeTileIdx && activeTileIdx >= 0;
+                return (
+                  <button
+                    type="button"
+                    key={idx}
+                    disabled={!entry}
+                    onClick={() =>
+                      entry && setSelectedHistoryIdx((prev) => (prev === idx ? null : idx))
+                    }
+                    className={`prog-tile-wrap ${isAct ? 'active' : ''}`}
+                    data-testid={`recent-chord-tile-${idx}`}
+                  >
+                    <span className="prog-tile" data-testid={`recent-chord-symbol-${idx}`}>
+                      {entry ? entry.symbol : '—'}
+                    </span>
+                    <span className="prog-tile-caption mono">{idx + 1}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Guitar Fingering Promoted Above the Fold + Flat Notes Table + Guitar Setup */}
+        <div className="workbench-secondary">
+          <FretboardSvg
+            voicing={displayedVoicing}
+            chordSymbol={displayedSymbol === '—' ? tentativeSymbol : displayedSymbol}
+            harteLabel={displayedHarte}
+            tuning={tuning}
+            capo={capo}
+            labelMode={labelMode}
+            onChangeLabelMode={(next) => onUpdateUserPrefs({ labelMode: next })}
+          />
+
+          <div className="zone-section">
             <ChordCompositionPanel
               harteOrSymbol={
                 displayedSymbol === '—'
@@ -1501,130 +1513,114 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
               tuning={tuning}
               capo={capo}
             />
+          </div>
 
-            {/* Streamlined Guitar Setup Card (4 Musical Controls ONLY) */}
-            <div className="calm-card">
-              <div className="conf-row" style={{ marginBottom: 10 }}>
-                <span className="micro-label">{t('live.guitarSettingsTitle')}</span>
+          {/* Flat 4-Control Guitar Setup (no redundant heading or nested box) */}
+          <div className="zone-section">
+            <div className="mode-switch-stack">
+              <div className="mode-switch-row">
+                <span className="control-label">{t('live.vocabModeLabel')}</span>
+                <div
+                  className="seg-group vocab-seg-group"
+                  role="group"
+                  aria-label={t('live.vocabModeLabel')}
+                  data-testid="vocab-mode-selector"
+                >
+                  {(['simple', 'standard', 'pro'] as LiveVocabModeId[]).map((vm) => (
+                    <button
+                      key={vm}
+                      type="button"
+                      className={`seg-btn ${vocabMode === vm ? 'selected' : ''}`}
+                      onClick={() => setVocabMode(vm)}
+                      data-testid={`vocab-mode-${vm}`}
+                    >
+                      {vm === 'simple'
+                        ? t('live.vocabSimple')
+                        : vm === 'standard'
+                          ? t('live.vocabStandard')
+                          : t('live.vocabPro')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="vocab-mode-hint" data-testid="vocab-mode-hint">
+                {vocabMode === 'simple'
+                  ? t('live.vocabSimpleHint')
+                  : vocabMode === 'standard'
+                    ? t('live.vocabStandardHint')
+                    : t('live.vocabProHint')}
+              </p>
+            </div>
+
+            <div className="controls-grid-3">
+              <div className="control-field">
+                <label className="control-label" htmlFor="live-tuning-select">
+                  {t('live.tuningLabel')}
+                </label>
+                <select
+                  id="live-tuning-select"
+                  className="studio-select"
+                  value={tuning}
+                  onChange={(e) => setTuning(e.target.value as TuningId)}
+                >
+                  {(Object.keys(TUNING_META) as TuningId[]).map((tid) => (
+                    <option key={tid} value={tid}>
+                      {TUNING_META[tid].label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <div className="mode-switch-stack">
-                <div className="mode-switch-row">
-                  <span className="control-label">{t('live.vocabModeLabel')}</span>
-                  <div
-                    className="seg-group vocab-seg-group"
-                    role="group"
-                    aria-label={t('live.vocabModeLabel')}
-                    data-testid="vocab-mode-selector"
-                  >
-                    {(['simple', 'standard', 'pro'] as LiveVocabModeId[]).map((vm) => (
-                      <button
-                        key={vm}
-                        type="button"
-                        className={`seg-btn ${vocabMode === vm ? 'selected' : ''}`}
-                        onClick={() => setVocabMode(vm)}
-                        data-testid={`vocab-mode-${vm}`}
-                      >
-                        {vm === 'simple'
-                          ? t('live.vocabSimple')
-                          : vm === 'standard'
-                            ? t('live.vocabStandard')
-                            : t('live.vocabPro')}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <p className="vocab-mode-hint" data-testid="vocab-mode-hint">
-                  {vocabMode === 'simple'
-                    ? t('live.vocabSimpleHint')
-                    : vocabMode === 'standard'
-                      ? t('live.vocabStandardHint')
-                      : t('live.vocabProHint')}
-                </p>
+              <div className="control-field">
+                <label className="control-label" htmlFor="live-profile-select">
+                  {t('live.profileLabel')}
+                </label>
+                <select
+                  id="live-profile-select"
+                  className="studio-select"
+                  value={profile}
+                  onChange={(e) => setProfile(e.target.value as OptimizationProfileId)}
+                >
+                  <option value="beginner">{t('studio.profileBeginner')}</option>
+                  <option value="intermediate_advanced">{t('studio.profileAdvanced')}</option>
+                </select>
               </div>
 
-              <div className="controls-grid-3">
-                <div className="control-field">
-                  <label className="control-label" htmlFor="live-tuning-select">
-                    {t('live.tuningLabel')}
-                  </label>
-                  <select
-                    id="live-tuning-select"
-                    className="studio-select"
-                    value={tuning}
-                    onChange={(e) => setTuning(e.target.value as TuningId)}
-                  >
-                    {(Object.keys(TUNING_META) as TuningId[]).map((tid) => (
-                      <option key={tid} value={tid}>
-                        {TUNING_META[tid].label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="control-field">
-                  <label className="control-label" htmlFor="live-profile-select">
-                    {t('live.profileLabel')}
-                  </label>
-                  <select
-                    id="live-profile-select"
-                    className="studio-select"
-                    value={profile}
-                    onChange={(e) => setProfile(e.target.value as OptimizationProfileId)}
-                  >
-                    <option value="beginner">{t('studio.profileBeginner')}</option>
-                    <option value="intermediate_advanced">{t('studio.profileAdvanced')}</option>
-                  </select>
-                </div>
-
-                <div className="control-field">
-                  <label className="control-label" htmlFor="live-capo-select">
-                    {t('live.capoLabel')}
-                  </label>
-                  <select
-                    id="live-capo-select"
-                    className="studio-select"
-                    value={capo}
-                    onChange={(e) => setCapo(Number(e.target.value))}
-                  >
-                    {Array.from({ length: 8 }, (_, c) => (
-                      <option key={c} value={c}>
-                        {c === 0 ? t('common.capoNone') : `${t('common.fret')} ${c}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="control-field">
+                <label className="control-label" htmlFor="live-capo-select">
+                  {t('live.capoLabel')}
+                </label>
+                <select
+                  id="live-capo-select"
+                  className="studio-select"
+                  value={capo}
+                  onChange={(e) => setCapo(Number(e.target.value))}
+                >
+                  {Array.from({ length: 8 }, (_, c) => (
+                    <option key={c} value={c}>
+                      {c === 0 ? t('common.capoNone') : `${t('common.fret')} ${c}`}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Bottom Clean Musical Dock: Rosewood Fretboard + Unified Collapsed Advanced Menu */}
-      <div className="console-bay">
-        <div className="live-bottom-dock">
-          <FretboardSvg
-            voicing={displayedVoicing}
-            chordSymbol={displayedSymbol === '—' ? tentativeSymbol : displayedSymbol}
-            harteLabel={displayedHarte}
-            tuning={tuning}
-            capo={capo}
-            labelMode={labelMode}
-            onChangeLabelMode={(next) => onUpdateUserPrefs({ labelMode: next })}
-          />
-
-          <AdvancedSettingsDrawer
-            open={advancedOpen}
-            onToggle={onToggleAdvanced}
-            onClose={onCloseAdvanced}
-            toggleLabel={t('adv.toggleLive')}
-            caption={t('live.privacyCaption')}
-            detectionEngineSection={detectionEngineSection}
-            roomAudioSection={roomAudioSection}
-            modelAndExportsSection={modelSection}
-            diagnosticsSection={diagnosticsSection}
-          />
-        </div>
+      {/* Collapsed Advanced Settings Dock (flat divider, no extra box wrapper) */}
+      <div className="advanced-dock-band">
+        <AdvancedSettingsDrawer
+          open={advancedOpen}
+          onToggle={onToggleAdvanced}
+          onClose={onCloseAdvanced}
+          toggleLabel={t('adv.toggleLive')}
+          caption={t('live.privacyCaption')}
+          detectionEngineSection={detectionEngineSection}
+          roomAudioSection={roomAudioSection}
+          modelAndExportsSection={modelSection}
+          diagnosticsSection={diagnosticsSection}
+        />
       </div>
     </section>
   );

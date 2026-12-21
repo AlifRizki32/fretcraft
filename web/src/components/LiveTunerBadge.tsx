@@ -17,39 +17,40 @@ export const LiveTunerBadge: React.FC<LiveTunerBadgeProps> = ({
   const needlePercent = 50 + (clampedCents / 50) * 46;
   const inTune = Math.abs(clampedCents) <= 6;
 
-  const tunerBadge = (() => {
-    if (!active) return { cls: 'badge-neutral', text: t('live.tunerHold') };
-    if (inTune) return { cls: 'badge-teal', text: t('live.tunerInTune') };
+  const tunerStatus = (() => {
+    if (!active) return { cls: 'tone-muted', text: t('live.tunerHold') };
+    if (inTune) return { cls: 'tone-sage', text: t('live.tunerInTune') };
     return {
-      cls: 'badge-amber',
+      cls: 'tone-amber',
       text: clampedCents < 0 ? t('live.tunerFlat') : t('live.tunerSharp'),
     };
   })();
 
   return (
     <div
-      className="console-bay-compact"
+      className="instrument-meter-row"
       title={active ? `${clampedCents.toFixed(1)} cents (|z|=${confidence.toFixed(2)})` : undefined}
     >
-      <div className="conf-row">
-        <span className="micro-label">{t('live.tunerTitle')}</span>
-        <span className={`badge ${tunerBadge.cls}`}>{tunerBadge.text}</span>
+      <div className="meter-head">
+        <span className="meter-label">{t('live.tunerTitle')}</span>
+        <div className="meter-status-group">
+          <span className={`meter-status-text ${tunerStatus.cls}`}>{tunerStatus.text}</span>
+          <strong
+            className="mono tuner-cents-value"
+            style={{ color: active && inTune ? 'var(--accent-emerald)' : 'var(--ivory-soft)' }}
+          >
+            {active ? `${clampedCents >= 0 ? '+' : ''}${clampedCents.toFixed(1)}¢` : '0.0¢'}
+          </strong>
+        </div>
       </div>
 
-      <div className="tuner-scale" aria-label="Guitar tuning gauge">
-        <div className="tuner-center-line" />
-        <div className="tuner-needle" style={{ left: `${needlePercent}%` }} />
-      </div>
-
-      <div className="conf-row" style={{ marginBottom: 0, fontSize: '0.7rem' }}>
-        <span className="mono" style={{ color: 'var(--ivory-muted)' }}>♭</span>
-        <strong
-          className="mono"
-          style={{ color: active && inTune ? 'var(--accent-emerald)' : 'var(--ivory-soft)' }}
-        >
-          {active ? `${clampedCents >= 0 ? '+' : ''}${clampedCents.toFixed(1)}¢` : '0.0¢'}
-        </strong>
-        <span className="mono" style={{ color: 'var(--ivory-muted)' }}>♯</span>
+      <div className="tuner-scale-row">
+        <span className="mono tuner-end-glyph">♭</span>
+        <div className="tuner-scale" aria-label="Guitar tuning gauge">
+          <div className="tuner-center-line" />
+          <div className="tuner-needle" style={{ left: `${needlePercent}%` }} />
+        </div>
+        <span className="mono tuner-end-glyph">♯</span>
       </div>
     </div>
   );

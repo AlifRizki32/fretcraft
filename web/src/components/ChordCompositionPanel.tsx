@@ -10,13 +10,14 @@ interface ChordCompositionPanelProps {
   voicing: VoicingData | null;
   tuning: TuningId;
   capo?: number;
+  showChordName?: boolean;
 }
 
 /**
- * Minimalist Dark Obsidian + Satin Champagne Accent card displaying Chord Tone Composition:
- * - Chord name + clean formula (`1 · 3 · 5`)
- * - Constituent note pills highlighting Root (`R`) and slash/inversion Bass
- * - Per-string sounded note + octave mapping (`S6 -> S1`) synced to tuning & Capo.
+ * Clean, flat editorial Chord Tone Composition section:
+ * - Single heading + quiet monospace formula (no pill badge, no duplicate chord title by default)
+ * - Constituent notes highlighting Root and optional Slash Bass
+ * - Flat 6-column string table (`S6 -> S1`) with hairline dividers instead of 6 nested cards.
  */
 export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = React.memo(({
   harteOrSymbol,
@@ -25,6 +26,7 @@ export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = React
   voicing,
   tuning,
   capo = 0,
+  showChordName = false,
 }) => {
   const { locale, t } = useI18n();
 
@@ -38,58 +40,53 @@ export const ChordCompositionPanel: React.FC<ChordCompositionPanelProps> = React
     [voicing, tuning, capo, composition]
   );
 
+  const cleanFormula = composition.formula.replace(/\s*·\s*/g, ' - ');
+
   return (
     <section
-      className="calm-card-brass-top"
+      className="composition-section"
       data-testid="chord-composition-panel"
       aria-label={t('comp.title')}
     >
       <div className="comp-header">
-        <div>
-          <div className="micro-label">{t('comp.title')}</div>
-          <div className="comp-chord-name">
-            {composition.isNoChord
-              ? '—'
-              : `${composition.displaySymbol} · ${
-                  locale === 'id' ? composition.qualityNameId : composition.qualityNameEn
-                }`}
-          </div>
+        <div className="comp-title-group">
+          <h2 className="section-title">{t('comp.title')}</h2>
+          {showChordName && !composition.isNoChord && (
+            <span className="comp-chord-inline">
+              {composition.displaySymbol} ({locale === 'id' ? composition.qualityNameId : composition.qualityNameEn})
+            </span>
+          )}
         </div>
         {!composition.isNoChord && (
-          <span className="badge badge-blue mono">
-            {t('comp.formula')}: {composition.formula}
+          <span className="comp-formula-text mono">
+            {t('comp.formula')} {cleanFormula}
           </span>
         )}
       </div>
 
       {composition.isNoChord ? (
-        <p style={{ margin: '2px 0 0', fontSize: '0.82rem', color: 'var(--ivory-muted)' }}>
-          {t('comp.empty')}
-        </p>
+        <p className="quiet-empty-note">{t('comp.empty')}</p>
       ) : (
         <>
           <div className="comp-tones-row" data-testid="composition-tones">
             {composition.tones.map((tone) => (
               <span
                 key={`${tone.note}-${tone.interval}`}
-                className={`tone-pill ${tone.isRoot ? 'root' : ''} ${tone.isBass ? 'bass' : ''}`}
+                className={`tone-chip ${tone.isRoot ? 'root' : ''} ${tone.isBass ? 'bass' : ''}`}
                 title={locale === 'id' ? tone.roleId : tone.roleEn}
               >
-                <span>{tone.note}</span>
+                <span className="tone-note-name">{tone.note}</span>
                 <span className="tone-interval mono">{tone.interval}</span>
-                {tone.isBass && <span className="tone-bass-tag mono">BASS</span>}
+                {tone.isBass && !tone.isRoot && <span className="tone-bass-tag mono">Bass</span>}
               </span>
             ))}
           </div>
 
-          <div className="micro-label" style={{ marginBottom: 7 }}>
-            {t('comp.perString')}
-          </div>
-          <div className="comp-strings-grid" data-testid="composition-strings">
+          <div className="comp-strings-table" data-testid="composition-strings">
             {stringNotes.map((s) => (
               <div
                 key={s.stringNumber}
-                className={`string-note-slot ${s.muted ? 'muted' : ''} ${s.isRoot ? 'root' : ''}`}
+                className={`string-note-cell ${s.muted ? 'muted' : ''} ${s.isRoot ? 'root' : ''}`}
               >
                 <span className="string-slot-open mono">
                   S{s.stringNumber} ({s.openLabel})

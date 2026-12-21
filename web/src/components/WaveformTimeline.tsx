@@ -12,10 +12,10 @@ interface WaveformTimelineProps {
 }
 
 const CHORD_PALETTE = [
-  'rgba(223, 190, 115, 0.24)',
-  'rgba(44, 212, 146, 0.20)',
-  'rgba(185, 160, 255, 0.20)',
-  'rgba(245, 185, 66, 0.20)',
+  'rgba(215, 180, 110, 0.24)',
+  'rgba(141, 168, 120, 0.22)',
+  'rgba(176, 152, 126, 0.22)',
+  'rgba(204, 134, 82, 0.22)',
 ];
 
 export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
@@ -77,8 +77,8 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
             y={0}
             width={Math.max(2, loopX1 - loopX0)}
             height={totalHeight}
-            fill="rgba(44, 212, 146, 0.14)"
-            stroke="rgba(44, 212, 146, 0.72)"
+            fill="rgba(141, 168, 120, 0.16)"
+            stroke="rgba(141, 168, 120, 0.72)"
             strokeWidth={1.5}
             rx={4}
           />
@@ -150,10 +150,10 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
           y1={0}
           x2={playheadX}
           y2={totalHeight}
-          stroke="#EE5D6C"
+          stroke="#CC6B5A"
           strokeWidth={2.2}
         />
-        <circle cx={playheadX} cy={5} r={4.5} fill="#EE5D6C" />
+        <circle cx={playheadX} cy={5} r={4.5} fill="#CC6B5A" />
       </svg>
     </div>
   );

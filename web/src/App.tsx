@@ -798,12 +798,12 @@ const FretCraftShell: React.FC = () => {
         )}
       </main>
 
-      {/* Quiet Global Footer housing Licenses & Credits cleanly */}
+      {/* Quiet Global Footer housing Licenses & Credits cleanly as a plain text link */}
       <footer className="studio-footer">
         <span className="studio-footer-brand">{t('app.brand')}</span>
         <button
           type="button"
-          className={`console-ghost-btn ${mode === 'credits' ? 'active' : ''}`}
+          className={`footer-text-link ${mode === 'credits' ? 'active' : ''}`}
           onClick={() => navigateTo('credits')}
           data-testid="nav-tab-credits"
         >
