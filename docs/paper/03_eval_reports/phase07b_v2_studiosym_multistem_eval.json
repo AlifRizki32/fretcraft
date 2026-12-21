@@ -1,0 +1,122 @@
+{
+  "subset": "g4_multistem_songs",
+  "lookahead": 15,
+  "num_songs": 4,
+  "macro_mean": {
+    "mode_a_raw": {
+      "exact_state_acc": 0.978799,
+      "root": 0.996711,
+      "majmin": 0.989273,
+      "mirex": 0.991425,
+      "triads": 0.989273,
+      "sevenths": 0.977587,
+      "spurious_changes_per_min": 10.67603
+    },
+    "mode_b_hsmm": {
+      "exact_state_acc": 0.995825,
+      "root": 0.995825,
+      "majmin": 0.995825,
+      "mirex": 0.995825,
+      "triads": 0.995825,
+      "sevenths": 0.995825,
+      "spurious_changes_per_min": 0.0
+    }
+  },
+  "per_song": {
+    "eval_song_paramore_ballad_bmaj": {
+      "num_frames": 1238,
+      "duration_sec": 57.49,
+      "mode_a_raw": {
+        "exact_state_acc": 0.979806,
+        "root": 0.995153,
+        "majmin": 0.97496,
+        "mirex": 0.979806,
+        "triads": 0.97496,
+        "sevenths": 0.97496,
+        "spurious_changes_per_min": 11.479737
+      },
+      "mode_b_hsmm": {
+        "exact_state_acc": 0.997577,
+        "root": 0.997577,
+        "majmin": 0.997577,
+        "mirex": 0.997577,
+        "triads": 0.997577,
+        "sevenths": 0.997577,
+        "spurious_changes_per_min": 0.0
+      }
+    },
+    "eval_song_pop_gmaj_slash_fast": {
+      "num_frames": 575,
+      "duration_sec": 26.7,
+      "mode_a_raw": {
+        "exact_state_acc": 0.996522,
+        "root": 1.0,
+        "majmin": 1.0,
+        "mirex": 1.0,
+        "triads": 1.0,
+        "sevenths": 0.996522,
+        "spurious_changes_per_min": 4.493886
+      },
+      "mode_b_hsmm": {
+        "exact_state_acc": 0.998261,
+        "root": 0.998261,
+        "majmin": 0.998261,
+        "mirex": 0.998261,
+        "triads": 0.998261,
+        "sevenths": 0.998261,
+        "spurious_changes_per_min": 0.0
+      }
+    },
+    "eval_song_jazzpop_cmaj_borrowed": {
+      "num_frames": 797,
+      "duration_sec": 37.01,
+      "mode_a_raw": {
+        "exact_state_acc": 0.981179,
+        "root": 0.998745,
+        "majmin": 0.996236,
+        "mirex": 1.0,
+        "triads": 0.996236,
+        "sevenths": 0.981179,
+        "spurious_changes_per_min": 4.863208
+      },
+      "mode_b_hsmm": {
+        "exact_state_acc": 0.998745,
+        "root": 0.998745,
+        "majmin": 0.998745,
+        "mirex": 0.998745,
+        "triads": 0.998745,
+        "sevenths": 0.998745,
+        "spurious_changes_per_min": 0.0
+      }
+    },
+    "eval_song_modulation_g_to_a": {
+      "num_frames": 709,
+      "duration_sec": 32.93,
+      "mode_a_raw": {
+        "exact_state_acc": 0.957687,
+        "root": 0.992948,
+        "majmin": 0.985896,
+        "mirex": 0.985896,
+        "triads": 0.985896,
+        "sevenths": 0.957687,
+        "spurious_changes_per_min": 21.867287
+      },
+      "mode_b_hsmm": {
+        "exact_state_acc": 0.988717,
+        "root": 0.988717,
+        "majmin": 0.988717,
+        "mirex": 0.988717,
+        "triads": 0.988717,
+        "sevenths": 0.988717,
+        "spurious_changes_per_min": 0.0
+      }
+    }
+  },
+  "gates": {
+    "macro_majmin_ge_090": true,
+    "macro_exact_ge_085": true,
+    "min_song_majmin_ge_085": true,
+    "spurious_per_min_le_10": true,
+    "all_g4_passed": true
+  }
+}
