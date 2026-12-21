@@ -136,6 +136,23 @@ impl StreamProcessor {
         self.live_agc.set_noise_floor_db(noise_floor_db);
     }
 
+    /// Updates [`LivePreAgc`] control knobs while preserving its learned `noise_floor_db` verbatim
+    /// (`S8` cross-layer state-clobber isolation).
+    pub fn set_live_agc_controls(
+        &mut self,
+        enabled: bool,
+        target_rms_db: f32,
+        max_boost_db: f32,
+        manual_boost_db: f32,
+    ) {
+        let mut cfg = self.live_agc.config();
+        cfg.enabled = enabled;
+        cfg.target_rms_db = target_rms_db;
+        cfg.max_boost_db = max_boost_db;
+        cfg.manual_boost_db = manual_boost_db;
+        self.set_live_agc(cfg);
+    }
+
     /// Returns the active [`LiveAgcConfig`].
     #[must_use]
     pub const fn live_agc_config(&self) -> LiveAgcConfig {

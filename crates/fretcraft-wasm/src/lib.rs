@@ -382,6 +382,17 @@ impl WasmStreamProcessor {
         self.inner.set_live_agc_noise_floor(noise_floor_db);
     }
 
+    pub fn set_live_agc_controls(
+        &mut self,
+        enabled: bool,
+        target_rms_db: f32,
+        max_boost_db: f32,
+        manual_boost_db: f32,
+    ) {
+        self.inner
+            .set_live_agc_controls(enabled, target_rms_db, max_boost_db, manual_boost_db);
+    }
+
     pub fn set_live_stream_mode(&mut self, enabled: bool) {
         self.inner.set_live_stream_mode(enabled);
     }
@@ -810,6 +821,32 @@ impl WasmLiveNoiseGate {
         cfg.harmonic_gate_enabled = harmonic_gate_enabled;
         cfg.enabled = enabled;
         self.inner.set_config(cfg);
+    }
+
+    pub fn set_auto_calibrate(&mut self, enabled: bool) {
+        self.inner.set_auto_calibrate(enabled);
+    }
+
+    pub fn set_switches(&mut self, enabled: bool, harmonic_gate_enabled: bool) {
+        self.inner.set_switches(enabled, harmonic_gate_enabled);
+    }
+
+    pub fn apply_manual_override(
+        &mut self,
+        open_db: f32,
+        min_harmonicity: f32,
+        max_spectral_flatness: f32,
+    ) {
+        self.inner
+            .apply_manual_override(open_db, min_harmonicity, max_spectral_flatness);
+    }
+
+    pub fn clear_manual_override(&mut self) {
+        self.inner.clear_manual_override();
+    }
+
+    pub fn set_auto_open_ceiling_db(&mut self, ceiling_db: f32) {
+        self.inner.set_auto_open_ceiling_db(ceiling_db);
     }
 
     pub fn process_frame(&mut self, rms_db: f32, raw_log_cqt: &[f32]) -> Result<JsValue, JsValue> {

@@ -65,6 +65,7 @@ import { fetchVerifiedPinnedAsset } from '../lib/modelCache';
 import { ROOT_NAMES } from '../lib/chordMath';
 import {
   OFFLINE_MODEL_FORBIDDEN_IN_LIVE,
+  type AutoCalPhaseId,
   type AutoCapoSummary,
   type CacheSource,
   type Diagnostic4WayPathSummary,
@@ -111,6 +112,8 @@ interface WasmNoiseGateDecisionJs {
   spectral_flatness: number;
   open_db: number;
   noise_floor_db: number;
+  auto_cal_phase?: AutoCalPhaseId;
+  manual_override?: boolean;
 }
 
 interface WasmSideChannelJs {
@@ -278,6 +281,8 @@ const slots: Record<ModelSlotKind, LoadedModelSlot | null> = {
   studio: null,
 };
 let activeRequestedGeneration: ModelGeneration = DEFAULT_MODEL_GENERATION;
+let activeRequestedTrack: TrackId = 'B';
+let activeRequestedPrecision: ModelPrecision = 'int8';
 let voicingSolver: WasmVoicingSolver | null = null;
 let studioPass1Cache: StudioPass1Cache | null = null;
 
@@ -307,6 +312,8 @@ let liveVerifySeq = 0;
 let liveNoiseSettings: LiveNoiseGateSettings = { ...DEFAULT_NOISE_GATE_SETTINGS };
 let liveStabilitySettings: LiveStabilitySettings = { ...DEFAULT_LIVE_STABILITY_SETTINGS };
 let liveAgcSettings: LiveInputAgcSettings = { ...DEFAULT_LIVE_INPUT_AGC_SETTINGS };
+let liveAutoCalibrate = true;
+let liveOsApoCeilingDb = -34.0;
 let liveVocabMode: LiveVocabModeId = 'simple';
 let liveDetectionMode: LiveDetectionModeId = 'two_stage';
 let liveSlashEnabled = false;
@@ -548,6 +555,7 @@ async function loadSlotFromPin(
     type: 'model_progress',
     progress: {
       stage: 'manifest',
+      slot: pin.mode,
       loadedBytes: 0,
       totalBytes: pin.manifestFile.size_bytes,
       percent: Math.round(progressStart),
@@ -566,6 +574,7 @@ async function loadSlotFromPin(
         type: 'model_progress',
         progress: {
           stage: 'manifest',
+          slot: pin.mode,
           loadedBytes: loaded,
           totalBytes: total,
           percent: Math.round(progressStart + (manifestEnd - progressStart) * frac),
@@ -594,6 +603,7 @@ async function loadSlotFromPin(
         type: 'model_progress',
         progress: {
           stage: 'onnx',
+          slot: pin.mode,
           loadedBytes: loaded,
           totalBytes: total,
           percent: Math.round(manifestEnd + (onnxEnd - manifestEnd) * frac),
@@ -608,6 +618,7 @@ async function loadSlotFromPin(
     type: 'model_progress',
     progress: {
       stage: 'session',
+      slot: pin.mode,
       loadedBytes: modelAsset.sizeBytes,
       totalBytes: modelAsset.sizeBytes,
       percent: Math.round(progressEnd),
@@ -686,31 +697,76 @@ async function handleInitModel(
 
       if (slot) {
         const pin = resolveModelPinForMode(slot, generation, track, precision);
+        const peerSlotKind: ModelSlotKind = slot === 'live' ? 'studio' : 'live';
+        const peerPin = resolveModelPinForMode(peerSlotKind, generation, track, precision);
         if (slot === 'live') {
           assertVariantAllowedInMode(pin.variant, pin.lookahead, pin.offlineSymmetric, 'live');
         }
-        const nextSlot = await loadSlotFromPin(pin, forceRefresh, 12, 95);
-        if (isInitSuperseded(mySeq, slot)) {
-          await disposeLoadedSlots([nextSlot]);
-          return;
-        }
-        if (slot === 'live') {
-          await stopLiveBeforeLiveSlotSwap();
+
+        const configChanged =
+          activeRequestedGeneration !== generation ||
+          activeRequestedTrack !== track ||
+          activeRequestedPrecision !== precision;
+        const canShareSingleSession =
+          pin.variant === peerPin.variant &&
+          pin.commitSha === peerPin.commitSha &&
+          pin.manifestFile.url === peerPin.manifestFile.url &&
+          pin.modelFile.url === peerPin.modelFile.url;
+
+        const existingSlot = slots[slot];
+        const alreadyLoadedMatch =
+          !forceRefresh &&
+          !configChanged &&
+          existingSlot !== null &&
+          existingSlot.variant === pin.variant &&
+          existingSlot.commitSha === pin.commitSha &&
+          existingSlot.precision === pin.precision &&
+          existingSlot.track === pin.track;
+
+        if (!alreadyLoadedMatch) {
+          const nextSlot = await loadSlotFromPin(pin, forceRefresh, 12, 95);
           if (isInitSuperseded(mySeq, slot)) {
             await disposeLoadedSlots([nextSlot]);
             return;
           }
+          if (slot === 'live' || (configChanged && peerSlotKind === 'live')) {
+            await stopLiveBeforeLiveSlotSwap();
+            if (isInitSuperseded(mySeq, slot)) {
+              await disposeLoadedSlots([nextSlot]);
+              return;
+            }
+          }
+          const prevSlot = slots[slot];
+          if (prevSlot) {
+            oldSessions.add(prevSlot.session);
+            oldHsmms.add(prevSlot.hsmmDecoder);
+          }
+          // Hazard H4: Dispose & clear stale peer slot whenever generation/track/precision changes
+          // or forceRefresh is requested, unless both slots share the exact same v1.2 session.
+          if ((configChanged || forceRefresh) && !canShareSingleSession) {
+            const stalePeer = slots[peerSlotKind];
+            if (stalePeer) {
+              oldSessions.add(stalePeer.session);
+              oldHsmms.add(stalePeer.hsmmDecoder);
+              slots[peerSlotKind] = null;
+            }
+          }
+          slots[slot] = nextSlot;
+          if (canShareSingleSession) {
+            const prevPeer = slots[peerSlotKind];
+            if (prevPeer && prevPeer !== nextSlot) {
+              oldSessions.add(prevPeer.session);
+              oldHsmms.add(prevPeer.hsmmDecoder);
+            }
+            slots[peerSlotKind] = nextSlot;
+          }
+          if (slot === 'studio' || configChanged || forceRefresh) {
+            studioPass1Cache = null;
+          }
+          activeRequestedGeneration = generation;
+          activeRequestedTrack = track;
+          activeRequestedPrecision = precision;
         }
-        const prevSlot = slots[slot];
-        if (prevSlot) {
-          oldSessions.add(prevSlot.session);
-          oldHsmms.add(prevSlot.hsmmDecoder);
-        }
-        slots[slot] = nextSlot;
-        if (slot === 'studio' || (slot === 'live' && slots.studio === null)) {
-          studioPass1Cache = null;
-        }
-        activeRequestedGeneration = generation;
       } else {
         const livePin = resolveModelPinForMode('live', generation, track, precision);
         const studioPin = resolveModelPinForMode('studio', generation, track, precision);
@@ -772,6 +828,8 @@ async function handleInitModel(
         slots.studio = nextStudio;
         studioPass1Cache = null;
         activeRequestedGeneration = generation;
+        activeRequestedTrack = track;
+        activeRequestedPrecision = precision;
       }
 
       for (const oldSess of oldSessions) {
@@ -782,28 +840,59 @@ async function handleInitModel(
       }
 
       const liveSlot = slots.live;
-      const studioSlot = slots.studio ?? slots.live;
-      const primarySlot = liveSlot ?? studioSlot;
+      const studioSlot = slots.studio;
+      const primarySlot = (slot ? slots[slot] : null) ?? liveSlot ?? studioSlot;
       if (!primarySlot) {
         throw new Error('Failed to initialize model slot');
       }
 
-      const combinedSource: CacheSource =
-        liveSlot?.source === 'network' || studioSlot?.source === 'network' ? 'network' : 'cache';
-      const fallbackReason = liveSlot?.fallbackReason ?? studioSlot?.fallbackReason ?? null;
+      // Resolve pinned metadata for both slots so unloaded peer slots never fall back to v1.2 labels (Hazard H4)
+      const resolvedLivePin = resolveModelPinForMode(
+        'live',
+        activeRequestedGeneration,
+        primarySlot.track,
+        primarySlot.precision
+      );
+      const resolvedStudioPin = resolveModelPinForMode(
+        'studio',
+        activeRequestedGeneration,
+        primarySlot.track,
+        primarySlot.precision
+      );
+
+      const combinedSource: CacheSource = slot
+        ? primarySlot.source
+        : liveSlot?.source === 'network' || studioSlot?.source === 'network'
+          ? 'network'
+          : 'cache';
+      const fallbackReason =
+        liveSlot?.fallbackReason ??
+        studioSlot?.fallbackReason ??
+        resolvedLivePin.fallbackReason ??
+        resolvedStudioPin.fallbackReason ??
+        null;
 
       post({
         type: 'model_ready',
+        readySlot: slot,
+        liveReady: Boolean(liveSlot),
+        studioReady: Boolean(studioSlot),
         track: primarySlot.track,
         precision: primarySlot.precision,
         generation: activeRequestedGeneration,
-        liveVariant: liveSlot?.variant,
-        studioVariant: studioSlot?.variant,
-        liveLookahead: liveSlot?.lookahead,
-        studioLookahead: studioSlot?.lookahead,
-        studioCommitSha: studioSlot?.commitSha,
+        liveVariant: liveSlot?.variant ?? resolvedLivePin.variant,
+        studioVariant: studioSlot?.variant ?? resolvedStudioPin.variant,
+        liveLookahead: liveSlot?.lookahead ?? resolvedLivePin.lookahead,
+        studioLookahead: studioSlot?.lookahead ?? resolvedStudioPin.lookahead,
+        studioCommitSha: studioSlot?.commitSha ?? resolvedStudioPin.commitSha,
+        liveSource: liveSlot?.source ?? null,
+        studioSource: studioSlot?.source ?? null,
+        liveModelSha256: liveSlot?.modelSha256,
+        studioModelSha256: studioSlot?.modelSha256,
+        liveModelSizeBytes: liveSlot?.modelSizeBytes,
+        studioModelSizeBytes: studioSlot?.modelSizeBytes,
         fallbackReason,
-        commitSha: primarySlot.commitSha,
+        commitSha: liveSlot?.commitSha ?? resolvedLivePin.commitSha,
         repoId: primarySlot.repoId,
         license: primarySlot.license,
         btcFree: primarySlot.btcFree,
@@ -960,6 +1049,10 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
     liveNoiseSettings.harmonicGateEnabled,
     liveNoiseSettings.gateEnabled
   );
+  liveAutoCalibrate = req.autoCalibrate ?? true;
+  liveOsApoCeilingDb = req.osApoCeilingDb ?? -34.0;
+  liveNoiseGate.set_auto_open_ceiling_db(liveOsApoCeilingDb);
+  liveNoiseGate.set_auto_calibrate(liveAutoCalibrate);
   liveSmoother = new WasmLiveSmoother(liveStabilitySettings.preset, liveStabilitySettings.enabled);
   liveSmoother.set_min_confidence(liveNoiseSettings.minChordConfidence);
   liveSmoother.set_vocab_mode(liveVocabMode);
@@ -975,22 +1068,48 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
 }
 
 function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>): void {
-  const lagChanged = liveConfig.viterbiLag !== req.viterbiLag;
-  const voicingChanged =
-    liveConfig.tuning !== req.tuning ||
-    liveConfig.capo !== req.capo ||
-    liveConfig.profile !== req.profile;
-
-  liveConfig = {
+  handleLiveMusicConfig({
+    type: 'live_music_config',
     viterbiLag: req.viterbiLag,
     tuning: req.tuning,
     capo: req.capo,
     profile: req.profile,
+    stability: req.stability,
+    vocabMode: req.vocabMode,
+    detectionMode: req.detectionMode,
+    slashEnabled: req.slashEnabled,
+  });
+  handleLiveAudioConfig({
+    type: 'live_audio_config',
+    noiseGate: req.noiseGate,
+    inputAgc: req.inputAgc,
+    autoCalibrate: req.autoCalibrate,
+    manualOverride: req.manualOverride,
+    osApoCeilingDb: req.osApoCeilingDb,
+  });
+}
+
+function handleLiveMusicConfig(
+  req: Extract<WorkerRequest, { type: 'live_music_config' }>
+): void {
+  const nextLag = req.viterbiLag ?? liveConfig.viterbiLag;
+  const nextTuning = req.tuning ?? liveConfig.tuning;
+  const nextCapo = req.capo ?? liveConfig.capo;
+  const nextProfile = req.profile ?? liveConfig.profile;
+  const lagChanged = liveConfig.viterbiLag !== nextLag;
+  const voicingChanged =
+    liveConfig.tuning !== nextTuning ||
+    liveConfig.capo !== nextCapo ||
+    liveConfig.profile !== nextProfile;
+
+  liveConfig = {
+    viterbiLag: nextLag,
+    tuning: nextTuning,
+    capo: nextCapo,
+    profile: nextProfile,
   };
-  liveNoiseSettings = { ...req.noiseGate };
-  liveStabilitySettings = { ...req.stability };
-  if (req.inputAgc) {
-    liveAgcSettings = { ...req.inputAgc };
+  if (req.stability) {
+    liveStabilitySettings = { ...req.stability };
   }
   if (req.vocabMode) {
     liveVocabMode = req.vocabMode;
@@ -1007,28 +1126,8 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
     liveSlashEnabled = liveDetectionMode === 'streaming';
   }
 
-  if (liveActive && streamProc) {
-    streamProc.set_live_hpf(Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled));
-    streamProc.set_live_agc(
-      liveAgcSettings.autoGainEnabled,
-      liveAgcSettings.targetRmsDb,
-      22.0,
-      liveAgcSettings.manualBoostDb,
-      liveNoiseSettings.openDb - 10
-    );
-  }
-  if (liveActive && liveNoiseGate) {
-    liveNoiseGate.update_config(
-      liveNoiseSettings.openDb,
-      liveNoiseSettings.minHarmonicity,
-      liveNoiseSettings.maxSpectralFlatness,
-      liveNoiseSettings.harmonicGateEnabled,
-      liveNoiseSettings.gateEnabled
-    );
-  }
   if (liveActive && liveSmoother) {
     liveSmoother.set_preset(liveStabilitySettings.preset, liveStabilitySettings.enabled);
-    liveSmoother.set_min_confidence(liveNoiseSettings.minChordConfidence);
     liveSmoother.set_vocab_mode(liveVocabMode);
   }
   if (liveActive && twoStageVerifier) {
@@ -1037,12 +1136,12 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
   }
   if (liveActive && lagChanged) {
     if (liveDecoder) liveDecoder.free();
-    liveDecoder = buildLiveDecoderForLag(req.viterbiLag, slots.live);
+    liveDecoder = buildLiveDecoderForLag(nextLag, slots.live);
     liveHoldRing = [];
   }
   if (liveActive && voicingChanged) {
     if (liveVoicingTracker) liveVoicingTracker.free();
-    liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
+    liveVoicingTracker = new WasmLiveVoicingTracker(nextTuning, nextCapo, nextProfile, null);
     liveLastVoicingKey = '';
     liveLastVoicing = null;
     if (
@@ -1069,6 +1168,68 @@ function handleLiveConfig(req: Extract<WorkerRequest, { type: 'live_config' }>):
         // Ignore re-solve errors cleanly
       }
     }
+  }
+}
+
+function handleLiveAudioConfig(
+  req: Extract<WorkerRequest, { type: 'live_audio_config' }>
+): void {
+  if (req.noiseGate) {
+    liveNoiseSettings = { ...req.noiseGate };
+  }
+  if (req.inputAgc) {
+    liveAgcSettings = { ...req.inputAgc };
+  }
+  if (req.osApoCeilingDb !== undefined) {
+    liveOsApoCeilingDb = req.osApoCeilingDb;
+  }
+
+  if (liveActive && streamProc) {
+    if (req.noiseGate) {
+      streamProc.set_live_hpf(
+        Boolean(liveNoiseSettings.gateEnabled && liveNoiseSettings.hpfEnabled)
+      );
+    }
+    if (req.inputAgc) {
+      // S8: Preserve learned AGC noise_floor_db verbatim when updating AGC controls!
+      streamProc.set_live_agc_controls(
+        liveAgcSettings.autoGainEnabled,
+        liveAgcSettings.targetRmsDb,
+        22.0,
+        liveAgcSettings.manualBoostDb
+      );
+    }
+  }
+
+  if (liveActive && liveNoiseGate) {
+    if (req.osApoCeilingDb !== undefined) {
+      liveNoiseGate.set_auto_open_ceiling_db(liveOsApoCeilingDb);
+    }
+    if (req.resetAutoCalibration) {
+      liveAutoCalibrate = true;
+      liveNoiseGate.clear_manual_override();
+      liveNoiseGate.set_auto_calibrate(true);
+    } else if (req.noiseGate) {
+      liveNoiseGate.set_switches(
+        liveNoiseSettings.gateEnabled,
+        liveNoiseSettings.harmonicGateEnabled
+      );
+      if (req.manualOverride) {
+        liveNoiseGate.apply_manual_override(
+          liveNoiseSettings.openDb,
+          liveNoiseSettings.minHarmonicity,
+          liveNoiseSettings.maxSpectralFlatness
+        );
+      }
+    }
+    if (req.autoCalibrate !== undefined && !req.resetAutoCalibration) {
+      liveAutoCalibrate = req.autoCalibrate;
+      liveNoiseGate.set_auto_calibrate(req.autoCalibrate);
+    }
+  }
+
+  if (liveActive && liveSmoother && req.noiseGate) {
+    liveSmoother.set_min_confidence(liveNoiseSettings.minChordConfidence);
   }
 }
 
@@ -1117,6 +1278,8 @@ function handleLiveResetLatch(req: Extract<WorkerRequest, { type: 'live_reset_la
     spectralFlatness: twoStageLastUpdate?.spectralFlatness ?? 1,
     noiseFloorDb: twoStageLastUpdate?.noiseFloorDb ?? -54,
     gateOpenDb: liveNoiseSettings.openDb,
+    autoCalPhase: twoStageLastUpdate?.autoCalPhase ?? 'off',
+    manualOverride: twoStageLastUpdate?.manualOverride ?? false,
     stabilityPreset: liveStabilitySettings.preset,
     stabilityEnabled: liveStabilitySettings.enabled,
     vocabMode: liveVocabMode,
@@ -1489,6 +1652,8 @@ async function drainLiveQueue(): Promise<void> {
             spectralFlatness: Number(alignedGate.spectral_flatness.toFixed(3)),
             noiseFloorDb: Number(alignedGate.noise_floor_db.toFixed(1)),
             gateOpenDb: Number(alignedGate.open_db.toFixed(1)),
+            autoCalPhase: alignedGate.auto_cal_phase ?? 'off',
+            manualOverride: Boolean(alignedGate.manual_override),
             stabilityPreset: liveStabilitySettings.preset,
             stabilityEnabled: liveStabilitySettings.enabled,
             vocabMode: liveVocabMode,
@@ -1529,7 +1694,7 @@ async function drainLiveQueue(): Promise<void> {
               ).toFixed(4)
             ) + 0,
             polyphonyNeff: Number(alignedSide.n_eff.toFixed(2)),
-            transientHoldActive: tsDec.stage_state === 'analyzing',
+            transientHoldActive: false,
             confirmStreak: 0,
             smoothedMargin: 0,
             spuriousFlipCount: 0,
@@ -1710,6 +1875,8 @@ async function drainLiveQueue(): Promise<void> {
           spectralFlatness: Number(alignedGate.spectral_flatness.toFixed(3)),
           noiseFloorDb: Number(alignedGate.noise_floor_db.toFixed(1)),
           gateOpenDb: Number(alignedGate.open_db.toFixed(1)),
+          autoCalPhase: alignedGate.auto_cal_phase ?? 'off',
+          manualOverride: Boolean(alignedGate.manual_override),
           stabilityPreset: liveStabilitySettings.preset,
           stabilityEnabled: liveStabilitySettings.enabled,
           vocabMode: liveVocabMode,
@@ -1830,7 +1997,9 @@ function solveStudioVoicings(
 async function handleStudioAnalyze(
   req: Extract<WorkerRequest, { type: 'studio_analyze' }>
 ): Promise<void> {
-  const studioSlot = slots.studio ?? slots.live;
+  // Hazard H1: Under v1.3-dual, NEVER fall back to slots.live (L_a=2 AcousticPro) for File Studio
+  const studioSlot =
+    activeRequestedGeneration === 'v1.3-dual' ? slots.studio : (slots.studio ?? slots.live);
   if (!studioSlot || !wasmInitialized || !studioSlot.hsmmDecoder || !voicingSolver) {
     post({
       type: 'error',
@@ -1855,7 +2024,11 @@ async function handleStudioAnalyze(
   try {
     // Stage 06N: Clamped active-frame loudness normalization for offline File Studio only
   // (pass-through deadband [-26, -14] dBFS; Live Mic untouched).
-  const { pcm: studioSamples } = normalizeStudioAudioPcm(req.samples, req.sampleRate);
+  const {
+    pcm: studioSamples,
+    activeRmsDb: inputActiveRmsDb,
+    appliedGainDb: inputAppliedGainDb,
+  } = normalizeStudioAudioPcm(req.samples, req.sampleRate);
 
   // Stage 1: Streaming-parity WASM DSP (live_hpf_enabled=false to preserve exact P1/P2/P3 parity)
   post({ type: 'studio_progress', requestId: req.requestId, stage: 'dsp', percent: 2 });
@@ -1993,9 +2166,13 @@ async function handleStudioAnalyze(
     profile: req.profile,
     capo: req.capo,
     vocabMode,
+    inputActiveRmsDb: Number(inputActiveRmsDb.toFixed(1)),
+    inputAppliedGainDb: Number(inputAppliedGainDb.toFixed(1)),
   };
     const studioSlotStillActive =
-      slots.studio === studioSlot || (slots.studio === null && slots.live === studioSlot);
+      activeRequestedGeneration === 'v1.3-dual'
+        ? slots.studio === studioSlot
+        : slots.studio === studioSlot || (slots.studio === null && slots.live === studioSlot);
     if (studioSlotStillActive) {
       studioPass1Cache = cache;
     }
@@ -2610,6 +2787,12 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       case 'live_config':
         handleLiveConfig(req);
+        break;
+      case 'live_music_config':
+        handleLiveMusicConfig(req);
+        break;
+      case 'live_audio_config':
+        handleLiveAudioConfig(req);
         break;
       case 'live_calibrate_start':
         liveNoiseGate?.begin_calibration();

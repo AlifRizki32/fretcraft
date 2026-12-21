@@ -14,6 +14,8 @@ export type Locale = 'id' | 'en';
 export type TuningId = 'eadgbe' | 'drop_d' | 'eb_standard' | 'dadgad' | 'open_g';
 export type OptimizationProfileId = 'beginner' | 'intermediate_advanced';
 export type ViterbiLag = 0 | 1 | 2 | 4 | 8;
+export type FretLabelMode = 'notes' | 'fingers' | 'intervals';
+export type AutoCalPhaseId = 'off' | 'startup_lock' | 'tracking' | 'manual_override';
 
 export interface PinnedFileSpec {
   url: string;
@@ -252,6 +254,8 @@ export interface LiveChordUpdate {
   spectralFlatness: number;
   noiseFloorDb: number;
   gateOpenDb: number;
+  autoCalPhase?: AutoCalPhaseId;
+  manualOverride?: boolean;
   stabilityPreset: LiveStabilityPresetId;
   stabilityEnabled: boolean;
   vocabMode: LiveVocabModeId;
@@ -332,6 +336,8 @@ export interface StudioAnalysisResult {
   segments: StudioSegment[];
   autoCapo: AutoCapoSummary;
   vocabMode?: StudioVocabModeId;
+  inputActiveRmsDb?: number;
+  inputAppliedGainDb?: number;
   timings: {
     dspMs: number;
     inferMs: number;
@@ -349,6 +355,7 @@ export interface ModelLoadProgress {
   loadedBytes: number;
   totalBytes: number;
   percent: number;
+  slot?: ModelSlotKind;
   source?: CacheSource;
   sha256Verified?: boolean;
   message?: string;
@@ -357,6 +364,10 @@ export interface ModelLoadProgress {
 export interface LoadedModelStatus {
   ready: boolean;
   loading: boolean;
+  liveReady?: boolean;
+  studioReady?: boolean;
+  liveLoading?: boolean;
+  studioLoading?: boolean;
   track: TrackId;
   precision: ModelPrecision;
   generation?: ModelGeneration;
@@ -365,6 +376,12 @@ export interface LoadedModelStatus {
   liveLookahead?: number;
   studioLookahead?: number;
   studioCommitSha?: string;
+  liveSource?: CacheSource | null;
+  studioSource?: CacheSource | null;
+  liveModelSha256?: string;
+  studioModelSha256?: string;
+  liveModelSizeBytes?: number;
+  studioModelSizeBytes?: number;
   fallbackReason?: string | null;
   commitSha: string;
   repoId: string;
@@ -406,6 +423,8 @@ export type WorkerRequest =
       vocabMode?: LiveVocabModeId;
       detectionMode?: LiveDetectionModeId;
       slashEnabled?: boolean;
+      autoCalibrate?: boolean;
+      osApoCeilingDb?: number;
       resetGen?: number;
     }
   | {
@@ -420,6 +439,29 @@ export type WorkerRequest =
       vocabMode?: LiveVocabModeId;
       detectionMode?: LiveDetectionModeId;
       slashEnabled?: boolean;
+      autoCalibrate?: boolean;
+      manualOverride?: boolean;
+      osApoCeilingDb?: number;
+    }
+  | {
+      type: 'live_music_config';
+      viterbiLag?: ViterbiLag;
+      tuning?: TuningId;
+      capo?: number;
+      profile?: OptimizationProfileId;
+      stability?: LiveStabilitySettings;
+      vocabMode?: LiveVocabModeId;
+      detectionMode?: LiveDetectionModeId;
+      slashEnabled?: boolean;
+    }
+  | {
+      type: 'live_audio_config';
+      noiseGate?: LiveNoiseGateSettings;
+      inputAgc?: LiveInputAgcSettings;
+      autoCalibrate?: boolean;
+      manualOverride?: boolean;
+      resetAutoCalibration?: boolean;
+      osApoCeilingDb?: number;
     }
   | {
       type: 'live_reset_latch';
@@ -481,6 +523,9 @@ export type WorkerResponse =
     }
   | {
       type: 'model_ready';
+      readySlot?: ModelSlotKind;
+      liveReady?: boolean;
+      studioReady?: boolean;
       track: TrackId;
       precision: ModelPrecision;
       generation?: ModelGeneration;
@@ -489,6 +534,12 @@ export type WorkerResponse =
       liveLookahead?: number;
       studioLookahead?: number;
       studioCommitSha?: string;
+      liveSource?: CacheSource | null;
+      studioSource?: CacheSource | null;
+      liveModelSha256?: string;
+      studioModelSha256?: string;
+      liveModelSizeBytes?: number;
+      studioModelSizeBytes?: number;
       fallbackReason?: string | null;
       commitSha: string;
       repoId: string;

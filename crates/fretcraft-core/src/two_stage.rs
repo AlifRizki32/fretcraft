@@ -1958,32 +1958,50 @@ impl TwoStageChordVerifier {
         let p_n = mean_probs[NO_CHORD_STATE];
         let consistency = f32::from(self.root_win_counts[r1]) / f32::from(self.accum_hops.max(1));
 
-        let rescue = self.acoustic_quality_rescue(
-            &chroma_l1,
-            &whitened_mean,
-            &mean_probs,
-            &root_masses,
-            r1,
-            r2,
-            neural_quality,
-            p_n,
-            consistency,
-        );
-        let (cand_root, cand_quality, cand_quality_path, reassign_stats) = match rescue {
-            Some(res) => (res.root, res.quality, res.path, res.reassign_stats),
-            None => (r1, neural_quality, "neural", None),
+        // Simple-mode Power5 acoustic third-protection (`RFC-0015`):
+        // A 5/6-string acoustic triad doubles Root + 5th on 4 strings, so models with strong
+        // `Power5` recall (`v1.3-AcousticPro`) can transiently favor `X5` during detuned/soft
+        // early sustain even while the 3rd string rings clearly in `1.0x` CQT-chroma.
+        // Upgrade `Power5` -> `Maj`/`Min` iff one 3rd is acoustically prominent (`>= ACTR_T_PRESENT`,
+        // `>= 2x` opposite 3rd) and corroborated by neural triad mass (`>= 0.05 * p_r1`) or strong
+        // chroma (`>= 0.09`), while keeping genuine 2-PC power chords (`E5`/`A5`) intact.
+        let (cand_root, cand_quality, cand_quality_path) = if neural_quality == ChordQuality::Power5
+        {
+            let e_maj3 = chroma_l1[(r1 + 4) % NUM_ROOTS];
+            let e_min3 = chroma_l1[(r1 + 3) % NUM_ROOTS];
+            let w_maj = qual_weights_by_root[r1][ChordQuality::Maj as usize];
+            let w_min = qual_weights_by_root[r1][ChordQuality::Min as usize];
+            let rm = p_r1.max(1e-9);
+            let strong_r1 = (p_r1 as f32) >= self.config.relaxed_min_root_prob
+                && consistency >= self.config.relaxed_min_consistency;
+            let third_floor = if strong_r1 {
+                ACTR_T_ABSENT
+            } else {
+                ACTR_T_PRESENT
+            };
+            let maj3_clear = e_maj3 >= third_floor
+                && e_maj3 >= 2.0 * e_min3
+                && (w_maj >= 0.05 * rm || e_maj3 >= 0.09);
+            let min3_clear = e_min3 >= third_floor
+                && e_min3 >= 2.0 * e_maj3
+                && (w_min >= 0.05 * rm || e_min3 >= 0.09);
+            if min3_clear {
+                (r1, ChordQuality::Min, "acoustic_rescue")
+            } else if maj3_clear {
+                (r1, ChordQuality::Maj, "acoustic_rescue")
+            } else {
+                (r1, neural_quality, "neural")
+            }
+        } else {
+            (r1, neural_quality, "neural")
         };
         let cand_state = cand_root * NUM_QUALITIES + cand_quality as usize;
-        let (eff_p_root, eff_margin) = reassign_stats.unwrap_or((p_r1, p_r1 - p_r2));
+        let (eff_p_root, eff_margin) = (p_r1, p_r1 - p_r2);
 
-        let main_neural_ok = if reassign_stats.is_some() {
-            true
-        } else {
-            (p_r1 as f32) >= self.config.min_root_prob
-                && ((p_r1 - p_r2) as f32) >= self.config.min_root_margin
-                && consistency >= self.config.min_frame_consistency
-                && p_n < 0.35
-        };
+        let main_neural_ok = (p_r1 as f32) >= self.config.min_root_prob
+            && ((p_r1 - p_r2) as f32) >= self.config.min_root_margin
+            && consistency >= self.config.min_frame_consistency
+            && p_n < 0.35;
 
         // Strict slash verification (disabled in `Simple` or when `!slash_enabled`; heavily gated + octave-order otherwise)
         let cand_bass =
@@ -5867,5 +5885,115 @@ mod tests {
             1,
             "Must emit exactly 1 verification, got {verified_syms:?}"
         );
+    }
+
+    #[test]
+    fn test_rfc0015_simple_mode_power5_third_protection_rescues_detuned_am_and_g() {
+        // Reproduces Scenario 14 W2 (`-22c` detuned `Am x02210`): `v1.3-AcousticPro` briefly ranks
+        // `A5` above `Am` during early sustain while C4 (minor 3rd) clearly rings in `1.0x` CQT.
+        let detune = -0.22_f64;
+        let am_detuned_frames = synth_voicing_cqt_frames(
+            &[
+                (45.0 + detune, 1.0), // A2
+                (52.0 + detune, 0.9), // E3
+                (57.0 + detune, 0.9), // A3
+                (60.0 + detune, 0.9), // C4 (minor 3rd)
+                (64.0 + detune, 0.8), // E4
+            ],
+            false,
+        );
+        let am_p5_probs = make_probs_mix(&[
+            (encode_chord_state(9, ChordQuality::Power5), 0.56),
+            (encode_chord_state(9, ChordQuality::Min), 0.34),
+            (encode_chord_state(0, ChordQuality::Maj), 0.04),
+        ]);
+        let bass_a = make_bass_probs(9, 0.90, 9);
+        let d_am = run_verifier_on_frames(
+            LiveVocabMode::Simple,
+            false,
+            &am_p5_probs,
+            &bass_a,
+            &am_detuned_frames,
+        );
+        assert_eq!(
+            d_am.stage_state,
+            TwoStageState::Verified,
+            "Detuned Am in Simple mode must verify cleanly: {}",
+            d_am.last_reject_reason
+        );
+        assert_eq!(d_am.latched_symbol, "Am");
+        assert_eq!(d_am.quality_path, "acoustic_rescue");
+
+        // Same protection for Major triad (`G 320003`) when neural transiently leans `G5`:
+        let g_frames = synth_voicing_cqt_frames(
+            &[
+                (43.0, 1.0),  // G2
+                (47.0, 0.9),  // B2 (major 3rd)
+                (50.0, 0.9),  // D3
+                (55.0, 0.9),  // G3
+                (59.0, 0.85), // B3 (major 3rd)
+                (67.0, 0.8),  // G4
+            ],
+            false,
+        );
+        let g_p5_probs = make_probs_mix(&[
+            (encode_chord_state(7, ChordQuality::Power5), 0.58),
+            (encode_chord_state(7, ChordQuality::Maj), 0.30),
+        ]);
+        let bass_g = make_bass_probs(7, 0.90, 7);
+        let d_g = run_verifier_on_frames(
+            LiveVocabMode::Simple,
+            false,
+            &g_p5_probs,
+            &bass_g,
+            &g_frames,
+        );
+        assert_eq!(
+            d_g.stage_state,
+            TwoStageState::Verified,
+            "G triad in Simple mode must verify cleanly: {}",
+            d_g.last_reject_reason
+        );
+        assert_eq!(d_g.latched_symbol, "G");
+    }
+
+    #[test]
+    fn test_rfc0015_simple_mode_preserves_genuine_power5_chords() {
+        // Genuine 2-PC power chords (`E5 = E2+B2+E3`, `A5 = A2+E3+A3`) have NO played 3rd
+        // and MUST still verify strictly as `E5` / `A5` in `Simple` mode.
+        let e5_frames = synth_voicing_cqt_frames(&[(40.0, 1.0), (47.0, 0.95), (52.0, 0.90)], false);
+        let e5_probs = make_probs_mix(&[
+            (encode_chord_state(4, ChordQuality::Power5), 0.82),
+            (encode_chord_state(4, ChordQuality::Maj), 0.08),
+            (encode_chord_state(4, ChordQuality::Min), 0.05),
+        ]);
+        let bass_e = make_bass_probs(4, 0.90, 4);
+        let d_e5 =
+            run_verifier_on_frames(LiveVocabMode::Simple, false, &e5_probs, &bass_e, &e5_frames);
+        assert_eq!(
+            d_e5.stage_state,
+            TwoStageState::Verified,
+            "Genuine E5 must verify cleanly: {}",
+            d_e5.last_reject_reason
+        );
+        assert_eq!(d_e5.latched_symbol, "E5");
+        assert_eq!(d_e5.quality_path, "neural");
+
+        let a5_frames = synth_voicing_cqt_frames(&[(45.0, 1.0), (52.0, 0.95), (57.0, 0.90)], false);
+        let a5_probs = make_probs_mix(&[
+            (encode_chord_state(9, ChordQuality::Power5), 0.84),
+            (encode_chord_state(9, ChordQuality::Min), 0.08),
+        ]);
+        let bass_a = make_bass_probs(9, 0.90, 9);
+        let d_a5 =
+            run_verifier_on_frames(LiveVocabMode::Simple, false, &a5_probs, &bass_a, &a5_frames);
+        assert_eq!(
+            d_a5.stage_state,
+            TwoStageState::Verified,
+            "Genuine A5 must verify cleanly: {}",
+            d_a5.last_reject_reason
+        );
+        assert_eq!(d_a5.latched_symbol, "A5");
+        assert_eq!(d_a5.quality_path, "neural");
     }
 }

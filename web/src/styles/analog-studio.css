@@ -2063,3 +2063,131 @@ summary:focus-visible {
   color: var(--ivory-muted);
   overflow-wrap: anywhere;
 }
+
+/* ========================= Unified Advanced Settings Drawer & Clean Dock (RFC-0015) ========================= */
+
+.live-bottom-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.advanced-drawer-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.advanced-trigger-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.advanced-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+  color: var(--ivory-soft);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.advanced-trigger-btn:hover,
+.advanced-trigger-btn.open {
+  border-color: var(--brass-mid);
+  color: var(--brass-light);
+  background: rgba(224, 191, 120, 0.08);
+}
+
+.advanced-privacy-caption {
+  font-size: 0.73rem;
+  color: var(--ivory-muted);
+}
+
+.advanced-drawer-panel {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, rgba(20, 15, 12, 0.96) 0%, rgba(12, 9, 7, 0.98) 100%);
+  box-shadow: var(--shadow-inset);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.advanced-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.advanced-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.advanced-subsection:first-of-type {
+  padding-top: 0;
+  border-top: none;
+}
+
+.advanced-subsection-title {
+  color: var(--brass-light);
+}
+
+.streaming-only-disabled {
+  opacity: 0.6;
+}
+
+.model-engine-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.studio-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 4px 4px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.studio-footer-brand {
+  font-size: 0.74rem;
+  color: var(--ivory-muted);
+  letter-spacing: 0.04em;
+}
+
+@media (max-width: 720px) {
+  .advanced-drawer-panel {
+    padding: 14px;
+  }
+
+  .advanced-trigger-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .advanced-trigger-btn {
+    justify-content: center;
+    width: 100%;
+  }
+}

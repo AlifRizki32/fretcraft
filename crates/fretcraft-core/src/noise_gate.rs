@@ -698,6 +698,16 @@ impl NoiseGateConfig {
     }
 }
 
+/// Operating phase of [`LiveNoiseGate`]'s 2-phase zero-click automatic room calibration (`S9`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoCalPhase {
+    Off,
+    StartupLock,
+    Tracking,
+    ManualOverride,
+}
+
 /// Per-frame output of [`LiveNoiseGate::process_frame`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NoiseGateDecision {
@@ -711,8 +721,12 @@ pub struct NoiseGateDecision {
     pub spectral_flatness: f32,
     /// Active gate open threshold in dBFS.
     pub open_db: f32,
-    /// Estimated room noise floor in dBFS (updated by 2s calibration).
+    /// Estimated room noise floor in dBFS (updated by auto-calibration or 2s manual calibration).
     pub noise_floor_db: f32,
+    /// Active automatic room calibration phase.
+    pub auto_cal_phase: AutoCalPhase,
+    /// True when user explicitly overrode threshold/preset in Advanced settings.
+    pub manual_override: bool,
 }
 
 /// Summary returned after finishing a 2-second room-noise calibration window.
@@ -1007,7 +1021,10 @@ impl LivePreAgc {
     }
 }
 
-/// Stateful Adaptive RMS + Log-HPS Harmonicity Gate with Hysteresis, Hangover, Causal HPR & 2s Calibration.
+const AUTO_STARTUP_MAX_HOPS: usize = 22;
+
+/// Stateful Adaptive RMS + Log-HPS Harmonicity Gate with Hysteresis, Hangover, Causal HPR,
+/// 2-Phase Zero-Click Auto-Calibration (`S9`), & 2s Manual Calibration.
 #[derive(Debug, Clone)]
 pub struct LiveNoiseGate {
     config: NoiseGateConfig,
@@ -1020,14 +1037,33 @@ pub struct LiveNoiseGate {
     hpr_ring: [[f32; SIDE_BAND_BINS]; HPR_HISTORY_LEN],
     hpr_pos: usize,
     hpr_filled: usize,
+    auto_calibrate: bool,
+    manual_override: bool,
+    auto_phase: AutoCalPhase,
+    auto_open_ceiling_db: f32,
+    startup_rms: [f32; AUTO_STARTUP_MAX_HOPS],
+    startup_harm: [f32; AUTO_STARTUP_MAX_HOPS],
+    startup_clean_count: usize,
+    startup_total_hops: usize,
+    prev_rms_db: f32,
+    has_prev_rms: bool,
+    closed_cooldown_hops: u32,
+    upward_persist_hops: u32,
+    ambient_harm_ema: f32,
+    slew_hops_remaining: u8,
+    slew_target_floor_db: f32,
+    slew_target_harm: f32,
 }
 
 impl LiveNoiseGate {
-    /// Constructs a new [`LiveNoiseGate`] with the given configuration.
+    /// Constructs a new [`LiveNoiseGate`] with the given configuration (`auto_calibrate = false`
+    /// by default to preserve 100% parity with existing offline/unit tests; Web Live Mic opts in
+    /// via [`Self::set_auto_calibrate`]).
     #[must_use]
     pub fn new(config: NoiseGateConfig) -> Self {
+        let init_floor = (config.open_db - 10.0).max(-90.0);
         Self {
-            noise_floor_db: (config.open_db - 10.0).max(-90.0),
+            noise_floor_db: init_floor,
             config,
             is_open: false,
             hangover_remaining: 0,
@@ -1037,6 +1073,22 @@ impl LiveNoiseGate {
             hpr_ring: [[0.0; SIDE_BAND_BINS]; HPR_HISTORY_LEN],
             hpr_pos: 0,
             hpr_filled: 0,
+            auto_calibrate: false,
+            manual_override: false,
+            auto_phase: AutoCalPhase::Off,
+            auto_open_ceiling_db: -34.0,
+            startup_rms: [-54.0; AUTO_STARTUP_MAX_HOPS],
+            startup_harm: [0.83; AUTO_STARTUP_MAX_HOPS],
+            startup_clean_count: 0,
+            startup_total_hops: 0,
+            prev_rms_db: -60.0,
+            has_prev_rms: false,
+            closed_cooldown_hops: 0,
+            upward_persist_hops: 0,
+            ambient_harm_ema: (config.min_harmonicity - 0.25).clamp(0.65, 1.25),
+            slew_hops_remaining: 0,
+            slew_target_floor_db: init_floor,
+            slew_target_harm: (config.min_harmonicity - 0.25).clamp(0.65, 1.25),
         }
     }
 
@@ -1044,6 +1096,227 @@ impl LiveNoiseGate {
     #[must_use]
     pub const fn config(&self) -> NoiseGateConfig {
         self.config
+    }
+
+    /// Returns the active automatic room calibration phase.
+    #[must_use]
+    pub const fn auto_cal_phase(&self) -> AutoCalPhase {
+        self.auto_phase
+    }
+
+    /// Returns whether manual threshold/preset override is active.
+    #[must_use]
+    pub const fn is_manual_override(&self) -> bool {
+        self.manual_override
+    }
+
+    /// Enables or disables 2-phase zero-click automatic room calibration (`S9`).
+    pub fn set_auto_calibrate(&mut self, enabled: bool) {
+        self.auto_calibrate = enabled;
+        if !enabled {
+            self.auto_phase = if self.manual_override {
+                AutoCalPhase::ManualOverride
+            } else {
+                AutoCalPhase::Off
+            };
+            self.slew_hops_remaining = 0;
+        } else if self.manual_override {
+            self.auto_phase = AutoCalPhase::ManualOverride;
+        } else if self.auto_phase == AutoCalPhase::Off {
+            self.arm_startup_lock();
+        }
+    }
+
+    /// Updates only master gate & harmonic-gate switches without clobbering auto-calibrated
+    /// thresholds or learned `noise_floor_db` (`S8`).
+    pub fn set_switches(&mut self, enabled: bool, harmonic_gate_enabled: bool) {
+        self.config.enabled = enabled;
+        self.config.harmonic_gate_enabled = harmonic_gate_enabled;
+        if !enabled {
+            self.is_open = true;
+        }
+    }
+
+    /// Explicitly applies manual threshold/preset overrides from Advanced settings, giving manual
+    /// control 100% precedence until [`Self::clear_manual_override`] is called (`S8`).
+    pub fn apply_manual_override(
+        &mut self,
+        open_db: f32,
+        min_harmonicity: f32,
+        max_spectral_flatness: f32,
+    ) {
+        self.manual_override = true;
+        self.auto_phase = AutoCalPhase::ManualOverride;
+        self.slew_hops_remaining = 0;
+        self.config.open_db = open_db.clamp(-80.0, -6.0);
+        self.config.min_harmonicity = min_harmonicity.clamp(0.5, 3.0);
+        self.config.max_spectral_flatness = max_spectral_flatness.clamp(0.25, 0.95);
+    }
+
+    /// Clears manual override and re-arms Phase 1 startup lock when `auto_calibrate` is enabled.
+    pub fn clear_manual_override(&mut self) {
+        self.manual_override = false;
+        if self.auto_calibrate {
+            self.arm_startup_lock();
+        } else {
+            self.auto_phase = AutoCalPhase::Off;
+        }
+    }
+
+    /// Sets the upper ceiling (`[-48.0, -34.0]` dBFS) for automatic `open_db` adaptation
+    /// (defaults to `-34.0`; OS APO detection lowers this to `-44.0`).
+    pub fn set_auto_open_ceiling_db(&mut self, ceiling_db: f32) {
+        self.auto_open_ceiling_db = ceiling_db.clamp(-48.0, -34.0);
+        if self.auto_calibrate && !self.manual_override {
+            self.apply_auto_derived_params();
+        }
+    }
+
+    fn arm_startup_lock(&mut self) {
+        self.auto_phase = AutoCalPhase::StartupLock;
+        self.startup_clean_count = 0;
+        self.startup_total_hops = 0;
+        self.upward_persist_hops = 0;
+        self.slew_hops_remaining = 0;
+    }
+
+    fn apply_auto_derived_params(&mut self) {
+        self.noise_floor_db = self.noise_floor_db.clamp(-75.0, -34.0);
+        self.config.open_db = (self.noise_floor_db + 10.0).clamp(-48.0, self.auto_open_ceiling_db);
+        self.config.min_harmonicity = (self.ambient_harm_ema + 0.25).clamp(1.05, 1.48);
+        let t = ((self.noise_floor_db - (-58.0)) / (-42.0 - (-58.0))).clamp(0.0, 1.0);
+        self.config.max_spectral_flatness = 0.68 + t * (0.54 - 0.68);
+        self.config.hangover_ms = 220.0 + t * (180.0 - 220.0);
+    }
+
+    fn step_auto_calibration(
+        &mut self,
+        raw_rms_db: f32,
+        hm: HarmonicityMetrics,
+        unboosted_peak_lin: f32,
+        percussive_blocked: bool,
+    ) {
+        if !self.auto_calibrate || self.manual_override || self.calibrating || !self.config.enabled
+        {
+            return;
+        }
+        let quiet_closed = !self.is_open && self.hangover_remaining == 0;
+        if quiet_closed {
+            self.closed_cooldown_hops = self.closed_cooldown_hops.saturating_add(1);
+        } else {
+            self.closed_cooldown_hops = 0;
+            self.upward_persist_hops = 0;
+        }
+
+        let delta_abs = if self.has_prev_rms {
+            (raw_rms_db - self.prev_rms_db).abs()
+        } else {
+            0.0
+        };
+        let rms_in_ambient_band = raw_rms_db > -88.0 && raw_rms_db <= -32.0;
+
+        match self.auto_phase {
+            AutoCalPhase::StartupLock => {
+                self.startup_total_hops = self.startup_total_hops.saturating_add(1);
+                let cooldown_ok = self.startup_total_hops <= AUTO_STARTUP_MAX_HOPS
+                    || self.closed_cooldown_hops >= 6;
+                let eligible = quiet_closed
+                    && cooldown_ok
+                    && rms_in_ambient_band
+                    && hm.harmonicity_score < 0.95
+                    && (hm.spectral_flatness >= 0.40
+                        || unboosted_peak_lin < MIN_INBAND_CQT_PEAK * 1.5)
+                    && !percussive_blocked
+                    && delta_abs <= 4.0;
+
+                if eligible && self.startup_clean_count < AUTO_STARTUP_MAX_HOPS {
+                    self.startup_rms[self.startup_clean_count] = raw_rms_db;
+                    self.startup_harm[self.startup_clean_count] = hm.harmonicity_score;
+                    self.startup_clean_count += 1;
+                }
+
+                let n = self.startup_clean_count;
+                let should_lock =
+                    n >= 14 || (self.startup_total_hops >= AUTO_STARTUP_MAX_HOPS && n >= 8);
+                if should_lock {
+                    let mut rms_s = self.startup_rms;
+                    rms_s[..n].sort_by(|a, b| a.total_cmp(b));
+                    let mut harm_s = self.startup_harm;
+                    harm_s[..n].sort_by(|a, b| a.total_cmp(b));
+                    let p25_rms = rms_s[(n / 4).min(n - 1)];
+                    let p70_rms = rms_s[((n * 7) / 10).min(n - 1)];
+                    let p90_rms = rms_s[((n * 9) / 10).min(n - 1)];
+                    let p50_harm = harm_s[(n / 2).min(n - 1)];
+                    let p85_harm = harm_s[((n * 85) / 100).min(n - 1)];
+
+                    let unstable = (p90_rms - p25_rms) > 8.0;
+                    self.slew_target_floor_db =
+                        (if unstable { p25_rms } else { p70_rms }).clamp(-75.0, -34.0);
+                    self.slew_target_harm =
+                        (if unstable { p50_harm } else { p85_harm }).clamp(0.5, 1.35);
+                    self.slew_hops_remaining = 6;
+                    self.auto_phase = AutoCalPhase::Tracking;
+                    self.step_startup_slew();
+                }
+            }
+            AutoCalPhase::Tracking => {
+                if self.slew_hops_remaining > 0 {
+                    self.step_startup_slew();
+                    return;
+                }
+
+                let eligible = quiet_closed
+                    && self.closed_cooldown_hops >= 8
+                    && rms_in_ambient_band
+                    && hm.harmonicity_score < 0.92
+                    && (hm.spectral_flatness >= 0.42
+                        || unboosted_peak_lin < MIN_INBAND_CQT_PEAK * 1.5)
+                    && !percussive_blocked
+                    && delta_abs <= 3.5;
+
+                if eligible {
+                    let dt = (self.config.hop_ms / 1000.0).clamp(0.01, 0.25);
+                    if raw_rms_db < self.noise_floor_db {
+                        self.upward_persist_hops = 0;
+                        let a_down = 1.0 - (-dt / 2.5).exp();
+                        let step =
+                            ((raw_rms_db - self.noise_floor_db) * a_down).clamp(-(2.5 * dt), 0.0);
+                        self.noise_floor_db += step;
+                    } else {
+                        self.upward_persist_hops = self.upward_persist_hops.saturating_add(1);
+                        if self.upward_persist_hops >= 16 {
+                            let a_up = 1.0 - (-dt / 4.0).exp();
+                            let step =
+                                ((raw_rms_db - self.noise_floor_db) * a_up).clamp(0.0, 2.0 * dt);
+                            self.noise_floor_db += step;
+                        }
+                    }
+                    let a_harm = 1.0 - (-dt / 3.0).exp();
+                    self.ambient_harm_ema +=
+                        a_harm * (hm.harmonicity_score - self.ambient_harm_ema);
+                    self.apply_auto_derived_params();
+                } else if raw_rms_db <= self.noise_floor_db {
+                    self.upward_persist_hops = 0;
+                }
+            }
+            AutoCalPhase::Off | AutoCalPhase::ManualOverride => {}
+        }
+    }
+
+    fn step_startup_slew(&mut self) {
+        if self.slew_hops_remaining == 0 {
+            return;
+        }
+        let rem = f32::from(self.slew_hops_remaining);
+        let floor_delta = (self.slew_target_floor_db - self.noise_floor_db) / rem;
+        self.noise_floor_db += floor_delta.clamp(-2.0, 2.0);
+        self.ambient_harm_ema += (self.slew_target_harm - self.ambient_harm_ema) / rem;
+        self.slew_hops_remaining -= 1;
+        if self.slew_hops_remaining == 0 {
+            self.noise_floor_db = self.slew_target_floor_db;
+            self.ambient_harm_ema = self.slew_target_harm;
+        }
+        self.apply_auto_derived_params();
     }
 
     /// Updates the gate configuration without losing the learned room noise floor.
@@ -1064,6 +1337,13 @@ impl LiveNoiseGate {
         self.hpr_ring = [[0.0; SIDE_BAND_BINS]; HPR_HISTORY_LEN];
         self.hpr_pos = 0;
         self.hpr_filled = 0;
+        self.has_prev_rms = false;
+        self.closed_cooldown_hops = 0;
+        self.upward_persist_hops = 0;
+        self.slew_hops_remaining = 0;
+        if self.auto_calibrate && !self.manual_override {
+            self.arm_startup_lock();
+        }
     }
 
     /// Begins a 2-second ambient room-noise calibration capture.
@@ -1120,10 +1400,15 @@ impl LiveNoiseGate {
         let adapted_min_harmonicity = (ambient_harm_ref + 0.25).clamp(0.92, 1.48);
 
         self.noise_floor_db = noise_floor_db;
+        self.ambient_harm_ema = ambient_harm_ref.clamp(0.5, 1.35);
+        self.slew_hops_remaining = 0;
         self.config.open_db = adapted_open_db;
         self.config.min_harmonicity = adapted_min_harmonicity;
         self.is_open = false;
         self.hangover_remaining = 0;
+        if self.auto_calibrate && !self.manual_override {
+            self.auto_phase = AutoCalPhase::Tracking;
+        }
 
         RoomCalibrationResult {
             noise_floor_db,
@@ -1227,6 +1512,8 @@ impl LiveNoiseGate {
 
         if !self.config.enabled {
             self.is_open = true;
+            self.prev_rms_db = raw_rms_db;
+            self.has_prev_rms = true;
             return NoiseGateDecision {
                 gate_open: true,
                 rms_db: raw_rms_db,
@@ -1234,6 +1521,8 @@ impl LiveNoiseGate {
                 spectral_flatness: hm.spectral_flatness,
                 open_db: self.config.open_db,
                 noise_floor_db: self.noise_floor_db,
+                auto_cal_phase: self.auto_phase,
+                manual_override: self.manual_override,
             };
         }
 
@@ -1279,6 +1568,10 @@ impl LiveNoiseGate {
             self.hangover_remaining = 0;
         }
 
+        self.step_auto_calibration(raw_rms_db, hm, unboosted_peak_lin, percussive_blocked);
+        self.prev_rms_db = raw_rms_db;
+        self.has_prev_rms = true;
+
         NoiseGateDecision {
             gate_open: self.is_open,
             rms_db: raw_rms_db,
@@ -1286,6 +1579,8 @@ impl LiveNoiseGate {
             spectral_flatness: hm.spectral_flatness,
             open_db: self.config.open_db,
             noise_floor_db: self.noise_floor_db,
+            auto_cal_phase: self.auto_phase,
+            manual_override: self.manual_override,
         }
     }
 }
@@ -1765,5 +2060,191 @@ mod tests {
             !e5_solo,
             "Karplus-Strong E5 power chord must NOT trigger solo_likely"
         );
+    }
+
+    fn flat_ambient_cqt(level_lin: f32) -> [f32; NUM_CQT_BINS] {
+        [level_lin.ln_1p(); NUM_CQT_BINS]
+    }
+
+    fn harmonic_chord_cqt(peak_lin: f32) -> [f32; NUM_CQT_BINS] {
+        let mut fr = [0.0002_f32.ln_1p(); NUM_CQT_BINS];
+        // Strong C major fundamentals + harmonics (`C3=20, E3=28, G3=34` + `2f0, 3f0, 4f0`)
+        for &b in &[20_usize, 28, 34] {
+            for (h_idx, &off) in LOG_HPS_OFFSETS.iter().enumerate() {
+                let idx = b + off;
+                if idx < NUM_CQT_BINS {
+                    let amp = peak_lin / (1.0 + 0.35 * h_idx as f32);
+                    fr[idx] = amp.ln_1p();
+                }
+            }
+        }
+        fr
+    }
+
+    #[test]
+    fn auto_cal_default_off_and_immediate_strum_does_not_poison_floor() {
+        let mut gate = LiveNoiseGate::new(NoiseGateConfig::from_preset(NoiseGatePreset::Normal));
+        assert_eq!(gate.auto_cal_phase(), AutoCalPhase::Off);
+        gate.set_auto_calibrate(true);
+        assert_eq!(gate.auto_cal_phase(), AutoCalPhase::StartupLock);
+
+        let strum = harmonic_chord_cqt(0.08);
+        // Hop 0..24: user immediately strums loudly (-18 dBFS) with 0 ms silence
+        for _ in 0..24 {
+            let dec = gate.process_frame(-18.0, &strum);
+            assert!(
+                dec.gate_open,
+                "Hop-0 strum must open immediately on safe Normal priors"
+            );
+            assert_eq!(dec.auto_cal_phase, AutoCalPhase::StartupLock);
+        }
+        // Floor must remain untouched at Normal prior (-54 dB), never poisoned to -18 dB
+        assert!((gate.noise_floor_db - (-54.0)).abs() < 1e-3);
+
+        // First real silence gap (-56 dBFS broadband) triggers opportunistic lock after cooldown
+        let quiet_amb = flat_ambient_cqt(0.0004);
+        let mut locked = false;
+        for _ in 0..35 {
+            let dec = gate.process_frame(-56.0, &quiet_amb);
+            if dec.auto_cal_phase == AutoCalPhase::Tracking {
+                locked = true;
+            }
+        }
+        assert!(
+            locked,
+            "Auto-cal must lock opportunistically on first clean silence gap"
+        );
+        assert!(
+            gate.config().open_db <= -45.0 && gate.config().open_db >= -48.0,
+            "Quiet -56 dBFS room should adapt open_db to ~-46 dBFS, got {}",
+            gate.config().open_db
+        );
+    }
+
+    #[test]
+    fn auto_cal_synthetic_ultra_quiet_clamps_at_minus_48db_blocking_minus_50db_burst() {
+        let mut gate = LiveNoiseGate::new(NoiseGateConfig::from_preset(NoiseGatePreset::Normal));
+        gate.set_auto_calibrate(true);
+        let synth_sil = flat_ambient_cqt(0.00005);
+        for _ in 0..35 {
+            let dec = gate.process_frame(-68.0, &synth_sil);
+            assert!(!dec.gate_open);
+        }
+        assert_eq!(gate.auto_cal_phase(), AutoCalPhase::Tracking);
+        assert!(
+            (gate.config().open_db - (-48.0)).abs() < 1e-3,
+            "Synthetic -68 dBFS silence must clamp open_db at -48.0 dBFS, got {}",
+            gate.config().open_db
+        );
+        assert!(gate.config().min_harmonicity >= 1.05);
+
+        // Scenario 14 Part A5 -50 dBFS non-guitar burst must stay strictly closed (-2 dB below open_db)
+        let burst = flat_ambient_cqt(0.002);
+        let dec_burst = gate.process_frame(-50.0, &burst);
+        assert!(
+            !dec_burst.gate_open,
+            "-50 dBFS burst must stay blocked below -48 dBFS clamp"
+        );
+    }
+
+    #[test]
+    fn auto_cal_loud_ac_startup_and_mid_session_jump_converge_safely_ignoring_transients() {
+        let mut gate = LiveNoiseGate::new(NoiseGateConfig::from_preset(NoiseGatePreset::Normal));
+        gate.set_auto_calibrate(true);
+        let quiet_amb = flat_ambient_cqt(0.0005);
+        for _ in 0..30 {
+            gate.process_frame(-55.0, &quiet_amb);
+        }
+        assert_eq!(gate.auto_cal_phase(), AutoCalPhase::Tracking);
+        let baseline_open = gate.config().open_db;
+        assert!(baseline_open <= -44.5);
+
+        // Brief speech / knock transients (< 0.75 s or > -32 dBFS) must NOT pull floor up
+        let loud_transient = flat_ambient_cqt(0.015);
+        for _ in 0..10 {
+            gate.process_frame(-28.0, &loud_transient);
+        }
+        assert!(
+            (gate.config().open_db - baseline_open).abs() < 0.25,
+            "Loud transient above -32 dBFS must not drag open_db upward"
+        );
+
+        // Steady broadband AC fan turns on at -38 dBFS (still non-harmonic -> !is_open)
+        let ac_hum = flat_ambient_cqt(0.004);
+        for _ in 0..180 {
+            let dec = gate.process_frame(-38.0, &ac_hum);
+            assert!(
+                !dec.gate_open,
+                "Broadband flat AC hum must stay closed by harmonic gate"
+            );
+        }
+        assert!(
+            gate.config().open_db >= -35.5 && gate.config().open_db <= -34.0,
+            "Steady -38 dBFS AC must converge toward -34 dBFS ceiling, got {}",
+            gate.config().open_db
+        );
+    }
+
+    #[test]
+    fn auto_cal_os_apo_digital_zero_rejection_and_ceiling_cap() {
+        let mut gate = LiveNoiseGate::new(NoiseGateConfig::from_preset(NoiseGatePreset::Normal));
+        gate.set_auto_calibrate(true);
+        let zero_cqt = [0.0_f32; NUM_CQT_BINS];
+        // Digital zero (-120 dBFS / -96 dBFS) from OS APO must be rejected by > -88 dBFS guard
+        for _ in 0..30 {
+            gate.process_frame(-120.0, &zero_cqt);
+        }
+        assert_eq!(gate.auto_cal_phase(), AutoCalPhase::StartupLock);
+        assert!((gate.noise_floor_db - (-54.0)).abs() < 1e-3);
+
+        // Lock onto -38 dBFS room, then apply OS APO ceiling (-44 dBFS)
+        let ac_hum = flat_ambient_cqt(0.004);
+        for _ in 0..30 {
+            gate.process_frame(-38.0, &ac_hum);
+        }
+        assert_eq!(gate.auto_cal_phase(), AutoCalPhase::Tracking);
+        assert!((gate.config().open_db - (-34.0)).abs() < 1e-3);
+        gate.set_auto_open_ceiling_db(-44.0);
+        assert!(
+            (gate.config().open_db - (-44.0)).abs() < 1e-3,
+            "OS APO ceiling must cap auto open_db at -44.0 dBFS"
+        );
+    }
+
+    #[test]
+    fn manual_override_precedence_set_switches_and_agc_controls_preserve_learned_floor() {
+        let mut gate = LiveNoiseGate::new(NoiseGateConfig::from_preset(NoiseGatePreset::Normal));
+        gate.set_auto_calibrate(true);
+        let room = flat_ambient_cqt(0.0005);
+        for _ in 0..30 {
+            gate.process_frame(-56.0, &room);
+        }
+        let learned_open = gate.config().open_db;
+        // Switching harmonic gate via set_switches must NOT clobber learned open_db
+        gate.set_switches(true, false);
+        assert!((gate.config().open_db - learned_open).abs() < 1e-4);
+        gate.set_switches(true, true);
+
+        // Explicit manual override takes 100% precedence
+        gate.apply_manual_override(-38.0, 1.25, 0.58);
+        assert!(gate.is_manual_override());
+        assert_eq!(gate.auto_cal_phase(), AutoCalPhase::ManualOverride);
+        for _ in 0..30 {
+            let dec = gate.process_frame(-62.0, &room);
+            assert!((dec.open_db - (-38.0)).abs() < 1e-4);
+            assert!(dec.manual_override);
+        }
+        // Returning to auto clears override and re-arms StartupLock
+        gate.clear_manual_override();
+        assert!(!gate.is_manual_override());
+        assert_eq!(gate.auto_cal_phase(), AutoCalPhase::StartupLock);
+
+        // StreamProcessor::set_live_agc_controls preserves learned noise_floor_db verbatim
+        let mut proc = StreamProcessor::new(StreamConfig::default()).unwrap();
+        proc.set_live_agc_noise_floor(-41.5);
+        proc.set_live_agc_controls(true, -20.0, 22.0, 3.0);
+        assert!((proc.live_agc_config().noise_floor_db - (-41.5)).abs() < 1e-4);
+        assert!(proc.live_agc_config().enabled);
+        assert!((proc.live_agc_config().manual_boost_db - 3.0).abs() < 1e-4);
     }
 }

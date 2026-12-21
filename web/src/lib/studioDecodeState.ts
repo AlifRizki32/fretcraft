@@ -52,6 +52,8 @@ export interface StudioPass1Cache {
   profile: OptimizationProfileId;
   capo: number | 'auto';
   vocabMode: StudioVocabModeId;
+  inputActiveRmsDb?: number;
+  inputAppliedGainDb?: number;
 }
 
 export type StudioSongDecodeFn = (
@@ -191,6 +193,10 @@ export function buildStudioAnalysisResult(params: {
     segments,
     autoCapo: solved.autoCapo,
     vocabMode,
+    ...(cache.inputActiveRmsDb !== undefined ? { inputActiveRmsDb: cache.inputActiveRmsDb } : {}),
+    ...(cache.inputAppliedGainDb !== undefined
+      ? { inputAppliedGainDb: cache.inputAppliedGainDb }
+      : {}),
     timings: {
       dspMs: Number(dspMs.toFixed(1)),
       inferMs: Number(inferMs.toFixed(1)),

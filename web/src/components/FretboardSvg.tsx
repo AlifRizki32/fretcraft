@@ -2,7 +2,7 @@ import React, { useId, useMemo, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { TUNING_META } from '../lib/chordMath';
 import { analyzeChordComposition, mapVoicingToStringNotes } from '../lib/chordTheory';
-import type { TuningId, VoicingData } from '../types/fretcraft';
+import type { FretLabelMode, TuningId, VoicingData } from '../types/fretcraft';
 
 interface FretboardSvgProps {
   voicing: VoicingData | null;
@@ -10,9 +10,9 @@ interface FretboardSvgProps {
   harteLabel?: string;
   tuning: TuningId;
   capo?: number;
+  labelMode?: FretLabelMode;
+  onChangeLabelMode?: (next: FretLabelMode) => void;
 }
-
-type FretLabelMode = 'notes' | 'fingers' | 'intervals';
 
 /**
  * Interactive Rosewood & Satin Brass SVG Guitar Fretboard rendering 6 strings (`low -> high`),
@@ -24,10 +24,13 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
   harteLabel,
   tuning,
   capo,
+  labelMode: controlledLabelMode,
+  onChangeLabelMode,
 }) => {
   const { t } = useI18n();
   const gradId = useId().replace(/:/g, '');
-  const [labelMode, setLabelMode] = useState<FretLabelMode>('notes');
+  const [internalLabelMode, setInternalLabelMode] = useState<FretLabelMode>('notes');
+  const labelMode = controlledLabelMode ?? internalLabelMode;
   const tuningInfo = TUNING_META[tuning];
   const activeCapo = voicing ? voicing.capo : (capo ?? 0);
 
@@ -70,9 +73,13 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
   const dotY = (relFret: number) => topPad + (relFret - startFret + 0.5) * fretGap;
 
   const cycleLabelMode = () => {
-    setLabelMode((prev) =>
-      prev === 'notes' ? 'fingers' : prev === 'fingers' ? 'intervals' : 'notes'
-    );
+    const next: FretLabelMode =
+      labelMode === 'notes' ? 'fingers' : labelMode === 'fingers' ? 'intervals' : 'notes';
+    if (onChangeLabelMode) {
+      onChangeLabelMode(next);
+    } else {
+      setInternalLabelMode(next);
+    }
   };
 
   return (

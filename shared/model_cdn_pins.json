@@ -115,7 +115,7 @@
   "v13_dual_models": {
     "schema_version": "1.3.0",
     "status": "published",
-    "default_active": false,
+    "default_active": true,
     "fallback_track": "B",
     "hf_repo_id": "Jamaludinnnnm/fretcraft-onnx",
     "v12_root_preserved": true,

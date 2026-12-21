@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CreditsView } from './components/CreditsView';
-import { FileStudioView } from './components/FileStudioView';
+import { FileStudioView, type StudioSessionState } from './components/FileStudioView';
 import { LiveMicView } from './components/LiveMicView';
-import { ModelManagerBar } from './components/ModelManagerBar';
 import { Navbar } from './components/Navbar';
-import { I18nProvider } from './i18n/I18nContext';
+import { I18nProvider, useI18n } from './i18n/I18nContext';
 import {
   DEFAULT_MODEL_GENERATION,
   DEFAULT_MODEL_PRECISION,
@@ -18,6 +17,11 @@ import {
   recordLiveTelemetry,
   syncTelemetryModelStatus,
 } from './lib/telemetry';
+import {
+  loadUserPrefs,
+  saveUserPrefs,
+  type FretCraftUserPrefs,
+} from './lib/userPrefs';
 import type {
   AppMode,
   LiveChordUpdate,
@@ -30,6 +34,7 @@ import type {
   LoadedModelStatus,
   ModelGeneration,
   ModelPrecision,
+  ModelSlotKind,
   OptimizationProfileId,
   RoomCalibrationSummary,
   StudioAnalysisResult,
@@ -50,14 +55,20 @@ function resolveModeFromPath(pathname: string): AppMode {
 function buildInitialModelStatus(
   track: TrackId,
   precision: ModelPrecision,
-  generation: ModelGeneration = DEFAULT_MODEL_GENERATION
+  generation: ModelGeneration = DEFAULT_MODEL_GENERATION,
+  initialSlot: ModelSlotKind = 'live'
 ): LoadedModelStatus {
   const livePin = resolveModelPinForMode('live', generation, track, precision);
   const studioPin = resolveModelPinForMode('studio', generation, track, precision);
+  const primaryPin = initialSlot === 'studio' ? studioPin : livePin;
   return {
     ready: false,
     loading: true,
-    track: livePin.track,
+    liveReady: false,
+    studioReady: false,
+    liveLoading: initialSlot === 'live',
+    studioLoading: initialSlot === 'studio',
+    track: primaryPin.track,
     precision,
     generation,
     liveVariant: livePin.variant,
@@ -65,19 +76,22 @@ function buildInitialModelStatus(
     liveLookahead: livePin.lookahead,
     studioLookahead: studioPin.lookahead,
     studioCommitSha: studioPin.commitSha,
+    liveSource: null,
+    studioSource: null,
     fallbackReason: livePin.fallbackReason ?? studioPin.fallbackReason,
     commitSha: livePin.commitSha,
-    repoId: livePin.repoId,
-    license: livePin.license,
-    btcFree: livePin.btcFree,
+    repoId: primaryPin.repoId,
+    license: primaryPin.license,
+    btcFree: primaryPin.btcFree,
     source: null,
     sha256Verified: false,
-    modelSha256: livePin.modelFile.sha256,
-    modelSizeBytes: livePin.modelFile.size_bytes,
+    modelSha256: primaryPin.modelFile.sha256,
+    modelSizeBytes: primaryPin.modelFile.size_bytes,
     progress: {
       stage: 'wasm',
+      slot: initialSlot,
       loadedBytes: 0,
-      totalBytes: livePin.modelFile.size_bytes,
+      totalBytes: primaryPin.modelFile.size_bytes,
       percent: 0,
     },
     error: null,
@@ -89,12 +103,38 @@ function buildInitialModelStatus(
   };
 }
 
+const INITIAL_STUDIO_SESSION: StudioSessionState = {
+  audioUrl: null,
+  waveformPeaks: new Float32Array(0),
+  durationSec: 0,
+  currentTimeSec: 0,
+  playbackSpeed: 1.0,
+  loopA: null,
+  loopB: null,
+  selectedSegIdx: null,
+  decodeErr: null,
+};
+
 const FretCraftShell: React.FC = () => {
-  const [mode, setMode] = useState<AppMode>(() => resolveModeFromPath(window.location.pathname));
-  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const { t } = useI18n();
+  const initialMode = resolveModeFromPath(window.location.pathname);
+  const initialSlot: ModelSlotKind = initialMode === 'studio' ? 'studio' : 'live';
+
+  const [mode, setMode] = useState<AppMode>(initialMode);
+  const lastWorkspaceModeRef = useRef<'live' | 'studio'>(
+    initialMode === 'studio' ? 'studio' : 'live'
+  );
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [modelErrorDismissed, setModelErrorDismissed] = useState(false);
+  const [userPrefs, setUserPrefs] = useState<FretCraftUserPrefs>(() => loadUserPrefs());
   const [viterbiLag, setViterbiLag] = useState<ViterbiLag>(DSP_CONTRACT.liveViterbiLagDefault);
   const [modelStatus, setModelStatus] = useState<LoadedModelStatus>(() =>
-    buildInitialModelStatus(DEFAULT_PRODUCTION_TRACK, DEFAULT_MODEL_PRECISION)
+    buildInitialModelStatus(
+      DEFAULT_PRODUCTION_TRACK,
+      DEFAULT_MODEL_PRECISION,
+      DEFAULT_MODEL_GENERATION,
+      initialSlot
+    )
   );
   const [latestLive, setLatestLive] = useState<LiveChordUpdate | null>(null);
   const [calibrationResult, setCalibrationResult] = useState<RoomCalibrationSummary | null>(null);
@@ -104,10 +144,13 @@ const FretCraftShell: React.FC = () => {
     percent: number;
   } | null>(null);
   const [studioError, setStudioError] = useState<string | null>(null);
+  const [studioSession, setStudioSession] = useState<StudioSessionState>(INITIAL_STUDIO_SESSION);
 
   const workerRef = useRef<Worker | null>(null);
   const activeReqIdRef = useRef<string>('');
   const liveResetGenRef = useRef<number>(0);
+  const studioAudioUrlRef = useRef<string | null>(null);
+  const inFlightSlotsRef = useRef<Set<ModelSlotKind>>(new Set());
   const diagResolversRef = useRef<
     Map<
       string,
@@ -117,6 +160,35 @@ const FretCraftShell: React.FC = () => {
       }
     >
   >(new Map());
+
+  const handleUpdateUserPrefs = useCallback((patch: Partial<FretCraftUserPrefs>) => {
+    setUserPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveUserPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateStudioSession = useCallback((patch: Partial<StudioSessionState>) => {
+    setStudioSession((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleReplaceStudioAudioUrl = useCallback((nextUrl: string | null) => {
+    if (studioAudioUrlRef.current && studioAudioUrlRef.current !== nextUrl) {
+      URL.revokeObjectURL(studioAudioUrlRef.current);
+    }
+    studioAudioUrlRef.current = nextUrl;
+    setStudioSession((prev) => ({ ...prev, audioUrl: nextUrl }));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (studioAudioUrlRef.current) {
+        URL.revokeObjectURL(studioAudioUrlRef.current);
+        studioAudioUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const postToWorker = useCallback((msg: WorkerRequest, transfer?: Transferable[]) => {
     const w = workerRef.current;
@@ -128,35 +200,70 @@ const FretCraftShell: React.FC = () => {
     }
   }, []);
 
-  const loadModel = useCallback(
+  const requestSlotLoad = useCallback(
     (
-      track: TrackId,
-      precision: ModelPrecision,
+      slot: ModelSlotKind,
       forceRefresh = false,
       generation: ModelGeneration = DEFAULT_MODEL_GENERATION
     ) => {
-      setModelStatus(buildInitialModelStatus(track, precision, generation));
-      postToWorker({ type: 'init_model', track, precision, forceRefresh, generation });
+      if (!forceRefresh && inFlightSlotsRef.current.has(slot)) {
+        return;
+      }
+      inFlightSlotsRef.current.add(slot);
+      setModelErrorDismissed(false);
+      setModelStatus((prev) => ({
+        ...prev,
+        loading: true,
+        liveLoading: slot === 'live' ? true : Boolean(prev.liveLoading),
+        studioLoading: slot === 'studio' ? true : Boolean(prev.studioLoading),
+        ...(forceRefresh ? { liveReady: false, studioReady: false, ready: false } : {}),
+        error: null,
+        progress: {
+          stage: 'manifest',
+          slot,
+          loadedBytes: 0,
+          totalBytes: prev.modelSizeBytes,
+          percent: 5,
+        },
+      }));
+      postToWorker({
+        type: 'init_model',
+        track: DEFAULT_PRODUCTION_TRACK,
+        precision: DEFAULT_MODEL_PRECISION,
+        forceRefresh,
+        generation,
+        slot,
+      });
     },
     [postToWorker]
   );
 
-  // Sync URL navigation cleanly (/live, /studio, /credits)
+  // Sync URL navigation cleanly (/, /studio, /credits)
   const navigateTo = useCallback((nextMode: AppMode) => {
+    if (nextMode === 'live' || nextMode === 'studio') {
+      lastWorkspaceModeRef.current = nextMode;
+    }
     setMode(nextMode);
-    const targetPath = nextMode === 'credits' ? '/credits' : nextMode === 'studio' ? '/studio' : '/';
+    const targetPath =
+      nextMode === 'credits' ? '/credits' : nextMode === 'studio' ? '/studio' : '/';
     if (window.location.pathname !== targetPath) {
       window.history.pushState({ mode: nextMode }, '', targetPath);
     }
   }, []);
 
   useEffect(() => {
-    const onPop = () => setMode(resolveModeFromPath(window.location.pathname));
+    const onPop = () => {
+      const next = resolveModeFromPath(window.location.pathname);
+      if (next === 'live' || next === 'studio') {
+        lastWorkspaceModeRef.current = next;
+      }
+      setMode(next);
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  // Initialize Dedicated Module Worker once and load default Track B INT8 model
+  // Initialize Dedicated Module Worker once and lazy-load ONLY the active route's model slot (`S5`)
   useEffect(() => {
     initTelemetryHook();
     const worker = new Worker(new URL('./workers/fretcraft.worker.ts', import.meta.url), {
@@ -171,43 +278,72 @@ const FretCraftShell: React.FC = () => {
           setModelStatus((prev) => ({
             ...prev,
             loading: true,
+            liveLoading: msg.progress.slot === 'live' ? true : prev.liveLoading,
+            studioLoading: msg.progress.slot === 'studio' ? true : prev.studioLoading,
             progress: msg.progress,
             source: msg.progress.source ?? prev.source,
           }));
           break;
-        case 'model_ready':
-          setModelStatus({
-            ready: true,
-            loading: false,
-            track: msg.track,
-            precision: msg.precision,
-            generation: msg.generation ?? DEFAULT_MODEL_GENERATION,
-            liveVariant: msg.liveVariant,
-            studioVariant: msg.studioVariant,
-            liveLookahead: msg.liveLookahead,
-            studioLookahead: msg.studioLookahead,
-            studioCommitSha: msg.studioCommitSha ?? msg.commitSha,
-            fallbackReason: msg.fallbackReason ?? null,
-            commitSha: msg.commitSha,
-            repoId: msg.repoId,
-            license: msg.license,
-            btcFree: msg.btcFree,
-            source: msg.source,
-            sha256Verified: msg.sha256Verified,
-            modelSha256: msg.modelSha256,
-            modelSizeBytes: msg.modelSizeBytes,
-            progress: {
-              stage: 'ready',
-              loadedBytes: msg.modelSizeBytes,
-              totalBytes: msg.modelSizeBytes,
-              percent: 100,
+        case 'model_ready': {
+          if (msg.readySlot) {
+            inFlightSlotsRef.current.delete(msg.readySlot);
+          } else {
+            inFlightSlotsRef.current.clear();
+          }
+          setModelErrorDismissed(false);
+          setModelStatus((prev) => {
+            const nextLiveReady = msg.liveReady ?? (msg.readySlot ? prev.liveReady : true) ?? false;
+            const nextStudioReady =
+              msg.studioReady ?? (msg.readySlot ? prev.studioReady : true) ?? false;
+            const nextLiveLoading =
+              msg.readySlot === 'live' || !msg.readySlot ? false : Boolean(prev.liveLoading);
+            const nextStudioLoading =
+              msg.readySlot === 'studio' || !msg.readySlot ? false : Boolean(prev.studioLoading);
+            return {
+              ready: nextLiveReady || nextStudioReady,
+              loading: nextLiveLoading || nextStudioLoading,
+              liveReady: nextLiveReady,
+              studioReady: nextStudioReady,
+              liveLoading: nextLiveLoading,
+              studioLoading: nextStudioLoading,
+              track: msg.track,
+              precision: msg.precision,
+              generation: msg.generation ?? DEFAULT_MODEL_GENERATION,
+              liveVariant: msg.liveVariant ?? prev.liveVariant,
+              studioVariant: msg.studioVariant ?? prev.studioVariant,
+              liveLookahead: msg.liveLookahead ?? prev.liveLookahead,
+              studioLookahead: msg.studioLookahead ?? prev.studioLookahead,
+              studioCommitSha: msg.studioCommitSha ?? prev.studioCommitSha ?? msg.commitSha,
+              liveSource: msg.liveSource ?? prev.liveSource ?? null,
+              studioSource: msg.studioSource ?? prev.studioSource ?? null,
+              liveModelSha256: msg.liveModelSha256 ?? prev.liveModelSha256,
+              studioModelSha256: msg.studioModelSha256 ?? prev.studioModelSha256,
+              liveModelSizeBytes: msg.liveModelSizeBytes ?? prev.liveModelSizeBytes,
+              studioModelSizeBytes: msg.studioModelSizeBytes ?? prev.studioModelSizeBytes,
+              fallbackReason: msg.fallbackReason ?? null,
+              commitSha: msg.commitSha,
+              repoId: msg.repoId,
+              license: msg.license,
+              btcFree: msg.btcFree,
               source: msg.source,
-              sha256Verified: true,
-            },
-            error: null,
-            ortConfig: msg.ortConfig,
+              sha256Verified: msg.sha256Verified,
+              modelSha256: msg.modelSha256,
+              modelSizeBytes: msg.modelSizeBytes,
+              progress: {
+                stage: 'ready',
+                slot: msg.readySlot,
+                loadedBytes: msg.modelSizeBytes,
+                totalBytes: msg.modelSizeBytes,
+                percent: 100,
+                source: msg.source,
+                sha256Verified: true,
+              },
+              error: null,
+              ortConfig: msg.ortConfig,
+            };
           });
           break;
+        }
         case 'live_update':
           if ((msg.update.resetGen ?? 0) < liveResetGenRef.current) {
             break;
@@ -268,9 +404,13 @@ const FretCraftShell: React.FC = () => {
             setStudioProgress(null);
             setStudioError(msg.message);
           } else {
+            inFlightSlotsRef.current.clear();
+            setModelErrorDismissed(false);
             setModelStatus((prev) => ({
               ...prev,
               loading: false,
+              liveLoading: false,
+              studioLoading: false,
               ready: prev.ready && msg.code === 'LIVE_RUNTIME_ERROR',
               error: msg.message,
               progress: { ...prev.progress, stage: 'error', message: msg.message },
@@ -281,9 +421,13 @@ const FretCraftShell: React.FC = () => {
     };
 
     worker.onerror = (ev) => {
+      inFlightSlotsRef.current.clear();
+      setModelErrorDismissed(false);
       setModelStatus((prev) => ({
         ...prev,
         loading: false,
+        liveLoading: false,
+        studioLoading: false,
         ready: false,
         error: ev.message || 'Dedicated Module Worker failed to initialize.',
         progress: { ...prev.progress, stage: 'error' },
@@ -308,11 +452,16 @@ const FretCraftShell: React.FC = () => {
         );
       });
 
+    // Boot ONLY the active route's model slot (`1.87 MiB` vs `3.74 MiB` eager dual load)
+    const bootSlot: ModelSlotKind =
+      resolveModeFromPath(window.location.pathname) === 'studio' ? 'studio' : 'live';
+    inFlightSlotsRef.current.add(bootSlot);
     worker.postMessage({
       type: 'init_model',
       track: DEFAULT_PRODUCTION_TRACK,
       precision: DEFAULT_MODEL_PRECISION,
       generation: DEFAULT_MODEL_GENERATION,
+      slot: bootSlot,
     } satisfies WorkerRequest);
 
     return () => {
@@ -320,14 +469,38 @@ const FretCraftShell: React.FC = () => {
         window.__FRETCRAFT_TELEMETRY__.diagnosePcm = undefined;
       }
       diagResolversRef.current.clear();
+      inFlightSlotsRef.current.clear();
       worker.terminate();
       workerRef.current = null;
     };
   }, []);
 
+  // Lazy-load the peer slot automatically when the user navigates between Live Mic & File Studio (`S5`)
   useEffect(() => {
-    syncTelemetryModelStatus(modelStatus, viterbiLag);
-  }, [modelStatus, viterbiLag]);
+    if (mode === 'live' && !modelStatus.liveReady && !modelStatus.liveLoading && !modelStatus.error) {
+      requestSlotLoad('live', false, modelStatus.generation ?? DEFAULT_MODEL_GENERATION);
+    } else if (
+      mode === 'studio' &&
+      !modelStatus.studioReady &&
+      !modelStatus.studioLoading &&
+      !modelStatus.error
+    ) {
+      requestSlotLoad('studio', false, modelStatus.generation ?? DEFAULT_MODEL_GENERATION);
+    }
+  }, [
+    mode,
+    modelStatus.liveReady,
+    modelStatus.studioReady,
+    modelStatus.liveLoading,
+    modelStatus.studioLoading,
+    modelStatus.error,
+    modelStatus.generation,
+    requestSlotLoad,
+  ]);
+
+  useEffect(() => {
+    syncTelemetryModelStatus(modelStatus, viterbiLag, mode);
+  }, [modelStatus, viterbiLag, mode]);
 
   const handleStartLive = useCallback(
     (params: {
@@ -342,6 +515,8 @@ const FretCraftShell: React.FC = () => {
       vocabMode: LiveVocabModeId;
       detectionMode: LiveDetectionModeId;
       slashEnabled: boolean;
+      autoCalibrate: boolean;
+      osApoCeilingDb: number;
     }) => {
       window.__FRETCRAFT_TELEMETRY__?.reset();
       setCalibrationResult(null);
@@ -360,37 +535,45 @@ const FretCraftShell: React.FC = () => {
         vocabMode: params.vocabMode,
         detectionMode: params.detectionMode,
         slashEnabled: params.slashEnabled,
+        autoCalibrate: params.autoCalibrate,
+        osApoCeilingDb: params.osApoCeilingDb,
         resetGen: liveResetGenRef.current,
       });
     },
     [postToWorker]
   );
 
-  const handleUpdateLiveConfig = useCallback(
+  const handleUpdateLiveMusicConfig = useCallback(
     (params: {
-      viterbiLag: ViterbiLag;
-      tuning: TuningId;
-      capo: number;
-      profile: OptimizationProfileId;
-      noiseGate: LiveNoiseGateSettings;
-      stability: LiveStabilitySettings;
-      inputAgc: LiveInputAgcSettings;
-      vocabMode: LiveVocabModeId;
-      detectionMode: LiveDetectionModeId;
-      slashEnabled: boolean;
+      viterbiLag?: ViterbiLag;
+      tuning?: TuningId;
+      capo?: number;
+      profile?: OptimizationProfileId;
+      stability?: LiveStabilitySettings;
+      vocabMode?: LiveVocabModeId;
+      detectionMode?: LiveDetectionModeId;
+      slashEnabled?: boolean;
     }) => {
       postToWorker({
-        type: 'live_config',
-        viterbiLag: params.viterbiLag,
-        tuning: params.tuning,
-        capo: params.capo,
-        profile: params.profile,
-        noiseGate: params.noiseGate,
-        stability: params.stability,
-        inputAgc: params.inputAgc,
-        vocabMode: params.vocabMode,
-        detectionMode: params.detectionMode,
-        slashEnabled: params.slashEnabled,
+        type: 'live_music_config',
+        ...params,
+      });
+    },
+    [postToWorker]
+  );
+
+  const handleUpdateLiveAudioConfig = useCallback(
+    (params: {
+      noiseGate?: LiveNoiseGateSettings;
+      inputAgc?: LiveInputAgcSettings;
+      autoCalibrate?: boolean;
+      manualOverride?: boolean;
+      resetAutoCalibration?: boolean;
+      osApoCeilingDb?: number;
+    }) => {
+      postToWorker({
+        type: 'live_audio_config',
+        ...params,
       });
     },
     [postToWorker]
@@ -505,14 +688,25 @@ const FretCraftShell: React.FC = () => {
   );
 
   const activeGeneration = modelStatus.generation ?? DEFAULT_MODEL_GENERATION;
+  const activeSlot: ModelSlotKind = mode === 'studio' ? 'studio' : 'live';
+
+  const handleRetryModel = useCallback(() => {
+    requestSlotLoad(activeSlot, true, activeGeneration);
+  }, [activeGeneration, activeSlot, requestSlotLoad]);
 
   const handleClearCache = useCallback(async () => {
     await clearFretCraftCaches();
-    loadModel(modelStatus.track, modelStatus.precision, true, activeGeneration);
-  }, [activeGeneration, loadModel, modelStatus.precision, modelStatus.track]);
+    requestSlotLoad(activeSlot, true, activeGeneration);
+  }, [activeGeneration, activeSlot, requestSlotLoad]);
 
-  const showModelDrawer =
-    mode !== 'credits' && (aiDrawerOpen || modelStatus.loading || Boolean(modelStatus.error));
+  const handleToggleAdvanced = useCallback(() => {
+    if (mode === 'credits') {
+      navigateTo(lastWorkspaceModeRef.current);
+      setAdvancedOpen(true);
+      return;
+    }
+    setAdvancedOpen((prev) => !prev);
+  }, [mode, navigateTo]);
 
   return (
     <div className="app-shell">
@@ -520,36 +714,53 @@ const FretCraftShell: React.FC = () => {
         mode={mode}
         onNavigate={navigateTo}
         modelStatus={modelStatus}
-        aiDrawerOpen={aiDrawerOpen}
-        onToggleAiDrawer={() => setAiDrawerOpen((prev) => !prev)}
+        aiDrawerOpen={advancedOpen && mode !== 'credits'}
+        onToggleAiDrawer={handleToggleAdvanced}
       />
 
-      {showModelDrawer && (
-        <ModelManagerBar
-          status={modelStatus}
-          onSelectGeneration={(gen) =>
-            loadModel(gen === 'v1.3-dual' ? 'B' : modelStatus.track, modelStatus.precision, false, gen)
-          }
-          onSelectTrack={(tr) =>
-            loadModel(tr, modelStatus.precision, false, tr === 'A' ? 'v1.2' : activeGeneration)
-          }
-          onSelectPrecision={(pr) => loadModel(modelStatus.track, pr, false, activeGeneration)}
-          onRetry={() => loadModel(modelStatus.track, modelStatus.precision, true, activeGeneration)}
-          onClearCache={() => void handleClearCache()}
-          onClose={() => setAiDrawerOpen(false)}
-        />
+      {/* S1: Standalone dismissible load-error alert (zero cold-load drawer flash) */}
+      {mode !== 'credits' && modelStatus.error && !modelErrorDismissed && (
+        <div className="error-banner" role="alert" data-testid="model-load-error-banner">
+          <span>{modelStatus.error}</span>
+          <div className="pill-group">
+            <button
+              type="button"
+              className="dark-btn"
+              onClick={handleRetryModel}
+              data-testid="model-load-retry-btn"
+            >
+              {t('model.retry')}
+            </button>
+            <button
+              type="button"
+              className="dark-btn"
+              onClick={() => setModelErrorDismissed(true)}
+            >
+              {t('common.dismiss')}
+            </button>
+          </div>
+        </div>
       )}
 
       <main>
         {mode === 'live' && (
           <LiveMicView
-            modelReady={modelStatus.ready}
+            modelStatus={modelStatus}
+            modelReady={Boolean(modelStatus.liveReady)}
             viterbiLag={viterbiLag}
             onChangeViterbiLag={setViterbiLag}
             latestUpdate={latestLive}
             calibrationResult={calibrationResult}
+            userPrefs={userPrefs}
+            onUpdateUserPrefs={handleUpdateUserPrefs}
+            advancedOpen={advancedOpen}
+            onToggleAdvanced={() => setAdvancedOpen((prev) => !prev)}
+            onCloseAdvanced={() => setAdvancedOpen(false)}
+            onRetryModel={handleRetryModel}
+            onClearCache={() => void handleClearCache()}
             onStartLive={handleStartLive}
-            onUpdateLiveConfig={handleUpdateLiveConfig}
+            onUpdateLiveMusicConfig={handleUpdateLiveMusicConfig}
+            onUpdateLiveAudioConfig={handleUpdateLiveAudioConfig}
             onPushPcm={handlePushPcm}
             onCalibrateStart={handleCalibrateStart}
             onCalibrateFinish={handleCalibrateFinish}
@@ -561,9 +772,20 @@ const FretCraftShell: React.FC = () => {
         {mode === 'studio' && (
           <FileStudioView
             modelStatus={modelStatus}
+            studioReady={Boolean(modelStatus.studioReady)}
             studioResult={studioResult}
             studioProgress={studioProgress}
             studioError={studioError}
+            studioSession={studioSession}
+            onUpdateStudioSession={handleUpdateStudioSession}
+            onReplaceStudioAudioUrl={handleReplaceStudioAudioUrl}
+            userPrefs={userPrefs}
+            onUpdateUserPrefs={handleUpdateUserPrefs}
+            advancedOpen={advancedOpen}
+            onToggleAdvanced={() => setAdvancedOpen((prev) => !prev)}
+            onCloseAdvanced={() => setAdvancedOpen(false)}
+            onRetryModel={handleRetryModel}
+            onClearCache={() => void handleClearCache()}
             onAnalyzeAudio={handleAnalyzeAudio}
             onRedecode={handleRedecodeStudio}
             onRevoice={handleRevoice}
@@ -571,8 +793,23 @@ const FretCraftShell: React.FC = () => {
           />
         )}
 
-        {mode === 'credits' && <CreditsView onBack={() => navigateTo('studio')} />}
+        {mode === 'credits' && (
+          <CreditsView onBack={() => navigateTo(lastWorkspaceModeRef.current)} />
+        )}
       </main>
+
+      {/* Quiet Global Footer housing Licenses & Credits cleanly */}
+      <footer className="studio-footer">
+        <span className="studio-footer-brand">{t('app.brand')}</span>
+        <button
+          type="button"
+          className={`console-ghost-btn ${mode === 'credits' ? 'active' : ''}`}
+          onClick={() => navigateTo('credits')}
+          data-testid="nav-tab-credits"
+        >
+          {t('nav.credits')}
+        </button>
+      </footer>
     </div>
   );
 };

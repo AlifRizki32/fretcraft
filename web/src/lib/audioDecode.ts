@@ -19,10 +19,48 @@ export function mixAudioBufferToMono(audioBuffer: AudioBuffer): Float32Array {
   if (numChannels <= 1) {
     return new Float32Array(audioBuffer.getChannelData(0));
   }
+
+  // Dominant-channel guard (RFC-0015 / parity with pcm-capture-worklet.js):
+  // Single-input USB audio interfaces often emit stereo WAVs with one silent channel;
+  // averaging 0.5*(L+R) wastes 6 dB SNR, so select the dominant channel if every other
+  // channel carries < 1% of its mean-square energy (rms_other < 0.1 * rms_dominant).
+  const channels: Float32Array[] = [];
+  const energies = new Float64Array(numChannels);
+  let maxEnergy = 0;
+  let dominantCh = 0;
+  for (let ch = 0; ch < numChannels; ch++) {
+    const data = audioBuffer.getChannelData(ch);
+    channels.push(data);
+    let sumSq = 0;
+    for (let i = 0; i < len; i++) {
+      const s = data[i];
+      sumSq += s * s;
+    }
+    const meanSq = len > 0 ? sumSq / len : 0;
+    energies[ch] = meanSq;
+    if (meanSq > maxEnergy) {
+      maxEnergy = meanSq;
+      dominantCh = ch;
+    }
+  }
+
+  if (maxEnergy > 1e-12) {
+    let allOthersQuiet = true;
+    for (let ch = 0; ch < numChannels; ch++) {
+      if (ch !== dominantCh && energies[ch] >= 0.01 * maxEnergy) {
+        allOthersQuiet = false;
+        break;
+      }
+    }
+    if (allOthersQuiet) {
+      return new Float32Array(channels[dominantCh]);
+    }
+  }
+
   const mono = new Float32Array(len);
   const scale = 1.0 / numChannels;
   for (let ch = 0; ch < numChannels; ch++) {
-    const data = audioBuffer.getChannelData(ch);
+    const data = channels[ch];
     for (let i = 0; i < len; i++) {
       mono[i] += data[i] * scale;
     }
@@ -72,8 +110,10 @@ export async function decodeAudioFileInBrowser(file: File): Promise<DecodedStudi
       const targetSr = 48000;
       const targetLen = Math.max(1, Math.ceil(decoded.duration * targetSr));
       const offline = new OfflineAudioContext(1, targetLen, targetSr);
+      const monoBuf = offline.createBuffer(1, mono.length, sampleRate);
+      monoBuf.getChannelData(0).set(mono);
       const src = offline.createBufferSource();
-      src.buffer = decoded;
+      src.buffer = monoBuf;
       src.connect(offline.destination);
       src.start(0);
       const rendered = await offline.startRendering();

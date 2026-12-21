@@ -1,6 +1,6 @@
 import React from 'react';
 import { useI18n } from '../i18n/I18nContext';
-import { TRACK_PINS } from '../lib/cdnPins';
+import { MODEL_CDN_PINS, TRACK_PINS } from '../lib/cdnPins';
 
 interface CreditsViewProps {
   onBack: () => void;
@@ -133,7 +133,21 @@ export const CreditsView: React.FC<CreditsViewProps> = ({ onBack }) => {
             <strong>{TRACK_PINS.B.repoId}</strong>
           </p>
           <p className="mono" style={{ margin: '0 0 8px', fontSize: '0.75rem', color: 'var(--brass-muted)' }}>
-            Commit: {TRACK_PINS.B.commitSha}
+            v1.2 Root: {TRACK_PINS.B.commitSha}
+            {MODEL_CDN_PINS.v13_dual_models?.variants['v1.3-acousticpro']?.hf_commit_sha && (
+              <>
+                <br />
+                v1.3-AcousticPro (Live):{' '}
+                {MODEL_CDN_PINS.v13_dual_models.variants['v1.3-acousticpro'].hf_commit_sha}
+              </>
+            )}
+            {MODEL_CDN_PINS.v13_dual_models?.variants['v1.3-studiosym']?.hf_commit_sha && (
+              <>
+                <br />
+                v1.3-StudioSym (Studio):{' '}
+                {MODEL_CDN_PINS.v13_dual_models.variants['v1.3-studiosym'].hf_commit_sha}
+              </>
+            )}
           </p>
           <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--ivory-muted)' }}>
             {TRACK_PINS.B.role}. Trained strictly from scratch on permissive audio corpora &amp; CC0/MIT

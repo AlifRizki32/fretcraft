@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../i18n/I18nContext';
 import { decodeAudioFileInBrowser } from '../lib/audioDecode';
+import { DEFAULT_MODEL_GENERATION, resolveModelPinForMode } from '../lib/cdnPins';
 import { TUNING_META } from '../lib/chordMath';
 import { analyzeChordComposition } from '../lib/chordTheory';
 import {
@@ -10,7 +11,8 @@ import {
   downloadTextBlob,
   sanitizeBaseFilename,
 } from '../lib/exporters';
-import { DEFAULT_STUDIO_VOCAB_MODE, STUDIO_VOCAB_MODES } from '../lib/studioDecodeState';
+import { STUDIO_VOCAB_MODES } from '../lib/studioDecodeState';
+import type { FretCraftUserPrefs } from '../lib/userPrefs';
 import type {
   LoadedModelStatus,
   OptimizationProfileId,
@@ -18,16 +20,41 @@ import type {
   StudioVocabModeId,
   TuningId,
 } from '../types/fretcraft';
+import { AdvancedSettingsDrawer } from './AdvancedSettingsDrawer';
 import { ChordCompositionPanel } from './ChordCompositionPanel';
 import { ChordDial } from './ChordDial';
 import { FretboardSvg } from './FretboardSvg';
+import { ModelManagerBar } from './ModelManagerBar';
 import { WaveformTimeline } from './WaveformTimeline';
+
+export interface StudioSessionState {
+  audioUrl: string | null;
+  waveformPeaks: Float32Array;
+  durationSec: number;
+  currentTimeSec: number;
+  playbackSpeed: number;
+  loopA: number | null;
+  loopB: number | null;
+  selectedSegIdx: number | null;
+  decodeErr: string | null;
+}
 
 interface FileStudioViewProps {
   modelStatus: LoadedModelStatus;
+  studioReady: boolean;
   studioResult: StudioAnalysisResult | null;
   studioProgress: { stage: 'dsp' | 'inference' | 'hsmm' | 'voicing'; percent: number } | null;
   studioError: string | null;
+  studioSession: StudioSessionState;
+  onUpdateStudioSession: (patch: Partial<StudioSessionState>) => void;
+  onReplaceStudioAudioUrl: (nextUrl: string | null) => void;
+  userPrefs: FretCraftUserPrefs;
+  onUpdateUserPrefs: (patch: Partial<FretCraftUserPrefs>) => void;
+  advancedOpen: boolean;
+  onToggleAdvanced: () => void;
+  onCloseAdvanced: () => void;
+  onRetryModel: () => void;
+  onClearCache: () => void;
   onAnalyzeAudio: (params: {
     fileName: string;
     samples: Float32Array;
@@ -63,9 +90,20 @@ function formatClock(sec: number): string {
 
 export const FileStudioView: React.FC<FileStudioViewProps> = ({
   modelStatus,
+  studioReady,
   studioResult,
   studioProgress,
   studioError,
+  studioSession,
+  onUpdateStudioSession,
+  onReplaceStudioAudioUrl,
+  userPrefs,
+  onUpdateUserPrefs,
+  advancedOpen,
+  onToggleAdvanced,
+  onCloseAdvanced,
+  onRetryModel,
+  onClearCache,
   onAnalyzeAudio,
   onRedecode,
   onRevoice,
@@ -76,27 +114,56 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const [dragging, setDragging] = useState(false);
-  const [decodeErr, setDecodeErr] = useState<string | null>(null);
-  const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [waveformPeaks, setWaveformPeaks] = useState<Float32Array>(new Float32Array(0));
-  const [durationSec, setDurationSec] = useState(0);
-  const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
-  const [loopA, setLoopA] = useState<number | null>(null);
-  const [loopB, setLoopB] = useState<number | null>(null);
-  const [selectedSegIdx, setSelectedSegIdx] = useState<number | null>(null);
 
-  const [tuning, setTuning] = useState<TuningId>('eadgbe');
-  const [profile, setProfile] = useState<OptimizationProfileId>('beginner');
-  const [capoChoice, setCapoChoice] = useState<number | 'auto'>('auto');
-  const [vocabMode, setVocabMode] = useState<StudioVocabModeId>(DEFAULT_STUDIO_VOCAB_MODE);
+  const {
+    audioUrl,
+    waveformPeaks,
+    durationSec,
+    currentTimeSec,
+    playbackSpeed,
+    loopA,
+    loopB,
+    selectedSegIdx,
+    decodeErr,
+  } = studioSession;
 
+  const tuning = userPrefs.tuning;
+  const profile = userPrefs.profile;
+  const capoChoice = userPrefs.studioCapoChoice;
+  const vocabMode = userPrefs.studioVocabMode;
+  const labelMode = userPrefs.labelMode;
+
+  // Restore exact playback cursor when returning from Live Mic / Credits tab (`S3`)
   useEffect(() => {
-    return () => {
-      if (audioUrl) URL.revokeObjectURL(audioUrl);
-    };
+    const el = audioRef.current;
+    if (!el || !audioUrl) return;
+    if (Math.abs(el.currentTime - currentTimeSec) > 0.25 && Number.isFinite(currentTimeSec)) {
+      try {
+        el.currentTime = currentTimeSec;
+      } catch {
+        // Metadata may still be loading; onLoadedMetadata handles it
+      }
+    }
+    // Only run on audioUrl mount/change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioUrl]);
+
+  // If shared tuning/profile changed on Live Mic while a song was loaded, sync voicings cleanly
+  useEffect(() => {
+    if (
+      studioResult &&
+      studioResult.segments.length > 0 &&
+      (studioResult.tuning !== tuning || studioResult.profile !== profile)
+    ) {
+      onRevoice({
+        segments: studioResult.segments.map((s) => ({ state: s.state, bass: s.bass })),
+        tuning,
+        profile,
+        capo: capoChoice,
+      });
+    }
+  }, [studioResult, tuning, profile, capoChoice, onRevoice]);
 
   useEffect(() => {
     const el = audioRef.current;
@@ -119,9 +186,9 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
       const now = el.currentTime;
       if (loopA !== null && loopB !== null && loopB > loopA && now >= loopB) {
         el.currentTime = loopA;
-        setCurrentTimeSec(loopA);
+        onUpdateStudioSession({ currentTimeSec: loopA });
       } else {
-        setCurrentTimeSec(now);
+        onUpdateStudioSession({ currentTimeSec: now });
       }
       if (!el.paused) {
         rafId = requestAnimationFrame(tick);
@@ -135,7 +202,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
     const onPause = () => {
       setIsPlaying(false);
       cancelAnimationFrame(rafId);
-      setCurrentTimeSec(el.currentTime);
+      onUpdateStudioSession({ currentTimeSec: el.currentTime });
     };
     const onEnded = () => {
       if (loopA !== null && loopB !== null && loopB > loopA) {
@@ -155,28 +222,29 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
       el.removeEventListener('pause', onPause);
       el.removeEventListener('ended', onEnded);
     };
-  }, [audioUrl, loopA, loopB]);
+  }, [audioUrl, loopA, loopB, onUpdateStudioSession]);
 
   const handleFile = async (file: File) => {
-    if (!modelStatus.ready) return;
-    setDecodeErr(null);
+    if (!studioReady) return;
     onDismissError();
-    setLoopA(null);
-    setLoopB(null);
-    setSelectedSegIdx(null);
-    setCurrentTimeSec(0);
     setIsPlaying(false);
+    onUpdateStudioSession({
+      decodeErr: null,
+      loopA: null,
+      loopB: null,
+      selectedSegIdx: null,
+      currentTimeSec: 0,
+    });
 
-    if (audioUrl) {
-      URL.revokeObjectURL(audioUrl);
-    }
     const nextUrl = URL.createObjectURL(file);
-    setAudioUrl(nextUrl);
+    onReplaceStudioAudioUrl(nextUrl);
 
     try {
       const decoded = await decodeAudioFileInBrowser(file);
-      setWaveformPeaks(decoded.waveformPeaks);
-      setDurationSec(decoded.durationSec);
+      onUpdateStudioSession({
+        waveformPeaks: decoded.waveformPeaks,
+        durationSec: decoded.durationSec,
+      });
       onAnalyzeAudio({
         fileName: file.name,
         samples: decoded.monoSamples,
@@ -187,14 +255,16 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
         vocabMode,
       });
     } catch (err) {
-      setDecodeErr(err instanceof Error ? err.message : String(err));
+      onUpdateStudioSession({
+        decodeErr: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 
   const handleSelectVocabMode = (nextVocab: StudioVocabModeId) => {
     if (nextVocab === vocabMode) return;
-    setVocabMode(nextVocab);
-    setSelectedSegIdx(null);
+    onUpdateUserPrefs({ studioVocabMode: nextVocab });
+    onUpdateStudioSession({ selectedSegIdx: null });
     if (studioResult) {
       onRedecode({
         vocabMode: nextVocab,
@@ -210,9 +280,11 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
     nextProfile: OptimizationProfileId,
     nextCapo: number | 'auto'
   ) => {
-    setTuning(nextTuning);
-    setProfile(nextProfile);
-    setCapoChoice(nextCapo);
+    onUpdateUserPrefs({
+      tuning: nextTuning,
+      profile: nextProfile,
+      studioCapoChoice: nextCapo,
+    });
     if (studioResult && studioResult.segments.length > 0) {
       onRevoice({
         segments: studioResult.segments.map((s) => ({ state: s.state, bass: s.bass })),
@@ -225,7 +297,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
 
   const seekTo = (sec: number) => {
     const clamped = Math.max(0, Math.min(durationSec, sec));
-    setCurrentTimeSec(clamped);
+    onUpdateStudioSession({ currentTimeSec: clamped });
     if (audioRef.current) {
       audioRef.current.currentTime = clamped;
     }
@@ -266,7 +338,11 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
 
   const dialSubtitle = useMemo(() => {
     if (!activeSegment || activeSegment.symbol === 'N') return t('live.noChord');
-    const comp = analyzeChordComposition(activeSegment.harte, activeSegment.state, activeSegment.bass);
+    const comp = analyzeChordComposition(
+      activeSegment.harte,
+      activeSegment.state,
+      activeSegment.bass
+    );
     const quality = locale === 'id' ? comp.qualityNameId : comp.qualityNameEn;
     const capoSuffix =
       studioResult && studioResult.activeCapo > 0
@@ -285,11 +361,14 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
     return source.slice(start, start + 4);
   }, [studioResult, activeSegment]);
 
-  const studioVariant =
-    modelStatus.studioVariant ?? (modelStatus.track === 'A' ? 'v1.2-track-a' : 'v1.2-track-b');
-  const studioLookahead = modelStatus.studioLookahead ?? 2;
-  const showV13PendingFallback =
-    modelStatus.generation === 'v1.3-dual' && Boolean(modelStatus.fallbackReason);
+  const resolvedStudioPin = resolveModelPinForMode(
+    'studio',
+    modelStatus.generation ?? DEFAULT_MODEL_GENERATION,
+    modelStatus.track,
+    modelStatus.precision
+  );
+  const studioVariant = modelStatus.studioVariant ?? resolvedStudioPin.variant;
+  const studioLookahead = modelStatus.studioLookahead ?? resolvedStudioPin.lookahead;
 
   const exportMeta = {
     track: modelStatus.track,
@@ -334,28 +413,128 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
     }
   })();
 
+  // S3: Invert Auto-Capo bars into Ease / Comfort bars (taller bar = lower biomechanical cost = easier!)
   const capoStats = studioResult?.autoCapo.capoObjectives ?? [];
-  const maxCapoObj = capoStats.length > 0 ? Math.max(...capoStats.map((c) => c.objective), 0.001) : 1;
+  const minCapoObj = capoStats.length > 0 ? Math.min(...capoStats.map((c) => c.objective)) : 0;
+  const maxCapoObj = capoStats.length > 0 ? Math.max(...capoStats.map((c) => c.objective)) : 1;
+  const capoSpan = maxCapoObj - minCapoObj;
+
+  const canSetLoopB = currentTimeSec > (loopA ?? 0) + 0.1;
+  const uploadDisabled = !studioReady || Boolean(studioProgress);
+  const isQuietFile =
+    typeof studioResult?.inputActiveRmsDb === 'number' && studioResult.inputActiveRmsDb < -48.0;
+
+  const modelAndExportsSection = (
+    <div className="settings-group">
+      <ModelManagerBar
+        status={modelStatus}
+        onRetry={onRetryModel}
+        onClearCache={onClearCache}
+      />
+      {studioResult && (
+        <div className="settings-divider">
+          <div className="conf-row" style={{ marginBottom: 0, flexWrap: 'wrap' }}>
+            <span className="micro-label">{t('studio.exportTitle')} (MIREX / JSON)</span>
+            <div className="pill-group">
+              <button
+                type="button"
+                className="dark-btn"
+                data-testid="studio-export-lab"
+                onClick={() => handleExport('lab')}
+              >
+                {t('studio.exportLab')}
+              </button>
+              <button
+                type="button"
+                className="dark-btn"
+                data-testid="studio-export-json"
+                onClick={() => handleExport('json')}
+              >
+                {t('studio.exportJson')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const diagnosticsSection = studioResult ? (
+    <div className="settings-group">
+      {isQuietFile && (
+        <div className="notice-box" role="status" data-testid="studio-quiet-file-warning">
+          {t('studio.quietFileWarn')}
+        </div>
+      )}
+      <div className="telemetry-strip mono">
+        <span>
+          {t('studio.modelSlotLabel')}: {studioVariant} (L_a={studioLookahead})
+        </span>
+        <span>RTF: {studioResult.timings.rtf.toFixed(3)}x</span>
+        <span>Total: {(studioResult.timings.totalMs / 1000).toFixed(2)}s</span>
+        <span>
+          Detune: {studioResult.meanTuningCents >= 0 ? '+' : ''}
+          {studioResult.meanTuningCents.toFixed(1)}¢
+        </span>
+        <span>Voicing Cost: {studioResult.totalVoicingCost.toFixed(2)}</span>
+        {typeof studioResult.inputActiveRmsDb === 'number' && (
+          <span>
+            {t('studio.inputLevelLabel')}: {studioResult.inputActiveRmsDb.toFixed(1)} dBFS
+          </span>
+        )}
+        {typeof studioResult.inputAppliedGainDb === 'number' && (
+          <span>
+            {t('studio.normGainLabel')}: {studioResult.inputAppliedGainDb >= 0 ? '+' : ''}
+            {studioResult.inputAppliedGainDb.toFixed(1)} dB
+          </span>
+        )}
+      </div>
+    </div>
+  ) : undefined;
 
   return (
     <section className="studio-stage" aria-label={t('studio.heroTitle')}>
-      {audioUrl && <audio ref={audioRef} src={audioUrl} preload="auto" />}
+      {audioUrl && (
+        <audio
+          ref={audioRef}
+          src={audioUrl}
+          preload="auto"
+          onLoadedMetadata={(e) => {
+            if (currentTimeSec > 0 && Math.abs(e.currentTarget.currentTime - currentTimeSec) > 0.25) {
+              e.currentTarget.currentTime = currentTimeSec;
+            }
+          }}
+        />
+      )}
 
-      {/* Clean Minimalist Song Upload Bar */}
+      {/* Clean Minimalist Song Upload Dropzone (Zero engineering/L_a/07C badges) */}
       <div
+        role="button"
+        tabIndex={uploadDisabled ? -1 : 0}
+        aria-disabled={uploadDisabled}
+        aria-label={t('studio.chooseFile')}
         className={`dropzone ${dragging ? 'dragging' : ''} ${studioResult ? 'compact' : ''}`}
         onDragOver={(e) => {
           e.preventDefault();
-          setDragging(true);
+          if (!uploadDisabled) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
+          if (uploadDisabled) return;
           const f = e.dataTransfer.files?.[0];
           if (f) void handleFile(f);
         }}
-        onClick={() => fileInputRef.current?.click()}
+        onClick={() => {
+          if (!uploadDisabled) fileInputRef.current?.click();
+        }}
+        onKeyDown={(e) => {
+          if (!uploadDisabled && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            fileInputRef.current?.click();
+          }
+        }}
       >
         <input
           ref={fileInputRef}
@@ -363,7 +542,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
           accept=".wav,.mp3,.ogg,.m4a,audio/*"
           data-testid="studio-file-input"
           style={{ display: 'none' }}
-          disabled={!modelStatus.ready || Boolean(studioProgress)}
+          disabled={uploadDisabled}
           onChange={(e) => {
             const f = e.target.files?.[0];
             if (f) void handleFile(f);
@@ -382,18 +561,10 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
             {studioResult ? studioResult.fileName : t('studio.dropTitle')}
           </p>
           <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--ivory-muted)' }}>
-            {t('studio.dropFormats')}
+            {!studioReady && !modelStatus.error
+              ? t('studio.loadingModelHint')
+              : t('studio.dropFormats')}
           </p>
-          <div className="pill-group" style={{ marginTop: 8, flexWrap: 'wrap' }}>
-            <span className="badge badge-blue mono" data-testid="studio-model-slot-badge">
-              {t('studio.modelSlotLabel')}: {studioVariant} (L_a={studioLookahead})
-            </span>
-            {showV13PendingFallback && (
-              <span className="badge badge-amber" data-testid="studio-v13-fallback-badge">
-                {t('model.pendingV13Fallback')}
-              </span>
-            )}
-          </div>
         </div>
 
         <div
@@ -404,7 +575,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
           <button
             type="button"
             className="brass-cta-btn"
-            disabled={!modelStatus.ready || Boolean(studioProgress)}
+            disabled={uploadDisabled}
             onClick={() => fileInputRef.current?.click()}
           >
             {t('studio.chooseFile')}
@@ -433,7 +604,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
             type="button"
             className="dark-btn"
             onClick={() => {
-              setDecodeErr(null);
+              onUpdateStudioSession({ decodeErr: null });
               onDismissError();
             }}
           >
@@ -474,7 +645,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                           key={spd}
                           type="button"
                           className={`seg-btn compact ${playbackSpeed === spd ? 'selected' : ''}`}
-                          onClick={() => setPlaybackSpeed(spd)}
+                          onClick={() => onUpdateStudioSession({ playbackSpeed: spd })}
                           data-testid={`studio-speed-${spd}`}
                         >
                           {spd}x
@@ -489,8 +660,10 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                       className={`dark-btn ${loopA !== null ? 'selected' : ''}`}
                       data-testid="studio-set-a"
                       onClick={() => {
-                        setLoopA(currentTimeSec);
-                        if (loopB !== null && loopB <= currentTimeSec) setLoopB(null);
+                        onUpdateStudioSession({
+                          loopA: currentTimeSec,
+                          ...(loopB !== null && loopB <= currentTimeSec ? { loopB: null } : {}),
+                        });
                       }}
                     >
                       {t('studio.setA')}
@@ -500,11 +673,11 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                       type="button"
                       className={`dark-btn ${loopB !== null ? 'selected' : ''}`}
                       data-testid="studio-set-b"
+                      disabled={!canSetLoopB}
                       onClick={() => {
                         const startA = loopA ?? 0;
                         if (currentTimeSec > startA + 0.1) {
-                          setLoopA(startA);
-                          setLoopB(currentTimeSec);
+                          onUpdateStudioSession({ loopA: startA, loopB: currentTimeSec });
                         }
                       }}
                     >
@@ -515,10 +688,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                       <button
                         type="button"
                         className="dark-btn"
-                        onClick={() => {
-                          setLoopA(null);
-                          setLoopB(null);
-                        }}
+                        onClick={() => onUpdateStudioSession({ loopA: null, loopB: null })}
                       >
                         {t('studio.clearLoop')}
                       </button>
@@ -564,7 +734,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                           className={`prog-tile-wrap ${isAct ? 'active' : ''}`}
                           onClick={() => {
                             if (!seg) return;
-                            setSelectedSegIdx(seg.index);
+                            onUpdateStudioSession({ selectedSegIdx: seg.index });
                             seekTo(seg.startSec);
                           }}
                         >
@@ -693,10 +863,16 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
 
                     <div className="capo-grid">
                       {capoStats.map((entry) => {
-                        const heightPct = Math.max(
-                          14,
-                          Math.round((entry.objective / maxCapoObj) * 100)
-                        );
+                        const easePct =
+                          capoSpan <= 1e-6
+                            ? 100
+                            : Math.max(
+                                20,
+                                Math.min(
+                                  100,
+                                  Math.round(20 + ((maxCapoObj - entry.objective) / capoSpan) * 80)
+                                )
+                              );
                         const isBest = entry.capo === studioResult.autoCapo.bestCapo;
                         const isActive = entry.capo === studioResult.activeCapo;
                         return (
@@ -710,7 +886,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                               C{entry.capo}
                             </span>
                             <div className="capo-bar-track">
-                              <div className="capo-bar-fill" style={{ height: `${heightPct}%` }} />
+                              <div className="capo-bar-fill" style={{ height: `${easePct}%` }} />
                             </div>
                           </button>
                         );
@@ -722,7 +898,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
             </div>
           </div>
 
-          {/* Bottom Dock: Rosewood Fretboard + Timeline + Chord List + Export */}
+          {/* Bottom Dock: Rosewood Fretboard + Timeline + Chord List + Primary Text Export */}
           <div className="console-bay">
             <div className="bottom-dock-grid">
               <FretboardSvg
@@ -731,6 +907,8 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                 harteLabel={activeSegment?.harte}
                 tuning={studioResult.tuning}
                 capo={studioResult.activeCapo}
+                labelMode={labelMode}
+                onChangeLabelMode={(next) => onUpdateUserPrefs({ labelMode: next })}
               />
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -767,7 +945,7 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                           type="button"
                           className={`segment-chip ${isAct ? 'active' : ''}`}
                           onClick={() => {
-                            setSelectedSegIdx(seg.index);
+                            onUpdateStudioSession({ selectedSegIdx: seg.index });
                             seekTo(seg.startSec);
                           }}
                         >
@@ -784,23 +962,8 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                   <div className="pill-group">
                     <button
                       type="button"
-                      className="dark-btn"
-                      data-testid="studio-export-lab"
-                      onClick={() => handleExport('lab')}
-                    >
-                      {t('studio.exportLab')}
-                    </button>
-                    <button
-                      type="button"
-                      className="dark-btn"
-                      data-testid="studio-export-json"
-                      onClick={() => handleExport('json')}
-                    >
-                      {t('studio.exportJson')}
-                    </button>
-                    <button
-                      type="button"
-                      className="dark-btn"
+                      className="outline-brass-btn"
+                      style={{ padding: '7px 14px', fontSize: '0.78rem' }}
                       data-testid="studio-export-txt"
                       onClick={() => handleExport('txt')}
                     >
@@ -808,35 +971,24 @@ export const FileStudioView: React.FC<FileStudioViewProps> = ({
                     </button>
                   </div>
                 </div>
-
-                <details className="tech-drawer">
-                  <summary>
-                    <span>{t('studio.techDrawer')}</span>
-                    <span aria-hidden="true">▾</span>
-                  </summary>
-                  <div className="tech-drawer-body">
-                    <div className="telemetry-strip mono">
-                      <span>
-                        {t('studio.modelSlotLabel')}: {studioVariant} (L_a={studioLookahead})
-                      </span>
-                      <span>RTF: {studioResult.timings.rtf.toFixed(3)}x</span>
-                      <span>Total: {(studioResult.timings.totalMs / 1000).toFixed(2)}s</span>
-                      <span>
-                        Detune: {studioResult.meanTuningCents >= 0 ? '+' : ''}
-                        {studioResult.meanTuningCents.toFixed(1)}¢
-                      </span>
-                      <span>Voicing Cost: {studioResult.totalVoicingCost.toFixed(2)}</span>
-                      {showV13PendingFallback && (
-                        <span className="badge badge-amber">{t('model.pendingV13Fallback')}</span>
-                      )}
-                    </div>
-                  </div>
-                </details>
               </div>
             </div>
           </div>
         </>
       )}
+
+      {/* Unified Collapsed Advanced Menu (Always accessible on /studio for AI Engine, Cache, Data Exports & Diagnostics) */}
+      <div className="console-bay">
+        <AdvancedSettingsDrawer
+          open={advancedOpen}
+          onToggle={onToggleAdvanced}
+          onClose={onCloseAdvanced}
+          toggleLabel={t('adv.toggleStudio')}
+          caption={t('live.privacyCaption')}
+          modelAndExportsSection={modelAndExportsSection}
+          diagnosticsSection={diagnosticsSection}
+        />
+      </div>
     </section>
   );
 };

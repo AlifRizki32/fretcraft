@@ -4,7 +4,10 @@
  * timestamps, and chord transition DOM timestamps for Stage 06B/06C Playwright E2E benchmarks.
  */
 
+import { DEFAULT_MODEL_GENERATION, resolveModelPinForMode } from './cdnPins';
 import type {
+  AppMode,
+  AutoCalPhaseId,
   LiveChordUpdate,
   LiveDetectionModeId,
   LiveDiagnostic4WayReport,
@@ -52,6 +55,8 @@ export interface FretCraftTelemetrySample {
   agc_gain_db: number;
   harmonicity_score: number;
   spectral_flatness: number;
+  auto_cal_phase?: AutoCalPhaseId;
+  manual_override?: boolean;
   stability_preset: LiveStabilityPresetId;
   stability_enabled: boolean;
   vocab_mode: LiveVocabModeId;
@@ -120,6 +125,8 @@ export interface FretCraftTelemetryState {
     harmonicity_score: number;
     spectral_flatness: number;
     noise_floor_db: number;
+    auto_cal_phase?: AutoCalPhaseId;
+    manual_override?: boolean;
     stability_preset: LiveStabilityPresetId;
     stability_enabled: boolean;
     vocab_mode: LiveVocabModeId;
@@ -170,16 +177,18 @@ export function initTelemetryHook(): FretCraftTelemetryState {
     throw new Error('Telemetry hook requires browser window');
   }
   if (!window.__FRETCRAFT_TELEMETRY__) {
+    const defaultLivePin = resolveModelPinForMode('live', DEFAULT_MODEL_GENERATION, 'B', 'int8');
+    const defaultStudioPin = resolveModelPinForMode('studio', DEFAULT_MODEL_GENERATION, 'B', 'int8');
     const state: FretCraftTelemetryState = {
-      version: '1.2.0',
+      version: '1.3.0',
       modelReady: false,
       track: 'B',
       precision: 'int8',
-      generation: 'v1.2',
-      liveVariant: 'v1.2-track-b',
-      studioVariant: 'v1.2-track-b',
-      liveLookahead: 2,
-      studioLookahead: 2,
+      generation: DEFAULT_MODEL_GENERATION,
+      liveVariant: defaultLivePin.variant,
+      studioVariant: defaultStudioPin.variant,
+      liveLookahead: defaultLivePin.lookahead,
+      studioLookahead: defaultStudioPin.lookahead,
       commitSha: '',
       crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
       ortNumThreads: 1,
@@ -240,18 +249,34 @@ export function initTelemetryHook(): FretCraftTelemetryState {
   return window.__FRETCRAFT_TELEMETRY__;
 }
 
-export function syncTelemetryModelStatus(status: LoadedModelStatus, viterbiLag: ViterbiLag): void {
+export function syncTelemetryModelStatus(
+  status: LoadedModelStatus,
+  viterbiLag: ViterbiLag,
+  activeMode?: AppMode
+): void {
   if (typeof window === 'undefined') return;
   const t = initTelemetryHook();
-  t.modelReady = status.ready;
+  const generation = status.generation ?? DEFAULT_MODEL_GENERATION;
+  const livePin = resolveModelPinForMode('live', generation, status.track, status.precision);
+  const studioPin = resolveModelPinForMode('studio', generation, status.track, status.precision);
+
+  t.modelReady =
+    activeMode === 'studio'
+      ? (status.studioReady ?? status.ready)
+      : activeMode === 'live'
+        ? (status.liveReady ?? status.ready)
+        : status.ready;
   t.track = status.track;
   t.precision = status.precision;
-  t.generation = status.generation ?? 'v1.2';
-  t.liveVariant = status.liveVariant ?? (status.track === 'A' ? 'v1.2-track-a' : 'v1.2-track-b');
-  t.studioVariant = status.studioVariant ?? (status.track === 'A' ? 'v1.2-track-a' : 'v1.2-track-b');
-  t.liveLookahead = status.liveLookahead ?? 2;
-  t.studioLookahead = status.studioLookahead ?? 2;
-  t.commitSha = status.commitSha;
+  t.generation = generation;
+  t.liveVariant = status.liveVariant ?? livePin.variant;
+  t.studioVariant = status.studioVariant ?? studioPin.variant;
+  t.liveLookahead = status.liveLookahead ?? livePin.lookahead;
+  t.studioLookahead = status.studioLookahead ?? studioPin.lookahead;
+  t.commitSha =
+    activeMode === 'studio'
+      ? (status.studioCommitSha ?? studioPin.commitSha)
+      : (status.commitSha || livePin.commitSha);
   t.crossOriginIsolated = status.ortConfig.crossOriginIsolated;
   t.ortNumThreads = status.ortConfig.numThreads;
   t.ortProxy = status.ortConfig.proxy;
@@ -341,6 +366,8 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
   t.latest.harmonicity_score = update.harmonicityScore;
   t.latest.spectral_flatness = update.spectralFlatness;
   t.latest.noise_floor_db = update.noiseFloorDb;
+  t.latest.auto_cal_phase = update.autoCalPhase;
+  t.latest.manual_override = update.manualOverride;
   t.latest.stability_preset = update.stabilityPreset;
   t.latest.stability_enabled = update.stabilityEnabled;
   t.latest.vocab_mode = update.vocabMode;
@@ -375,6 +402,8 @@ export function recordLiveTelemetry(update: LiveChordUpdate): void {
     agc_gain_db: update.agcGainDb,
     harmonicity_score: update.harmonicityScore,
     spectral_flatness: update.spectralFlatness,
+    auto_cal_phase: update.autoCalPhase,
+    manual_override: update.manualOverride,
     stability_preset: update.stabilityPreset,
     stability_enabled: update.stabilityEnabled,
     vocab_mode: update.vocabMode,

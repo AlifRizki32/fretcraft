@@ -59,8 +59,14 @@ export const WaveformTimeline: React.FC<WaveformTimelineProps> = ({
       aria-valuemax={Math.round(durationSec)}
       aria-valuenow={Math.round(currentTimeSec)}
       onKeyDown={(e) => {
-        if (e.key === 'ArrowRight') onSeek(Math.min(durationSec, currentTimeSec + 2));
-        if (e.key === 'ArrowLeft') onSeek(Math.max(0, currentTimeSec - 2));
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          onSeek(Math.min(durationSec, currentTimeSec + 2));
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          onSeek(Math.max(0, currentTimeSec - 2));
+        }
       }}
     >
       <svg viewBox={`0 0 ${width} ${totalHeight}`} width="100%" style={{ display: 'block', height: 'auto' }}>

@@ -117,7 +117,8 @@ export const PIN_SCHEMA_VERSION = pins.schema_version;
 export const PIN_RFC = pins.rfc;
 export const DEFAULT_PRODUCTION_TRACK: TrackId = pins.default_production_track;
 export const DEFAULT_MODEL_PRECISION: ModelPrecision = 'int8';
-export const DEFAULT_MODEL_GENERATION: ModelGeneration = 'v1.2';
+export const DEFAULT_MODEL_GENERATION: ModelGeneration =
+  pins.v13_dual_models?.default_active ? 'v1.3-dual' : 'v1.2';
 export const V13_FALLBACK_REASON_PENDING = 'v1.3_pending_07c_export' as const;
 export const V13_HF_REPO_ID = 'Jamaludinnnnm/fretcraft-onnx' as const;
 

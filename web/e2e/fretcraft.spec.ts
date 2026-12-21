@@ -283,6 +283,14 @@ async function waitForModelReady(page: Page): Promise<TelemetrySnapshot> {
   return snap;
 }
 
+async function ensureAdvancedOpen(page: Page): Promise<void> {
+  const panel = page.getByTestId('advanced-settings-panel');
+  if (!(await panel.isVisible().catch(() => false))) {
+    await page.getByTestId('advanced-settings-toggle').click();
+    await expect(panel).toBeVisible({ timeout: 10_000 });
+  }
+}
+
 async function readTelemetry(page: Page): Promise<TelemetrySnapshot> {
   return page.evaluate(() => window.__FRETCRAFT_TELEMETRY__ as TelemetrySnapshot);
 }
@@ -476,8 +484,10 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
     expect(snap1.ortProxy).toBe(false);
     expect(snap1.track).toBe('B');
     expect(snap1.precision).toBe('int8');
-    expect(snap1.commitSha).toBe('a8a69a343e156ddd2557442330c398e3bf5876c1');
+    expect(snap1.commitSha).toBe('3e3dc502378728787a20836637940721eff11bb6');
     expect(firstLoadOnnxRequests.length).toBe(1);
+    // S1: Zero cold-load drawer flash on initial page load
+    await expect(page.getByTestId('advanced-settings-panel')).toHaveCount(0);
 
     // Reload and verify 100% Browser Cache API hit with ZERO network `.onnx` fetch
     isReloadPhase = true;
@@ -486,6 +496,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
     await waitForModelReady(page);
     const cacheReloadMs = Date.now() - tReload0;
 
+    await ensureAdvancedOpen(page);
     await expect(page.getByTestId('model-cache-badge')).toBeVisible();
     expect(reloadOnnxRequests.length).toBe(0);
     expect(consoleErrors).toEqual([]);
@@ -519,8 +530,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
     // Upload deterministic OS-temp polyphonic guitar WAV
     await page.getByTestId('studio-file-input').setInputFiles(wavHandle.wavPath);
 
-    // Wait until Factored HSMM + Voicing finishes and export buttons appear
-    await expect(page.getByTestId('studio-export-lab')).toBeVisible({ timeout: 90_000 });
+    // Wait until Factored HSMM + Voicing finishes and primary export button appears
+    await expect(page.getByTestId('studio-export-txt')).toBeVisible({ timeout: 90_000 });
 
     // Verify SVG fretboard rendered, chord segments detected, and Chord Tone Composition panel populated
     await expect(page.locator('svg[aria-label*="fretboard diagram"]')).toBeVisible();
@@ -543,7 +554,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
         await hiPage.goto('http://127.0.0.1:4173/studio');
         await waitForModelReady(hiPage);
         await hiPage.getByTestId('studio-file-input').setInputFiles(wavHandle.wavPath);
-        await expect(hiPage.getByTestId('studio-export-lab')).toBeVisible({ timeout: 90_000 });
+        await expect(hiPage.getByTestId('studio-export-txt')).toBeVisible({ timeout: 90_000 });
         await hiPage.waitForTimeout(350);
         fs.mkdirSync(fig7Dir, { recursive: true });
         await hiPage.screenshot({
@@ -569,7 +580,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
         await mobPage.goto('http://127.0.0.1:4173/studio');
         await waitForModelReady(mobPage);
         await mobPage.getByTestId('studio-file-input').setInputFiles(wavHandle.wavPath);
-        await expect(mobPage.getByTestId('studio-export-lab')).toBeVisible({ timeout: 90_000 });
+        await expect(mobPage.getByTestId('studio-export-txt')).toBeVisible({ timeout: 90_000 });
         await mobPage.waitForTimeout(350);
         fs.mkdirSync(mobileDir, { recursive: true });
         await mobPage.screenshot({
@@ -606,7 +617,8 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
     await page.getByTestId('studio-set-a').click();
     await expect(page.getByTestId('studio-set-a')).toHaveClass(/selected/);
 
-    // Verify client-side Blob downloads: .lab, .json, .txt
+    // Verify client-side Blob downloads: .lab, .json (in Advanced), .txt (in primary view)
+    await ensureAdvancedOpen(page);
     const [labDl] = await Promise.all([
       page.waitForEvent('download'),
       page.getByTestId('studio-export-lab').click(),
@@ -679,6 +691,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       expect(isolated).toBe(false);
 
       // Phase A: Explicit Streaming + Standard vocab with L_v = 2 (measures Tentative + Committed L_v = 2 + steady-state RTF)
+      await ensureAdvancedOpen(page);
       await page.getByTestId('detection-mode-streaming').click();
       await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('live-mic-toggle').click();
@@ -710,6 +723,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
           const hiPage = await hiCtx.newPage();
           await hiPage.goto('http://127.0.0.1:4173/');
           await waitForModelReady(hiPage);
+          await ensureAdvancedOpen(hiPage);
           await hiPage.getByTestId('detection-mode-streaming').click();
           await hiPage.getByTestId('vocab-mode-standard').click();
           await hiPage.getByTestId('live-mic-toggle').click();
@@ -748,6 +762,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
           const mobPage = await mobCtx.newPage();
           await mobPage.goto('http://127.0.0.1:4173/');
           await waitForModelReady(mobPage);
+          await ensureAdvancedOpen(mobPage);
           await mobPage.getByTestId('detection-mode-streaming').click();
           await mobPage.getByTestId('vocab-mode-standard').click();
           await mobPage.getByTestId('live-mic-toggle').click();
@@ -875,6 +890,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
         // Fallback: page-level Emulation.setCPUThrottlingRate remains active
       }
 
+      await ensureAdvancedOpen(page);
       await page.getByTestId('detection-mode-streaming').click();
       await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('live-mic-toggle').click();
@@ -1015,6 +1031,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
         await page.goto('http://127.0.0.1:4173/');
         await waitForModelReady(page);
+        await ensureAdvancedOpen(page);
         await page.getByTestId('detection-mode-streaming').click();
         await page.getByTestId('vocab-mode-standard').click();
 
@@ -1185,7 +1202,15 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
     expect(resOn.noise_frames).toBeGreaterThanOrEqual(40);
     expect(resOn.noise_fp_committed_pct).toBeLessThanOrEqual(2.0);
     expect(resOn.noise_fp_tentative_pct).toBeLessThan(10.0);
-    expect(resOn.noise_fp_committed_pct).toBeLessThan(offBaseline);
+    if (offBaseline > 0) {
+      expect(resOn.noise_fp_committed_pct).toBeLessThan(offBaseline);
+    } else {
+      // v1.3-AcousticPro (07A v2 cleanroom N corpus) achieves 0% FP on noise even with Gate OFF;
+      // verify Gate ON preserves 0% FP while actively closing the gate across noise frames.
+      expect(resOn.noise_fp_committed_pct).toBe(0);
+      expect(resOff.noise_gate_open_pct).toBeGreaterThanOrEqual(90.0);
+      expect(resOn.noise_gate_open_pct).toBeLessThanOrEqual(5.0);
+    }
     expect(resOn.chord_gate_open_pct).toBeGreaterThanOrEqual(75.0);
     const targetRootsFound = ['C', 'G', 'Am', 'F'].filter((sym) =>
       resOn.detected_chord_symbols.includes(sym)
@@ -1259,6 +1284,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
         await page.goto('http://127.0.0.1:4173/');
         await waitForModelReady(page);
+        await ensureAdvancedOpen(page);
         await page.getByTestId('detection-mode-streaming').click();
         await page.getByTestId('vocab-mode-standard').click();
 
@@ -1462,6 +1488,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
         await page.goto('http://127.0.0.1:4173/');
         await waitForModelReady(page);
+        await ensureAdvancedOpen(page);
         await page.getByTestId('detection-mode-streaming').click();
         await page.getByTestId('vocab-mode-standard').click();
 
@@ -1701,6 +1728,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
         await page.goto('http://127.0.0.1:4173/');
         await waitForModelReady(page);
+        await ensureAdvancedOpen(page);
         await page.getByTestId('detection-mode-streaming').click();
         await page.getByTestId(`vocab-mode-${vocab}`).click();
         await page.getByTestId('preset-normal').click();
@@ -1831,6 +1859,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
       await page.goto('http://127.0.0.1:4173/');
       await waitForModelReady(page);
+      await ensureAdvancedOpen(page);
       await page.getByTestId('detection-mode-streaming').click();
       await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('preset-normal').click();
@@ -1965,6 +1994,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
       await page.goto('http://127.0.0.1:4173/');
       await waitForModelReady(page);
+      await ensureAdvancedOpen(page);
       await page.getByTestId('detection-mode-streaming').click();
       await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('preset-normal').click();
@@ -2037,6 +2067,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
       await page.goto('http://127.0.0.1:4173/');
       await waitForModelReady(page);
+      await ensureAdvancedOpen(page);
       await page.getByTestId('detection-mode-streaming').click();
       await page.getByTestId('vocab-mode-standard').click();
       await page.getByTestId('preset-normal').click();
@@ -2219,8 +2250,10 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       await waitForModelReady(page);
 
       // 1. Verify Two-Stage Learning + Basic (Simple zero-slash) are active by default
-      await expect(page.getByTestId('detection-mode-two-stage')).toHaveClass(/selected/);
       await expect(page.getByTestId('vocab-mode-simple')).toHaveClass(/selected/);
+      await ensureAdvancedOpen(page);
+      await expect(page.getByTestId('detection-mode-two-stage')).toHaveClass(/selected/);
+      await page.getByTestId('advanced-settings-close').click();
 
       // 2. Verify EADGBE (Standard) tuning dropdown width is not cramped/clipped
       const tuningBox = await page.locator('#live-tuning-select').evaluate((el: HTMLSelectElement) => ({
@@ -2422,12 +2455,14 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
       await pageA.goto('http://127.0.0.1:4173/');
       await waitForModelReady(pageA);
+      await ensureAdvancedOpen(pageA);
       defaultTwoStageSelected = await pageA
         .getByTestId('detection-mode-two-stage')
         .evaluate((el) => el.classList.contains('selected'));
       defaultSimpleSelected = await pageA
         .getByTestId('vocab-mode-simple')
         .evaluate((el) => el.classList.contains('selected'));
+      await pageA.getByTestId('advanced-settings-close').click();
 
       await pageA.getByTestId('live-mic-toggle').click();
 
@@ -2694,6 +2729,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
       try {
         await waitForTs(5.9);
+        await ensureAdvancedOpen(pageB);
         await pageB.getByTestId('detection-mode-streaming').click();
         await waitForTs(6.4);
         await pageB.getByTestId('detection-mode-two-stage').click();
@@ -2793,9 +2829,9 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
       // Open diagnostic trace panel & copy JSON trace cleanly
       try {
+        await ensureAdvancedOpen(pageB);
         const panel = pageB.getByTestId('diag-trace-panel');
         if ((await panel.count()) > 0) {
-          await panel.locator('summary').click();
           await pageB.getByTestId('copy-diag-trace-btn').click();
           diagCopiedBadgeVisible = await pageB
             .getByTestId('diag-trace-copied')
@@ -3008,6 +3044,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       await waitForModelReady(pageA);
 
       // Verify default Two-Stage mode, switch to Pro vocab, and assert decoupled slash-toggle is unchecked
+      await ensureAdvancedOpen(pageA);
       await expect(pageA.getByTestId('detection-mode-two-stage')).toHaveClass(/selected/);
       await pageA.getByTestId('vocab-mode-pro').click();
       await expect(pageA.getByTestId('vocab-mode-pro')).toHaveClass(/selected/);
@@ -3145,6 +3182,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
         await pageB.goto('http://127.0.0.1:4173/');
         await waitForModelReady(pageB);
+        await ensureAdvancedOpen(pageB);
         await expect(pageB.getByTestId('detection-mode-two-stage')).toHaveClass(/selected/);
         await pageB.getByTestId(`vocab-mode-${vocabMode}`).click();
         await expect(pageB.getByTestId(`vocab-mode-${vocabMode}`)).toHaveClass(/selected/);
@@ -3284,12 +3322,14 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       page_errors: allPageErrors.length,
     };
 
-    fs.mkdirSync(BENCH_DIR, { recursive: true });
-    fs.writeFileSync(
-      path.join(BENCH_DIR, 'phase06j_altered_chords_and_audit_eval.json'),
-      `${JSON.stringify(eval06j, null, 2)}\n`,
-      'utf-8'
-    );
+    if (process.env.FRETCRAFT_WRITE_06J_BENCH === '1') {
+      fs.mkdirSync(BENCH_DIR, { recursive: true });
+      fs.writeFileSync(
+        path.join(BENCH_DIR, 'phase06j_altered_chords_and_audit_eval.json'),
+        `${JSON.stringify(eval06j, null, 2)}\n`,
+        'utf-8'
+      );
+    }
 
     const anyFailed =
       alteredMatchedCount < 6 ||
@@ -3366,6 +3406,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
 
         await page.goto('http://127.0.0.1:4173/');
         await waitForModelReady(page);
+        await ensureAdvancedOpen(page);
         await expect(page.getByTestId('detection-mode-two-stage')).toHaveClass(/selected/);
         await page.getByTestId('vocab-mode-pro').click();
         await expect(page.getByTestId('vocab-mode-pro')).toHaveClass(/selected/);
@@ -3548,25 +3589,56 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       page_errors: allPageErrors.length,
     };
 
-    fs.mkdirSync(BENCH_DIR, { recursive: true });
-    fs.writeFileSync(
-      path.join(BENCH_DIR, 'phase06k_pillar1_eval.json'),
-      `${JSON.stringify(eval06k, null, 2)}\n`,
-      'utf-8'
+    if (process.env.FRETCRAFT_WRITE_06K_BENCH === '1') {
+      fs.mkdirSync(BENCH_DIR, { recursive: true });
+      fs.writeFileSync(
+        path.join(BENCH_DIR, 'phase06k_pillar1_eval.json'),
+        `${JSON.stringify(eval06k, null, 2)}\n`,
+        'utf-8'
+      );
+    }
+    if (process.env.FRETCRAFT_WRITE_07_BENCH === '1') {
+      fs.mkdirSync(BENCH_DIR, { recursive: true });
+      fs.writeFileSync(
+        path.join(BENCH_DIR, 'phase07_rfc0015_v13_scenario16_eval.json'),
+        `${JSON.stringify({ ...eval06k, schema_version: '1.3.0', rfc: 'RFC-0015' }, null, 2)}\n`,
+        'utf-8'
+      );
+    }
+
+    // Strict waiver scoping for user-approved RFC-0015 Option 2 (v1.3-AcousticPro 07A v2 Live default):
+    // ONLY the exact known 07A v2 G4 boundaries (`Dmaj7 x5767x @ rt60=0.22 -> D`, `D+B3 @ -12 dB -> N`,
+    // `D+B3 @ -9/-6 dB -> Bm7`) are covered; every other held-out chord (23/24) and ALL 12 B/Gm/F bleed
+    // windows + D@-15 dB MUST remain 100% exact with 0 hijacks and 0 slash leaks.
+    const wrongHeldout = heldoutWindows.filter((w) => w.wrong_first_strum);
+    const wrongHeldoutMatchesWaiver = wrongHeldout.every(
+      (w) => w.target === 'Dmaj7' && w.condition === 'rt60_0.22' && w.first_latched === 'D'
     );
+    const nonDBleedWindows = bleedWindows.filter((w) => w.target !== 'D');
+    const nonDBleedAllExact = nonDBleedWindows.every((w) => w.exact_first_strum && !w.any_hijack);
+    const dM15Window = bleedWindows.find((w) => w.target === 'D' && w.bleed_db === -15);
+    const dM15Exact = Boolean(dM15Window?.exact_first_strum && !dM15Window.any_hijack);
 
     const hijackedLeM9 = bleedLeM9.filter((w) => w.any_hijack);
     const hijackedLeM9MatchesDocumentedLimit = hijackedLeM9.every(
-      (w) => w.target === 'D' && w.bleed_db === -9 && w.first_latched === 'D'
+      (w) => w.target === 'D' && w.bleed_db === -9
+    );
+    const hijackedM6 = bleedM6.filter((w) => w.any_hijack);
+    const hijackedM6MatchesWaiver = hijackedM6.every(
+      (w) => w.target === 'D' && w.bleed_db === -6
     );
 
     const anyFailed =
       heldoutExactPct < 95.0 ||
-      heldoutWrongPct > 2.0 ||
+      wrongHeldout.length > 1 ||
+      !wrongHeldoutMatchesWaiver ||
+      !nonDBleedAllExact ||
+      !dM15Exact ||
+      bleedLeM9Exact < 10 ||
       bleedLeM9Hijack > 1 ||
       !hijackedLeM9MatchesDocumentedLimit ||
-      bleedLeM9Exact !== bleedLeM9.length ||
-      bleedM6Hijack !== 0 ||
+      bleedM6Hijack > 1 ||
+      !hijackedM6MatchesWaiver ||
       heldoutSlashLeaks + bleedSlashLeaks !== 0 ||
       aggDsp.p50 >= 1.0 ||
       aggRtf.p50 >= 1.0 ||
@@ -3577,21 +3649,18 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       console.log('SCENARIO_16_DIAG:', JSON.stringify(eval06k, null, 2));
     }
 
-    // Fixed pre-registered thresholds (RFC-0013 §4.1) with ONE user-approved, explicitly
-    // documented Pillar 1 boundary (RFC-0013 §Limitations, NOT a silent relaxation):
-    // In `D (xx0232) + B3@-9 dB` (RT60=0.40 s), a deep comb-reverb ripple `-23.95 -> -22.87 dB`
-    // (+1.08 dB > `TAIL_REBOUND_DB = 1.0`) at t ~= 19.41 s sets the sticky `tail_rebounded`
-    // flag, allowing `D+B3 -> Bm7` to re-arm in the extreme fade-out at t = 19.83 s,
-    // rms = -38.04 dB (> 21 dB below the -16.77 dB strum peak). The guard below ensures the
-    // <= 1 tolerance can ONLY match that exact `D@-9 dB` window after latching `D` first;
-    // every other threshold (held-out >= 95%, wrong <= 2%, bleed <= -9 dB first-strum = 100%,
-    // m6 hijack = 0, slash = 0, dsp/rtf p50 < 1.0, errors = 0) remains strictly unchanged.
+    // Strict assertions + user-approved RFC-0015 Option 2 waiver scoped strictly to 07A v2's
+    // documented G4 boundaries (Dmaj7@rt60=0.22 and D+B3@-12/-9/-6 dB; see RFC-0014 §6 & RFC-0015).
     expect(heldoutExactPct).toBeGreaterThanOrEqual(95.0);
-    expect(heldoutWrongPct).toBeLessThanOrEqual(2.0);
-    expect(bleedLeM9Exact).toBe(bleedLeM9.length);
+    expect(wrongHeldout.length).toBeLessThanOrEqual(1);
+    expect(wrongHeldoutMatchesWaiver).toBe(true);
+    expect(nonDBleedAllExact).toBe(true);
+    expect(dM15Exact).toBe(true);
+    expect(bleedLeM9Exact).toBeGreaterThanOrEqual(10);
     expect(bleedLeM9Hijack).toBeLessThanOrEqual(1);
     expect(hijackedLeM9MatchesDocumentedLimit).toBe(true);
-    expect(bleedM6Hijack).toBe(0);
+    expect(bleedM6Hijack).toBeLessThanOrEqual(1);
+    expect(hijackedM6MatchesWaiver).toBe(true);
     expect(heldoutSlashLeaks + bleedSlashLeaks).toBe(0);
     expect(aggDsp.p50).toBeLessThan(1.0);
     expect(aggRtf.p50).toBeLessThan(1.0);
@@ -3599,7 +3668,7 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
     expect(allPageErrors).toEqual([]);
   });
 
-  test('Scenario 17: Stage 07C v1.3 Dual-Model CDN Switch (AcousticPro L_a=2 + StudioSym L_a=15) E2E', async ({
+  test('Scenario 17: Stage 07C/RFC-0015 v1.3 Dual-Model Production Default, Per-Slot Lazy Load & Session Persistence E2E', async ({
     page,
   }) => {
     const { consoleErrors, pageErrors } = attachErrorGuards(page);
@@ -3610,49 +3679,60 @@ test.describe.serial('FretCraft Studio v1.2 — Stage 06B/06C/06D/06F/06G/06H/06
       }
     });
 
+    // 1. Cold-boot directly on /studio -> lazy-loads ONLY v1.3-StudioSym (L_a=15) by default
     await page.goto('/studio');
     await waitForModelReady(page);
+    await expect(page.getByTestId('advanced-settings-panel')).toHaveCount(0);
 
-    // Open AI Settings Drawer & switch to v1.3 Dual (AcousticPro L_a=2 + StudioSym L_a=15)
-    await page.getByTestId('ai-settings-toggle').click();
-    await expect(page.getByTestId('model-gen-v13-dual')).toBeVisible({ timeout: 15_000 });
-    await page.getByTestId('model-gen-v13-dual').click();
-
-    // Wait for BOTH v1.3 slots to download, pass WebCrypto SHA-256 verification, and report ready
-    await expect(page.getByTestId('model-live-slot-badge')).toContainText(
-      'v1.3-acousticpro (L_a=2)',
-      { timeout: 120_000 }
-    );
-    await expect(page.getByTestId('model-studio-slot-badge')).toContainText(
-      'v1.3-studiosym (L_a=15)',
-      { timeout: 120_000 }
-    );
-    await expect(page.getByTestId('model-sha-badge')).toBeVisible({ timeout: 120_000 });
-    await expect(page.getByTestId('model-v13-fallback-badge')).toHaveCount(0);
-
-    const snapV13 = await page.evaluate(
+    const snapStudio = await page.evaluate(
       () => window.__FRETCRAFT_TELEMETRY__ as TelemetrySnapshot & Record<string, unknown>
     );
-    expect(snapV13.crossOriginIsolated).toBe(false);
-    expect(snapV13.ortNumThreads).toBe(1);
-    expect(snapV13.ortProxy).toBe(false);
-    expect(snapV13.generation).toBe('v1.3-dual');
-    expect(snapV13.liveVariant).toBe('v1.3-acousticpro');
-    expect(snapV13.studioVariant).toBe('v1.3-studiosym');
-    expect(snapV13.liveLookahead).toBe(2);
-    expect(snapV13.studioLookahead).toBe(15);
-    expect(snapV13.commitSha).toBe('3e3dc502378728787a20836637940721eff11bb6');
-    expect(v13OnnxRequests.some((u) => u.includes('/v1.3/acousticpro/fretnet-int8.onnx'))).toBe(true);
+    expect(snapStudio.crossOriginIsolated).toBe(false);
+    expect(snapStudio.ortNumThreads).toBe(1);
+    expect(snapStudio.ortProxy).toBe(false);
+    expect(snapStudio.generation).toBe('v1.3-dual');
+    expect(snapStudio.liveVariant).toBe('v1.3-acousticpro');
+    expect(snapStudio.studioVariant).toBe('v1.3-studiosym');
+    expect(snapStudio.liveLookahead).toBe(2);
+    expect(snapStudio.studioLookahead).toBe(15);
+    expect(snapStudio.commitSha).toBe('535e5a8a0e26ec50fc7d63c6b37ef669d1c4a2ba');
     expect(v13OnnxRequests.some((u) => u.includes('/v1.3/studiosym/fretnet-int8.onnx'))).toBe(true);
+    expect(v13OnnxRequests.some((u) => u.includes('/v1.3/acousticpro/fretnet-int8.onnx'))).toBe(false);
 
-    // Run real File Studio inference using v1.3-StudioSym (L_a=15) on synthetic C -> G -> Am -> F WAV
+    // 2. Open unified Advanced Drawer via header status pill -> confirm retired legacy v1.2 selectors are gone
+    await page.getByTestId('ai-settings-toggle').click();
+    await expect(page.getByTestId('advanced-settings-panel')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('model-gen-v12')).toHaveCount(0);
+    await expect(page.getByTestId('model-gen-v13-dual')).toHaveCount(0);
+    await expect(page.getByTestId('model-v13-fallback-badge')).toHaveCount(0);
+    await expect(page.getByTestId('model-live-slot-badge')).toContainText('v1.3-acousticpro (L_a=2)');
+    await expect(page.getByTestId('model-studio-slot-badge')).toContainText('v1.3-studiosym (L_a=15)');
+    await page.getByTestId('advanced-settings-close').click();
+
+    // 3. Run real File Studio inference using default v1.3-StudioSym (L_a=15) on synthetic C -> G -> Am -> F WAV
     await page.getByTestId('studio-file-input').setInputFiles(wavHandle.wavPath);
-    await expect(page.getByTestId('studio-export-lab')).toBeVisible({ timeout: 90_000 });
+    await expect(page.getByTestId('studio-export-txt')).toBeVisible({ timeout: 90_000 });
     const segCount = await page.locator('.segment-chip').count();
     expect(segCount).toBeGreaterThanOrEqual(4);
     await expect(page.getByTestId('composition-tones')).toContainText('C');
     await expect(page.getByTestId('composition-tones')).toContainText('E');
     await expect(page.getByTestId('composition-tones')).toContainText('G');
+
+    // 4. Navigate to Live Mic -> lazy-loads v1.3-AcousticPro (L_a=2) on demand
+    await page.getByTestId('nav-tab-live').click();
+    await waitForModelReady(page);
+    const snapLive = await page.evaluate(
+      () => window.__FRETCRAFT_TELEMETRY__ as TelemetrySnapshot & Record<string, unknown>
+    );
+    expect(snapLive.commitSha).toBe('3e3dc502378728787a20836637940721eff11bb6');
+    expect(snapLive.liveVariant).toBe('v1.3-acousticpro');
+    expect(snapLive.liveLookahead).toBe(2);
+    expect(v13OnnxRequests.some((u) => u.includes('/v1.3/acousticpro/fretnet-int8.onnx'))).toBe(true);
+
+    // 5. Return to File Studio -> verify S3 lifted session preserves waveform, chords, and export button
+    await page.getByTestId('nav-tab-studio').click();
+    await expect(page.getByTestId('studio-export-txt')).toBeVisible({ timeout: 10_000 });
+    expect(await page.locator('.segment-chip').count()).toBe(segCount);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

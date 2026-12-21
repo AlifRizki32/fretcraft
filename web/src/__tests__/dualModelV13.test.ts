@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   assertVariantAllowedInMode,
+  DEFAULT_MODEL_GENERATION,
   isV13VariantPublished,
   MODEL_CDN_PINS,
   resolveModelPinForMode,
@@ -13,6 +14,7 @@ import {
   validateV13PinUrl,
   type ModelCdnPinsJson,
 } from '../lib/cdnPins';
+import { initTelemetryHook, syncTelemetryModelStatus } from '../lib/telemetry';
 import { buildNormalizedCausalWindow, NUM_CQT_BINS } from '../lib/chordMath';
 import { buildJsonExport, buildTxtChordChartExport } from '../lib/exporters';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -132,7 +134,8 @@ describe('v1.3 Dual-Model CDN Pins & Resolution', () => {
     const v13 = MODEL_CDN_PINS.v13_dual_models!;
     expect(v13.status).toBe('published');
     expect(v13.schema_version).toBe('1.3.0');
-    expect(v13.default_active).toBe(false);
+    expect(v13.default_active).toBe(true);
+    expect(DEFAULT_MODEL_GENERATION).toBe('v1.3-dual');
     expect(v13.fallback_track).toBe('B');
     expect(v13.hf_repo_id).toBe('Jamaludinnnnm/fretcraft-onnx');
     expect(v13.v12_root_preserved).toBe(true);
@@ -580,5 +583,53 @@ describe('Gate-2 Regressions — Repo Pinning, Manifest Variant Guard, Studio Ex
       'utf8'
     );
     expect(studioViewSrc).toContain('modelStatus.studioCommitSha ?? modelStatus.commitSha');
+
+    // 6. RFC-0015 (S5 + S8 + S9): Per-slot lazy loading guard & decoupled live music/audio handlers
+    expect(workerSrc).toContain('function handleLiveMusicConfig');
+    expect(workerSrc).toContain('function handleLiveAudioConfig');
+    expect(workerSrc).toContain('set_live_agc_controls');
+    expect(workerSrc).toContain('set_auto_calibrate');
+    expect(workerSrc).toContain("activeRequestedGeneration === 'v1.3-dual' ? slots.studio");
+  });
+
+  it('syncTelemetryModelStatus tracks active-route slot readiness without coercing unloaded v1.3 peer slot to v1.2', () => {
+    const livePin = resolveModelPinForMode('live', 'v1.3-dual', 'B', 'int8');
+    const studioPin = resolveModelPinForMode('studio', 'v1.3-dual', 'B', 'int8');
+    const baseStatus = {
+      ready: true,
+      loading: false,
+      liveReady: true,
+      studioReady: false,
+      liveLoading: false,
+      studioLoading: false,
+      track: 'B' as const,
+      precision: 'int8' as const,
+      generation: 'v1.3-dual' as const,
+      commitSha: livePin.commitSha,
+      studioCommitSha: studioPin.commitSha,
+      repoId: livePin.repoId,
+      license: 'MIT',
+      btcFree: true,
+      source: 'network' as const,
+      sha256Verified: true,
+      modelSha256: livePin.modelFile.sha256,
+      modelSizeBytes: livePin.modelFile.size_bytes,
+      progress: { stage: 'ready' as const, loadedBytes: 1, totalBytes: 1, percent: 100 },
+      error: null,
+      ortConfig: { numThreads: 1, proxy: false, crossOriginIsolated: false },
+    };
+
+    const tel = initTelemetryHook();
+    syncTelemetryModelStatus(baseStatus, 2, 'live');
+    expect(tel.modelReady).toBe(true);
+    expect(tel.liveVariant).toBe('v1.3-acousticpro');
+    expect(tel.studioVariant).toBe('v1.3-studiosym');
+    expect(tel.studioLookahead).toBe(15);
+    expect(tel.commitSha).toBe(livePin.commitSha);
+
+    syncTelemetryModelStatus(baseStatus, 2, 'studio');
+    expect(tel.modelReady).toBe(false);
+    expect(tel.studioVariant).toBe('v1.3-studiosym');
+    expect(tel.commitSha).toBe(studioPin.commitSha);
   });
 });

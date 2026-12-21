@@ -19,13 +19,29 @@ export const Navbar: React.FC<NavbarProps> = ({
 }) => {
   const { locale, toggleLocale, t } = useI18n();
 
+  const activeSlotReady =
+    mode === 'studio'
+      ? (modelStatus.studioReady ?? modelStatus.ready)
+      : mode === 'live'
+        ? (modelStatus.liveReady ?? modelStatus.ready)
+        : modelStatus.ready;
+  const activeSlotLoading =
+    mode === 'studio'
+      ? (modelStatus.studioLoading ?? modelStatus.loading)
+      : mode === 'live'
+        ? (modelStatus.liveLoading ?? modelStatus.loading)
+        : modelStatus.loading;
+
+  const pct = Math.max(0, Math.min(100, Math.round(modelStatus.progress.percent)));
   const statusText = modelStatus.error
     ? t('app.aiError')
-    : modelStatus.ready
+    : activeSlotReady
       ? t('app.aiReady')
-      : t('app.aiLoading');
+      : activeSlotLoading && pct > 0 && pct < 100
+        ? `${t('app.aiLoading')} ${pct}%`
+        : t('app.aiLoading');
 
-  const dotClass = modelStatus.error ? 'error' : modelStatus.ready ? '' : 'loading';
+  const dotClass = modelStatus.error ? 'error' : activeSlotReady ? '' : 'loading';
 
   return (
     <header className="studio-navbar">
@@ -77,18 +93,13 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <span className={`status-dot ${dotClass}`} aria-hidden="true" />
           <span>{statusText}</span>
-          {modelStatus.ready && modelStatus.sha256Verified && (
+          {activeSlotReady && modelStatus.sha256Verified && (
             <span
               className="status-chip-mini"
               data-testid="model-sha-badge"
               title={t('model.shaVerified')}
             >
               ✓
-            </span>
-          )}
-          {modelStatus.source === 'cache' && (
-            <span className="status-chip-mini cache" data-testid="model-cache-badge">
-              {t('model.cacheHit')}
             </span>
           )}
           <span style={{ opacity: 0.6, fontSize: '0.68rem' }} aria-hidden="true">
@@ -105,15 +116,6 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           <span className={`locale-coin-item ${locale === 'id' ? 'active' : ''}`}>ID</span>
           <span className={`locale-coin-item ${locale === 'en' ? 'active' : ''}`}>EN</span>
-        </button>
-
-        <button
-          type="button"
-          className={`console-ghost-btn ${mode === 'credits' ? 'active' : ''}`}
-          onClick={() => onNavigate('credits')}
-          data-testid="nav-tab-credits"
-        >
-          {t('nav.credits')}
         </button>
       </nav>
     </header>
