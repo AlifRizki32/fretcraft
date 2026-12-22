@@ -340,7 +340,7 @@ async function ensureWasmReady(): Promise<void> {
     progress: { stage: 'wasm', loadedBytes: 0, totalBytes: 1, percent: 5 },
   });
   await initWasm();
-  voicingSolver = new WasmVoicingSolver(null);
+  voicingSolver = WasmVoicingSolver.new_musical(null);
   wasmInitialized = true;
 }
 
@@ -1057,7 +1057,7 @@ function handleLiveStart(req: Extract<WorkerRequest, { type: 'live_start' }>): v
   liveSmoother.set_min_confidence(liveNoiseSettings.minChordConfidence);
   liveSmoother.set_vocab_mode(liveVocabMode);
   twoStageVerifier = new WasmTwoStageVerifier(liveVocabMode, liveSlashEnabled);
-  liveVoicingTracker = new WasmLiveVoicingTracker(req.tuning, req.capo, req.profile, null);
+  liveVoicingTracker = WasmLiveVoicingTracker.new_musical(req.tuning, req.capo, req.profile, null);
 
   // Initialize rolling ring buffer of W zero raw log1p frames + L_a causal metadata FIFO
   liveRingBuffer = Array.from({ length: dsp.windowLen }, () => new Float32Array(NUM_CQT_BINS));
@@ -1141,7 +1141,7 @@ function handleLiveMusicConfig(
   }
   if (liveActive && voicingChanged) {
     if (liveVoicingTracker) liveVoicingTracker.free();
-    liveVoicingTracker = new WasmLiveVoicingTracker(nextTuning, nextCapo, nextProfile, null);
+    liveVoicingTracker = WasmLiveVoicingTracker.new_musical(nextTuning, nextCapo, nextProfile, null);
     liveLastVoicingKey = '';
     liveLastVoicing = null;
     if (
@@ -1240,7 +1240,7 @@ function handleLiveResetLatch(req: Extract<WorkerRequest, { type: 'live_reset_la
   liveLastVoicingKey = 'N';
   if (liveActive) {
     if (liveVoicingTracker) liveVoicingTracker.free();
-    liveVoicingTracker = new WasmLiveVoicingTracker(
+    liveVoicingTracker = WasmLiveVoicingTracker.new_musical(
       liveConfig.tuning,
       liveConfig.capo,
       liveConfig.profile,

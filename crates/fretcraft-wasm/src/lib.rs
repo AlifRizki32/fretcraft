@@ -645,6 +645,16 @@ impl WasmVoicingSolver {
         })
     }
 
+    pub fn new_musical(chords_db_json: Option<String>) -> Result<Self, JsValue> {
+        let anchors = match chords_db_json {
+            Some(j) => Some(ChordsDbAnchorSet::from_json_str(&j).map_err(to_js_err)?),
+            None => None,
+        };
+        Ok(Self {
+            inner: CoreVoicingEngine::new_musical(anchors),
+        })
+    }
+
     pub fn generate_candidates(
         &self,
         state: usize,
@@ -740,6 +750,24 @@ impl WasmLiveVoicingTracker {
         };
         let inner = CoreLiveVoicingTracker::new(CoreVoicingEngine::new(anchors), t, capo, p)
             .map_err(to_js_err)?;
+        Ok(Self { inner })
+    }
+
+    pub fn new_musical(
+        tuning: &str,
+        capo: u8,
+        profile: &str,
+        chords_db_json: Option<String>,
+    ) -> Result<Self, JsValue> {
+        let t = parse_tuning(tuning)?;
+        let p = parse_profile(profile)?;
+        let anchors = match chords_db_json {
+            Some(j) => Some(ChordsDbAnchorSet::from_json_str(&j).map_err(to_js_err)?),
+            None => None,
+        };
+        let inner =
+            CoreLiveVoicingTracker::new(CoreVoicingEngine::new_musical(anchors), t, capo, p)
+                .map_err(to_js_err)?;
         Ok(Self { inner })
     }
 

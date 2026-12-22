@@ -422,46 +422,28 @@ summary:focus-visible {
 /* Primary & Secondary Luxury Controls */
 .brass-cta-btn {
   position: relative;
-  overflow: hidden;
-  border: 1px solid rgba(255, 240, 200, 0.55);
-  background: linear-gradient(160deg, var(--brass-light) 0%, var(--brass-mid) 56%, var(--brass-dark) 100%);
+  border: 1px solid rgba(247, 231, 189, 0.36);
+  background: linear-gradient(180deg, #F0DCAA 0%, #D9B770 100%);
   color: var(--ink-dark);
   min-height: 44px;
   padding: 10px 22px;
   border-radius: var(--radius-pill);
   font-size: 0.84rem;
   font-weight: 700;
-  letter-spacing: 0.025em;
+  letter-spacing: 0.015em;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  box-shadow: 0 10px 24px -6px rgba(224, 191, 120, 0.32), inset 0 1px 0 rgba(255, 250, 234, 0.72);
-  transition: transform 160ms ease, filter 160ms ease, box-shadow 160ms ease;
-}
-
-.brass-cta-btn::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: -120%;
-  width: 65%;
-  height: 100%;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.36), transparent);
-  transform: skewX(-22deg);
-  transition: left 480ms ease;
-  pointer-events: none;
-}
-
-.brass-cta-btn:hover:not(:disabled)::after {
-  left: 145%;
+  box-shadow: 0 6px 18px -6px rgba(217, 183, 112, 0.28), inset 0 1px 0 rgba(255, 250, 234, 0.55);
+  transition: transform 150ms ease, filter 150ms ease, box-shadow 150ms ease;
 }
 
 .brass-cta-btn:hover:not(:disabled) {
   filter: brightness(1.04);
   transform: translateY(-1px);
-  box-shadow: 0 12px 28px -6px rgba(224, 191, 120, 0.4), inset 0 1px 0 rgba(255, 250, 234, 0.8);
+  box-shadow: 0 10px 22px -6px rgba(217, 183, 112, 0.36), inset 0 1px 0 rgba(255, 250, 234, 0.72);
 }
 
 .brass-cta-btn:disabled {
@@ -474,12 +456,6 @@ summary:focus-visible {
   border-color: rgba(242, 188, 176, 0.45);
   color: #FAF3EC;
   box-shadow: 0 10px 24px -6px rgba(169, 72, 56, 0.42), inset 0 1px 0 rgba(255, 228, 220, 0.35);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .brass-cta-btn::after {
-    display: none;
-  }
 }
 
 .outline-brass-btn {
@@ -592,6 +568,17 @@ summary:focus-visible {
   padding: 5px 9px;
   min-width: 30px;
   font-size: 0.74rem;
+}
+
+.fret-label-seg {
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg-btn.mini {
+  padding: 3px 9px;
+  min-height: 26px;
+  font-size: 0.72rem;
 }
 
 /* Dark Minimalist Select */
@@ -805,23 +792,19 @@ summary:focus-visible {
   gap: 10px;
 }
 
-/* Luxury Turntable Plinth & Enlarged Vinyl Dial */
+/* Borderless Floating Turntable Vinyl Dial */
 .vinyl-plinth {
   position: relative;
-  padding: 16px;
-  border-radius: 26px;
-  background:
-    radial-gradient(circle at 50% 25%, rgba(224, 191, 120, 0.08) 0%, transparent 70%),
-    linear-gradient(180deg, #17120F 0%, #0D0A08 100%);
-  border: 1px solid var(--border-hairline);
-  box-shadow:
-    0 24px 50px -16px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 238, 204, 0.06);
+  padding: 6px 0 4px;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 16px;
   width: 100%;
   max-width: 100%;
   contain: layout style;
@@ -1682,16 +1665,10 @@ summary:focus-visible {
 }
 
 .fretboard-meta-line {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: 0.76rem;
+  margin: 0;
+  text-align: center;
+  font-size: 0.75rem;
   color: var(--ivory-muted);
-}
-
-.meta-sep {
-  opacity: 0.45;
 }
 
 /* File Studio Timeline & Setup Bands */
@@ -2069,10 +2046,20 @@ summary:focus-visible {
     max-width: 100%;
   }
 
+  .seg-group.fret-label-seg {
+    width: auto;
+    flex-wrap: nowrap;
+  }
+
   .seg-btn {
     flex: 1 1 auto;
     min-height: 38px;
     text-align: center;
+  }
+
+  .seg-btn.mini {
+    flex: 0 0 auto;
+    min-height: 28px;
   }
 
   .segment-strip {
@@ -2115,8 +2102,8 @@ summary:focus-visible {
 
 @media (max-width: 480px) {
   .vinyl-plinth {
-    padding: 12px;
-    border-radius: 20px;
+    padding: 4px 0 2px;
+    border-radius: 0;
   }
 
   .vinyl-stage {

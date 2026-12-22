@@ -1,5 +1,6 @@
 import React, { memo, useMemo } from 'react';
-import type { VoicingData } from '../types/fretcraft';
+import { TUNING_META } from '../lib/chordMath';
+import type { TuningId, VoicingData } from '../types/fretcraft';
 
 /** Number of frets drawn on the decorative neck (nut + 15 frets). */
 export const STRING_FIELD_FRETS = 15;
@@ -20,21 +21,22 @@ export function fretPositions(count: number, scaleLength = 1): number[] {
 }
 
 /**
- * Acoustic phosphor-bronze light set (.012–.053 in), low E first, as seen when looking
- * down at the neck from the playing position. `wound` strings get a wrap texture.
+ * Acoustic phosphor-bronze light set (.012–.053 in), ordered in standard Guitar TAB orientation:
+ * row 0 (top) = String 1 high `e` (.012 plain), row 5 (bottom) = String 6 low `E` (.053 wound).
+ * `voicingIdx` maps each visual TAB row back to Rust/voicing string index (`0 = low E`, `5 = high e`).
  */
-const STRINGS = [
-  { gauge: 0.053, wound: true },
-  { gauge: 0.042, wound: true },
-  { gauge: 0.032, wound: true },
-  { gauge: 0.024, wound: true },
-  { gauge: 0.016, wound: false },
-  { gauge: 0.012, wound: false },
+const TAB_STRINGS = [
+  { voicingIdx: 5, gauge: 0.012, wound: false },
+  { voicingIdx: 4, gauge: 0.016, wound: false },
+  { voicingIdx: 3, gauge: 0.024, wound: true },
+  { voicingIdx: 2, gauge: 0.032, wound: true },
+  { voicingIdx: 1, gauge: 0.042, wound: true },
+  { voicingIdx: 0, gauge: 0.053, wound: true },
 ] as const;
 
-const NUT_PCT = 4.4;
+const NUT_PCT = 4.2;
 const END_PCT = 99.2;
-const VIEW_H = 60;
+const VIEW_H = 68;
 const STRING_TOP = 9;
 const STRING_GAP = (VIEW_H - STRING_TOP * 2) / 5;
 
@@ -45,44 +47,66 @@ interface StringFieldProps {
   pluckKey: string;
   /** Optional current voicing, rendered as fingertip markers on the neck. */
   voicing?: VoicingData | null;
+  /** Active guitar tuning for left-of-nut TAB string labels (`e B G D A E` top-to-bottom). */
+  tuning?: TuningId;
 }
 
 /**
- * Decorative guitar-neck strip (nut, 12-TET nickel frets, pearl inlays, six gauged strings)
- * that "rings" once whenever a new chord is shown. Purely presentational: `aria-hidden`,
- * no pointer events, and fully static under `prefers-reduced-motion`.
+ * Guitar-neck strip in standard Guitar TAB orientation (high `e` on top, low `E` on bottom)
+ * with left-of-nut tuning labels, 12-TET nickel frets, pearl inlays, and fingertip markers.
  */
-export const StringField: React.FC<StringFieldProps> = memo(({ active, pluckKey, voicing = null }) => {
+export const StringField: React.FC<StringFieldProps> = memo(({
+  active,
+  pluckKey,
+  voicing = null,
+  tuning = 'eadgbe',
+}) => {
   const fretX = useMemo(() => {
     const raw = fretPositions(STRING_FIELD_FRETS);
     const last = raw[raw.length - 1];
     return raw.map((d) => NUT_PCT + (d / last) * (END_PCT - NUT_PCT));
   }, []);
 
+  const tuningNotes = TUNING_META[tuning].notes; // ['E','A','D','G','B','e'] low->high
   const isChord = pluckKey !== 'N' && pluckKey !== '—' && pluckKey.trim() !== '';
   const capo = voicing?.capo ?? 0;
 
   const markers = useMemo(() => {
     if (!voicing || !isChord) return [];
-    const res: { s: number; x: number; open: boolean }[] = [];
+    const res: { row: number; x: number; open: boolean }[] = [];
     voicing.frets.forEach((f, s) => {
       if (f < 0) return;
       const abs = f + capo;
       if (abs > STRING_FIELD_FRETS) return;
+      const row = 5 - s; // TAB order: s=5 (high e) at row 0, s=0 (low E) at row 5
       if (f === 0) {
-        res.push({ s, x: capo > 0 ? fretX[capo] - 1.1 : NUT_PCT - 2.4, open: true });
+        res.push({ row, x: capo > 0 ? fretX[capo] - 1.1 : NUT_PCT * 0.45, open: true });
       } else {
-        res.push({ s, x: (fretX[abs - 1] + fretX[abs]) / 2, open: false });
+        res.push({ row, x: (fretX[abs - 1] + fretX[abs]) / 2, open: false });
       }
     });
     return res;
   }, [voicing, isChord, capo, fretX]);
 
-  const stringY = (s: number) => STRING_TOP + s * STRING_GAP;
+  const rowY = (row: number) => STRING_TOP + row * STRING_GAP;
 
   return (
     <div className={`string-field ${active ? 'is-live' : ''}`} aria-hidden="true">
+      {/* Left-of-nut TAB string labels: high `e` on top down to low `E` on bottom */}
+      <div className="sf-tuning-col">
+        {TAB_STRINGS.map((st, row) => (
+          <span
+            key={`lbl-${row}`}
+            className="sf-string-label mono"
+            style={{ top: `${(rowY(row) / VIEW_H) * 100}%` }}
+          >
+            {tuningNotes[st.voicingIdx]}
+          </span>
+        ))}
+      </div>
+
       <div className="sf-neck">
+
         {INLAY_FRETS.map((n) => {
           const mid = (fretX[n - 1] + fretX[n]) / 2;
           return n === 12 ? (
@@ -97,7 +121,7 @@ export const StringField: React.FC<StringFieldProps> = memo(({ active, pluckKey,
 
         <svg className="sf-svg" viewBox={`0 0 100 ${VIEW_H}`} preserveAspectRatio="none" focusable="false">
           {/* Bone nut */}
-          <rect className="sf-nut" x={NUT_PCT - 0.9} y={2} width={0.9} height={VIEW_H - 4} rx={0.3} />
+          <rect className="sf-nut" x={NUT_PCT - 0.85} y={2} width={0.85} height={VIEW_H - 4} rx={0.25} />
 
           {/* Nickel-silver frets at true 12-TET spacing */}
           {fretX.slice(1).map((x, i) => (
@@ -112,12 +136,13 @@ export const StringField: React.FC<StringFieldProps> = memo(({ active, pluckKey,
             />
           ))}
 
-          {/* Six gauged strings + one-shot vibration envelopes */}
-          {STRINGS.map((st, s) => {
-            const y = stringY(s);
+          {/* Six gauged strings in TAB order (thin high `e` top -> thick low `E` bottom) */}
+          {TAB_STRINGS.map((st, row) => {
+            const y = rowY(row);
             const px = 0.55 + st.gauge * 36;
+            const strumOrder = 5 - row; // Down-strum hits low E first -> high e last
             return (
-              <g key={`s-${s}`} className="sf-string-group" style={{ '--sf-i': s } as React.CSSProperties}>
+              <g key={`s-${row}`} className="sf-string-group" style={{ '--sf-i': strumOrder } as React.CSSProperties}>
                 <line
                   className={`sf-string ${st.wound ? 'is-wound' : ''}`}
                   x1={0}
@@ -143,7 +168,7 @@ export const StringField: React.FC<StringFieldProps> = memo(({ active, pluckKey,
                   <path
                     key={pluckKey}
                     className="sf-vibe"
-                    d={`M ${NUT_PCT} ${y} Q 52 ${y - 2.6 - s * 0.15} 100 ${y} Q 52 ${y + 2.6 + s * 0.15} ${NUT_PCT} ${y} Z`}
+                    d={`M ${NUT_PCT} ${y} Q 52 ${y - 2.4 - (5 - row) * 0.14} 100 ${y} Q 52 ${y + 2.4 + (5 - row) * 0.14} ${NUT_PCT} ${y} Z`}
                     fill={st.wound ? '#E8C27A' : '#E9ECF0'}
                   />
                 )}
@@ -154,9 +179,9 @@ export const StringField: React.FC<StringFieldProps> = memo(({ active, pluckKey,
 
         {markers.map((m) => (
           <span
-            key={`m-${m.s}`}
+            key={`m-${m.row}`}
             className={`sf-finger ${m.open ? 'is-open' : ''}`}
-            style={{ left: `${m.x}%`, top: `${(stringY(m.s) / VIEW_H) * 100}%` }}
+            style={{ left: `${m.x}%`, top: `${(rowY(m.row) / VIEW_H) * 100}%` }}
           />
         ))}
       </div>

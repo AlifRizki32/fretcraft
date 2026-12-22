@@ -202,6 +202,32 @@ impl ChordsDbAnchorSet {
         Self { anchors }
     }
 
+    /// Extended canonical `EADGBE` anchor set for interactive web guitarists, preserving all
+    /// built-in open anchors and adding standard playable complete-triad shapes (`F`, `Fm`, `Bm`,
+    /// `Bb`, `Cm`) so non-open chords never collapse to 2-pitch-class intervals missing their 5th.
+    #[must_use]
+    pub fn builtin_eadgbe_musical_anchors() -> Self {
+        use ChordQuality::{Maj, Min};
+        let mut set = Self::builtin_eadgbe_open_anchors();
+        let extra: &[(u8, ChordQuality, [i8; 6])] = &[
+            (5, Maj, [-1, -1, 3, 2, 1, 1]), // F (4-string standard beginner F: F3-A3-C4-F4)
+            (5, Maj, [-1, -1, 3, 2, 1, -1]), // F (3-string no-barre beginner F: F3-A3-C4)
+            (5, Maj, [1, 3, 3, 2, 1, 1]),   // F (6-string full barre)
+            (5, Min, [-1, -1, 3, 1, 1, 1]), // Fm (4-string beginner)
+            (11, Min, [-1, -1, 4, 4, 3, 2]), // Bm (4-string beginner)
+            (10, Maj, [-1, 1, 3, 3, 3, 1]), // Bb (standard A-shape)
+            (0, Min, [-1, 3, 5, 5, 4, 3]),  // Cm (standard Am-shape)
+        ];
+        for &(shape_root, quality, f) in extra {
+            set.anchors.push(OpenAnchor {
+                shape_root,
+                quality,
+                frets: i8_to_opt_frets(f),
+            });
+        }
+        set
+    }
+
     /// Parses an array of [`ChordsDbEntry`] JSON records (compatible with `chords-db`) and keeps
     /// only valid EADGBE open-position anchors obeying the `open-string + fret > 4` guard.
     pub fn from_json_str(json: &str) -> Result<Self, FretCraftError> {
@@ -349,6 +375,7 @@ struct CandidateCacheKey {
 #[derive(Debug)]
 pub struct VoicingEngine {
     anchors: ChordsDbAnchorSet,
+    require_complete_triads: bool,
     candidate_cache: Mutex<HashMap<CandidateCacheKey, Arc<Vec<Voicing>>>>,
 }
 
@@ -356,6 +383,7 @@ impl Clone for VoicingEngine {
     fn clone(&self) -> Self {
         Self {
             anchors: self.anchors.clone(),
+            require_complete_triads: self.require_complete_triads,
             candidate_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -373,6 +401,19 @@ impl VoicingEngine {
     pub fn new(anchors: ChordsDbAnchorSet) -> Self {
         Self {
             anchors,
+            require_complete_triads: false,
+            candidate_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Creates a web-studio [`VoicingEngine`] that requires complete 3-note triads (`Root + 3rd +
+    /// 5th`) for Major and Minor chords whenever physically playable (falling back gracefully only
+    /// on exotic tuning/capo combinations), preventing incomplete 2-note shapes like `F2-A2-F3-A3`.
+    #[must_use]
+    pub fn new_musical(anchors: Option<ChordsDbAnchorSet>) -> Self {
+        Self {
+            anchors: anchors.unwrap_or_else(ChordsDbAnchorSet::builtin_eadgbe_musical_anchors),
+            require_complete_triads: true,
             candidate_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -475,6 +516,13 @@ impl VoicingEngine {
             .iter()
             .map(|&iv| (root + iv) % NUM_ROOTS as u8)
             .collect();
+        let primary_req_pcs: Vec<u8> = if self.require_complete_triads
+            && matches!(quality, ChordQuality::Maj | ChordQuality::Min)
+        {
+            allowed_pcs.clone()
+        } else {
+            required_pcs.clone()
+        };
 
         let open_midi = tuning.open_midi();
         let eff_open: [u8; NUM_STRINGS] = std::array::from_fn(|s| open_midi[s] + capo);
@@ -495,7 +543,7 @@ impl VoicingEngine {
                         capo,
                         anchor_frets,
                         target_bass,
-                        &required_pcs,
+                        &primary_req_pcs,
                         true,
                         profile,
                     ) {
@@ -511,54 +559,60 @@ impl VoicingEngine {
         } else {
             3
         };
-        for win_min in 1..=(MAX_REL_FRET - 3) {
-            let win_max = (win_min + 3).min(MAX_REL_FRET);
-            // Collect per-string valid choices: None (muted), Some(0) (if allowed), or fretted in [win_min..=win_max].
-            let mut choices: [Vec<Option<u8>>; NUM_STRINGS] = std::array::from_fn(|_| Vec::new());
-            for s in 0..NUM_STRINGS {
-                choices[s].push(None);
-                // Open string (0) allowed if pitch class matches chord tones and doesn't violate EADGBE guard.
-                let open_pc = eff_open[s] % NUM_ROOTS as u8;
-                let open_allowed =
-                    allowed_pcs.contains(&open_pc) && !(tuning == Tuning::Eadgbe && win_min > 4);
-                if open_allowed {
-                    choices[s].push(Some(0));
-                }
-                for f in win_min..=win_max {
-                    let pc = (eff_open[s] + f) % NUM_ROOTS as u8;
-                    if allowed_pcs.contains(&pc) {
-                        choices[s].push(Some(f));
+        let search_windows = |req_pcs: &[u8],
+                              seen: &mut HashSet<[Option<u8>; NUM_STRINGS]>,
+                              results: &mut Vec<Voicing>| {
+            for win_min in 1..=(MAX_REL_FRET - 3) {
+                let win_max = (win_min + 3).min(MAX_REL_FRET);
+                let mut choices: [Vec<Option<u8>>; NUM_STRINGS] =
+                    std::array::from_fn(|_| Vec::new());
+                for s in 0..NUM_STRINGS {
+                    choices[s].push(None);
+                    let open_pc = eff_open[s] % NUM_ROOTS as u8;
+                    let open_allowed = allowed_pcs.contains(&open_pc)
+                        && !(tuning == Tuning::Eadgbe && win_min > 4);
+                    if open_allowed {
+                        choices[s].push(Some(0));
                     }
-                }
-            }
-
-            // Recursive search over the 6 strings with fast pruning on string count & EADGBE guard.
-            let mut cur = [None; NUM_STRINGS];
-            enumerate_window(
-                0,
-                &choices,
-                &mut cur,
-                min_strings,
-                tuning,
-                &eff_open,
-                &required_pcs,
-                &mut |frets| {
-                    if seen.insert(frets) {
-                        if let Some(v) = evaluate_voicing(
-                            chord.state,
-                            tuning,
-                            capo,
-                            frets,
-                            target_bass,
-                            &required_pcs,
-                            false,
-                            profile,
-                        ) {
-                            results.push(v);
+                    for f in win_min..=win_max {
+                        let pc = (eff_open[s] + f) % NUM_ROOTS as u8;
+                        if allowed_pcs.contains(&pc) {
+                            choices[s].push(Some(f));
                         }
                     }
-                },
-            );
+                }
+
+                let mut cur = [None; NUM_STRINGS];
+                enumerate_window(
+                    0,
+                    &choices,
+                    &mut cur,
+                    min_strings,
+                    tuning,
+                    &eff_open,
+                    req_pcs,
+                    &mut |frets| {
+                        if seen.insert(frets) {
+                            if let Some(v) = evaluate_voicing(
+                                chord.state,
+                                tuning,
+                                capo,
+                                frets,
+                                target_bass,
+                                req_pcs,
+                                false,
+                                profile,
+                            ) {
+                                results.push(v);
+                            }
+                        }
+                    },
+                );
+            }
+        };
+        search_windows(&primary_req_pcs, &mut seen, &mut results);
+        if results.is_empty() && primary_req_pcs.len() > required_pcs.len() {
+            search_windows(&required_pcs, &mut seen, &mut results);
         }
 
         // 3. Fallback (guarantees 0 panics / never empty even for extreme alternate-tuning + capo combos):
@@ -1615,5 +1669,46 @@ mod tests {
         assert!(!passes_eadgbe_open_guard(&bad, Tuning::Eadgbe));
         assert!(passes_eadgbe_open_guard(&good, Tuning::Eadgbe));
         assert!(passes_eadgbe_open_guard(&bad, Tuning::Dadgad));
+    }
+
+    #[test]
+    fn musical_voicing_engine_guarantees_complete_triad_for_f_major_and_all_eadgbe_triads() {
+        let engine = VoicingEngine::new_musical(None);
+        let open_midi = Tuning::Eadgbe.open_midi();
+
+        for profile in [
+            OptimizationProfile::Beginner,
+            OptimizationProfile::IntermediateAdvanced,
+        ] {
+            for root in 0..NUM_ROOTS as u8 {
+                for quality in [ChordQuality::Maj, ChordQuality::Min] {
+                    let state = encode_chord_state(root, quality);
+                    let cands = engine
+                        .generate_candidates(
+                            ChordLabel::from_state(state, None),
+                            Tuning::Eadgbe,
+                            0,
+                            profile,
+                        )
+                        .expect("musical candidates");
+                    assert!(!cands.is_empty());
+                    let top = &cands[0];
+                    let mut pcs = HashSet::new();
+                    for (s, opt_f) in top.frets.iter().enumerate() {
+                        if let Some(f) = opt_f {
+                            pcs.insert((open_midi[s] + f) % NUM_ROOTS as u8);
+                        }
+                    }
+                    for &iv in quality.intervals() {
+                        let expected_pc = (root + iv) % NUM_ROOTS as u8;
+                        assert!(
+                            pcs.contains(&expected_pc),
+                            "Incomplete triad for root={root} quality={quality:?} profile={profile:?}: frets={:?} pcs={pcs:?}",
+                            top.frets
+                        );
+                    }
+                }
+            }
+        }
     }
 }

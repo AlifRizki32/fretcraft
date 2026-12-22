@@ -1327,7 +1327,12 @@ export const LiveMicView: React.FC<LiveMicViewProps> = ({
       )}
 
       {/* Open 2-Column Luthier Workbench (no giant outer card-in-card nesting) */}
-      <StringField active={micActive} pluckKey={displayedSymbol} voicing={displayedVoicing} />
+      <StringField
+        active={micActive}
+        pluckKey={displayedSymbol}
+        voicing={displayedVoicing}
+        tuning={tuning}
+      />
 
       <div className="workbench-grid">
         {/* Left Column: Guitar Chord Monitor + Mic CTA + Aligned Meters + Chord History */}

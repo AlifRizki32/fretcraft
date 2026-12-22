@@ -73,15 +73,19 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
   const fretLineY = (fIdx: number) => topPad + fIdx * fretGap;
   const dotY = (relFret: number) => topPad + (relFret - startFret + 0.5) * fretGap;
 
-  const cycleLabelMode = () => {
-    const next: FretLabelMode =
-      labelMode === 'notes' ? 'fingers' : labelMode === 'fingers' ? 'intervals' : 'notes';
+  const selectLabelMode = (next: FretLabelMode) => {
     if (onChangeLabelMode) {
       onChangeLabelMode(next);
     } else {
       setInternalLabelMode(next);
     }
   };
+
+  const labelModeOptions: { id: FretLabelMode; label: string }[] = [
+    { id: 'notes', label: t('fretboard.labelNotes') },
+    { id: 'fingers', label: t('fretboard.labelFingers') },
+    { id: 'intervals', label: t('fretboard.labelIntervals') },
+  ];
 
   const barreText = voicing
     ? voicing.barre === 'full'
@@ -102,18 +106,25 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
           </span>
         </div>
 
-        <button
-          type="button"
-          className="subtle-inline-btn"
-          onClick={cycleLabelMode}
+        <div
+          className="seg-group fret-label-seg"
+          role="group"
+          aria-label={t('fretboard.title')}
           data-testid="fretboard-label-toggle"
         >
-          {labelMode === 'notes'
-            ? t('fretboard.labelNotes')
-            : labelMode === 'fingers'
-              ? t('fretboard.labelFingers')
-              : t('fretboard.labelIntervals')}
-        </button>
+          {labelModeOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`seg-btn mini ${labelMode === opt.id ? 'selected' : ''}`}
+              aria-pressed={labelMode === opt.id}
+              onClick={() => selectLabelMode(opt.id)}
+              data-testid={`fretboard-label-${opt.id}`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="fretboard-svg-wrap">
@@ -352,13 +363,10 @@ export const FretboardSvg: React.FC<FretboardSvgProps> = React.memo(({
       </div>
 
       {voicing && chordSymbol !== 'N' && (
-        <div className="fretboard-meta-line">
-          <span>
-            {voicing.is_open_anchor ? t('fretboard.openAnchor') : t('fretboard.algorithmic')}
-          </span>
-          <span className="meta-sep" aria-hidden="true">/</span>
-          <span>{barreText}</span>
-        </div>
+        <p className="fretboard-meta-line">
+          {voicing.is_open_anchor ? t('fretboard.openAnchor') : t('fretboard.algorithmic')} (
+          {barreText})
+        </p>
       )}
     </div>
   );
